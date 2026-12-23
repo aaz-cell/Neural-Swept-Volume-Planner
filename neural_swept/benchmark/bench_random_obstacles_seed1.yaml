@@ -1,0 +1,32 @@
+generation:
+  angle_units: radians
+  coordinate_units: metres
+  endpoint_validation_step_m: 0.01
+  map_random_seed: 1
+  scenario: seeded_clutter_diagonal_crossing
+  type: hand_authored_key_tasks
+map: bench_random_obstacles_seed1
+map_yaml: ../../../planner_experiments/maps/bench_random_obstacles_seed1/map.yaml
+robot_shape: t_shape
+robot_yaml: ../../../planner_experiments/config/robot_shapes/t_shape.yaml
+tasks:
+- description: lower_left_to_upper_right_through_clutter
+  goal:
+  - 8.5
+  - 6.5
+  - 0.65
+  id: task_001
+  start:
+  - 1.5
+  - 1.5
+  - 0.65
+- description: upper_left_to_lower_right_through_clutter
+  goal:
+  - 8.8
+  - 2.0
+  - -0.6
+  id: task_002
+  start:
+  - 1.2
+  - 6.0
+  - -0.6

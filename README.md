@@ -1,4 +1,34 @@
-# iSweep: Risk-Guided Three-Level Trajectory Planning
+# Neural Swept Volume Planner
+
+本项目基于 [iSweep](https://github.com/Poseforgecheng/Implicit_Swept_Volume_Planner) 的 `03a0643`，保留原提交历史。研究分支使用局部几何编码和 MINCO 轨迹预测连续扫掠距离，结合单侧误差校准、几何筛查与局部支撑点选择。最终轨迹仍由几何模块验收。
+
+- [MF1 方法、数据、复现命令与局限](docs/neural_swept_mf1.md)
+- [Top-2 局部查询与模型训练](docs/neural_swept_top2.md)
+- [ROS Noetic 与 RViz 演示](docs/neural_swept_v2.md)
+- [五地图配对结果](results/direct-pair-QnljF36f/mf_report.json) · [单侧误差评测](results/mf1/coverage.json)
+
+### 克隆后使用
+
+使用 ROS Noetic、Catkin 和 C++17。Python 依赖见 [requirements.txt](neural_swept/requirements.txt)。仓库附带 V2 和 Top-2 推理权重、Top-2 训练检查点、MINCO 数据和 MF1 困难样本。其余构建产物和历史运行日志不随仓库分发。原始轨迹索引中的 trace 路径用于追溯来源。
+
+在仓库根目录运行以下命令，可对已有困难数据重新拟合策略并生成绑定当前目录的 `policy.yaml`。使用安装了上述依赖的 Python 环境。
+
+```bash
+bash neural_swept/build.sh
+python3 neural_swept/mf_policy.py results/mf1
+```
+
+完成 Catkin 编译后，可在本机运行五地图对比。
+
+```bash
+MF_COMPARE_POLICY="$PWD/results/mf1/policy.yaml" bash neural_swept/compare_direct.sh results/top2/shared.txt results/top2/shared.txt
+```
+
+MF1 的校准仅适用于 L 形机器人。当前单种子实验中，支撑点更新减少，几何回退和网络前向行数增加，尚未证实端到端加速。
+
+---
+
+## iSweep 原项目说明
 
 [![ROS](https://img.shields.io/badge/ROS-Noetic-green.svg)](http://wiki.ros.org/noetic)
 [![C++](https://img.shields.io/badge/C++-14-blue.svg)](https://isocpp.org/)
@@ -231,3 +261,11 @@ python3 -m unittest discover -s tools/test -v
 各 `package.xml` 保留原许可证声明；仓库目前没有顶层 `LICENSE` 文本，本次更新未替第三方组件重新授权。libigl、nanoflann、LMBM 及预编译依赖保留原有许可，特别是 copyleft/restricted 组件不能被当成统一 MIT 授权。
 
 扫掠体积几何与粗到细规划参考了 ESV / Implicit-SVSDF 相关研究。感谢上游作者及 ROS、IR-SIM、几何优化依赖的维护者；保留原有代码署名及第三方文件，不将相关算法全部宣称为原创。
+
+## 可选研究分支 · Neural Swept Distance v1
+
+保留默认规划。新增二维多边形几何基准和固定 T 形 PyTorch 模型，C++ 解析梯度引导局部五次轨迹优化。完成 catkin 编译后运行 `bash neural_swept/smoke.sh`。请先查看[环境与训练](docs/neural_swept_training.md)、[调用链及数学](docs/neural_swept_design.md)、[参数与实测局限](docs/neural_swept_experiments.md)。
+
+## V2 · MINCO 与 RViz 交互
+
+在完成编译、训练的环境执行 `bash neural_swept/rviz.sh` 即可加载原仓库随机障碍地图并循环回放。用 2D Pose Estimate 拖动起点，2D Nav Goal 拖动目标。详见 [V2 使用和验证](docs/neural_swept_v2.md)。

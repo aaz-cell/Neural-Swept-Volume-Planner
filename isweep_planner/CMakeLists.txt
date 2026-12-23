@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.0.2)
 project(isweep_planner)
 
 set(CMAKE_CXX_STANDARD 14)
+if(NS_CXX17)
+  set(CMAKE_CXX_STANDARD 17) # Ubuntu 22.04 log4cxx
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -101,6 +104,8 @@ set(ISWEEP_PLANNER_SOURCES
   src/core/trajectory_footprint_validator.cpp
   src/core/math_utils.cpp
   src/local_planner/risk_aware_local_planner.cpp
+  src/framework/selective.cpp
+  src/framework/minco_local.cpp
   src/framework/svsdf_runtime.cpp
   src/framework/svsdf_runtime_plan.cpp
   src/framework/svsdf_runtime_evaluate.cpp
@@ -115,6 +120,7 @@ add_dependencies(isweep_planner_core ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catki
 target_compile_options(isweep_planner_core PRIVATE ${ISWEEP_HARDWARE_FLAGS})
 
 target_link_libraries(isweep_planner_core
+  yaml-cpp
   isweep_planner_lmbm
   OpenMP::OpenMP_CXX
   ${catkin_LIBRARIES}
@@ -133,6 +139,10 @@ target_link_libraries(isweep_planner_node
 )
 
 if(CATKIN_ENABLE_TESTING)
+  catkin_add_gtest(test_swept test/test_swept.cpp)
+  if(TARGET test_swept)
+    target_link_libraries(test_swept isweep_planner_core)
+  endif()
   catkin_add_gtest(test_planning_contracts test/test_planning_contracts.cpp)
   if(TARGET test_planning_contracts)
     target_link_libraries(test_planning_contracts

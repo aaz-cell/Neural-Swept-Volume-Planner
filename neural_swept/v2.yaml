@@ -1,0 +1,11 @@
+seed: 731
+groups: 20000
+points: 32
+samples: 256
+union_steps: 48
+epochs: 180
+batch: 4096
+lr: 0.002
+sign: 0.002
+gradient: 0.001
+union: 0.5

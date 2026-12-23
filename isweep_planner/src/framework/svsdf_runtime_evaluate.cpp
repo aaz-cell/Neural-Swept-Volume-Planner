@@ -1,3 +1,5 @@
+#include <isweep_planner/swept_distance/selective.h>
+#include <fstream>
 #include "isweep_planner/framework/svsdf_runtime.h"
 
 #include <algorithm>
@@ -55,6 +57,67 @@ SvsdfRuntime::CandidateResult SvsdfRuntime::EvaluateCandidate(
 
   result.assessed_segments = segments;
   std::vector<MotionSegment> working_segments = segments;
+  if (swept::enabled(experiment_options_.method_name)) {
+    // 风险分段只提供修正后的 SE2 路标，求解分配改由扫掠距离决定。
+    MotionSegment merged;
+    for (const auto& seg : segments)
+      AppendUniqueWaypoints(seg.waypoints, &merged.waypoints);
+    result.support_points = merged.waypoints.size();
+    auto gate = [&](const Trajectory& tr, double* failure_time, std::string* why) {
+      const auto begin = ros::WallTime::now();
+      bool ok = IsTrajectoryFeasible(tr, &result.min_clearance, &result.max_vel,
+                                    &result.max_acc, nullptr, why, failure_time);
+      if (ok) {
+        // 长车体转角引起的边界移动也计入细分步长。
+        auto adaptive = footprint_validation_config_;
+        const double step = grid_map_.resolution() * 0.25;
+        adaptive.max_translation_step_m = std::min(adaptive.max_translation_step_m, step);
+        adaptive.max_yaw_step_rad = std::min(adaptive.max_yaw_step_rad,
+            step / std::max(1e-6, footprint_.circumscribedRadius()));
+        const auto check = ValidateTrajectoryFootprint(grid_map_, footprint_, tr, adaptive);
+        if (!check.valid) {
+          *failure_time = check.collision_time_sec;
+          *why = check.collision_type;
+          ok = false;
+        }
+      }
+      if (ok) {
+        ++experiment_telemetry_.external_equivalent_gate_attempt_count;
+        ok = PassesExternalEquivalentValidationGate(
+            tr, requested_start, requested_goal, &result.min_clearance,
+            &result.max_vel, &result.max_acc, why, failure_time);
+        if (!ok) ++experiment_telemetry_.external_equivalent_gate_reject_count;
+      }
+      if (!ok) {
+        ++experiment_telemetry_.validation_failure_count;
+        result.validation_failure_reason = *why;
+      }
+      const double elapsed = (ros::WallTime::now() - begin).toSec();
+      result.full_feasibility_time += elapsed;
+      experiment_telemetry_.t_internal_validation_ms += elapsed * 1000;
+      return ok;
+    };
+    const auto begin = ros::WallTime::now();
+    result.trajectory = swept::optimize(
+        experiment_options_.method_name, grid_map_, footprint_.vertices(),
+        merged.waypoints, gate, [&]() { return DeadlineExpired(deadline); });
+    result.segment_solve_time = (ros::WallTime::now() - begin).toSec() -
+                                result.full_feasibility_time;
+    if (!result.trajectory.empty()) {
+      result.segments = {merged};
+      result.segment_trajectories = {result.trajectory};
+      result.validated = true;
+      result.validation_failure_reason.clear();
+      return result;
+    }
+    if (DeadlineExpired(deadline) || experiment_options_.method_name == "neural_selective") {
+      result.budget_exhausted = DeadlineExpired(deadline);
+      return result;
+    }
+    // 使用原始严格后端、缓存、恢复与配额。逐段强制 HIGH。
+    if (auto file = getenv("NS_TRACE")) std::ofstream(file, std::ios::app) << "strict_fallback 1\n";
+    ForceAllSegmentsStrict(&working_segments);
+  }
   // Enforce baselines at the evaluation boundary too, because fallback
   // corridors are generated after normal preprocessing. R2 stays monolithic;
   // all-strict preserves the adaptive segment partition.

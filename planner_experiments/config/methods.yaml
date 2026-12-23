@@ -141,6 +141,27 @@ methods:
     hybrid_astar_only: false
     recovery: *full_recovery
 
+  # 选择性分配，严格回退仅在几何版和 hybrid 中启用
+  geometric_selective: &selective
+    force_all_low: false
+    force_all_strict: false
+    force_full_svsdf: false
+    hybrid_astar_only: false
+    recovery:
+      enabled: true
+      local_upgrade: true
+      strict_local_patch: true
+      swept_astar: true
+      hybrid_astar: true
+      candidate_switch: true
+      tail_refinement: false
+      hybrid_frontend_fallback: true
+      post_incumbent_svsdf_budget: 4
+      tail_refinement_svsdf_budget: 0
+  geometric_swept: *selective
+  neural_selective: *selective
+  neural_hybrid: *selective
+
 recovery_presets:
   no_recovery: {enabled: false, local_upgrade: false, strict_local_patch: false, swept_astar: false, hybrid_astar: false, candidate_switch: false}
   candidate_switch_only: {enabled: true, local_upgrade: false, strict_local_patch: false, swept_astar: false, hybrid_astar: false, candidate_switch: true}

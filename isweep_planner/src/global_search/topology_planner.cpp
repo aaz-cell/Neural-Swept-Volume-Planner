@@ -5,6 +5,7 @@
 #include <ros/ros.h>
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cmath>
 #include <functional>
 #include <numeric>
@@ -310,7 +311,11 @@ void TopologyPlanner::rebuildBaseRoadmap() {
 
   base_nodes_.reserve(static_cast<size_t>(num_samples_));
   int accepted = 0;
-  for (int i = 1; accepted < num_samples_; ++i) {
+  // 可选的分块 Halton 采样。默认从 1 开始，与原论文基线相同。
+  const char* offset_text = std::getenv("ISWEEP_HALTON_OFFSET");
+  const int offset = offset_text ? std::max(0, std::min(100000000, std::atoi(offset_text))) : 0;
+  ROS_INFO("Topology Halton offset=%d", offset);
+  for (int i = 1 + offset; accepted < num_samples_; ++i) {
     const double x = x_min + HaltonSequence(i, 2) * (x_max - x_min);
     const double y = y_min + HaltonSequence(i, 3) * (y_max - y_min);
     const double node_clearance = inscribed_radius_ + map_->resolution();

@@ -1,0 +1,31 @@
+generation:
+  angle_units: radians
+  coordinate_units: metres
+  endpoint_validation_step_m: 0.01
+  scenario: l_corner_90_degree_turn
+  type: hand_authored_key_tasks
+map: bench_l_corner_180
+map_yaml: ../../../planner_experiments/maps/bench_l_corner_180/map.yaml
+robot_shape: circle
+robot_yaml: ../../../planner_experiments/config/robot_shapes/circle.yaml
+tasks:
+- description: horizontal_entry_to_vertical_exit
+  goal:
+  - 6.65
+  - 7.0
+  - 1.5707963267948966
+  id: task_001
+  start:
+  - 1.0
+  - 2.65
+  - 0.0
+- description: vertical_entry_to_horizontal_exit
+  goal:
+  - 1.0
+  - 2.65
+  - 3.141592653589793
+  id: task_002
+  start:
+  - 6.65
+  - 7.0
+  - -1.5707963267948966

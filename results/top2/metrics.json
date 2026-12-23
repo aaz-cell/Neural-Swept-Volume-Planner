@@ -1,0 +1,95 @@
+{
+  "synthetic": {
+    "original": {
+      "n": 64000,
+      "collisions": 34951,
+      "miss_count": 1193,
+      "false_alarms": 805,
+      "mae": 0.005172295030206442,
+      "max_over": 0.26830846071243286,
+      "time_mae": 0.13614167273044586
+    },
+    "single": {
+      "n": 64000,
+      "collisions": 34951,
+      "miss_count": 1500,
+      "false_alarms": 711,
+      "mae": 0.005933224223554134,
+      "max_over": 0.26695549488067627,
+      "time_mae": 0.14362043142318726
+    },
+    "top2": {
+      "n": 64000,
+      "collisions": 34951,
+      "miss_count": 1035,
+      "false_alarms": 1087,
+      "mae": 0.005872420966625214,
+      "max_over": 0.10271510481834412,
+      "time_mae": 0.14947549998760223
+    },
+    "second_wins": 25065,
+    "disagreements": 5464,
+    "misses_without_disagreement": 942,
+    "gradient_cosine": 0.9475086331367493
+  },
+  "regression": {
+    "regions": [
+      1,
+      2
+    ],
+    "candidates": [
+      [
+        0.20616351068019867,
+        0.20547036826610565,
+        4.735001142206956e-21
+      ],
+      [
+        -0.06610231846570969,
+        -0.06683492660522461,
+        1.0
+      ]
+    ],
+    "truth": [
+      -0.0607919804751873,
+      0.9999988079071045
+    ],
+    "old": [
+      0.20751647651195526,
+      0.21112994849681854,
+      4.981441158835951e-25
+    ]
+  },
+  "minco": {
+    "original": {
+      "n": 59594,
+      "collisions": 214,
+      "miss_count": 10,
+      "false_alarms": 4,
+      "mae": 0.011873533017933369,
+      "max_over": 0.18565082550048828,
+      "time_mae": 0.18746799230575562
+    },
+    "single": {
+      "n": 59594,
+      "collisions": 214,
+      "miss_count": 8,
+      "false_alarms": 4,
+      "mae": 0.01180008053779602,
+      "max_over": 0.201593279838562,
+      "time_mae": 0.17435359954833984
+    },
+    "top2": {
+      "n": 59594,
+      "collisions": 214,
+      "miss_count": 6,
+      "false_alarms": 8,
+      "mae": 0.012609472498297691,
+      "max_over": 0.043382465839385986,
+      "time_mae": 0.1833847016096115
+    },
+    "second_wins": 25226,
+    "disagreements": 10874,
+    "misses_without_disagreement": 6,
+    "gradient_cosine": 0.9861491918563843
+  }
+}

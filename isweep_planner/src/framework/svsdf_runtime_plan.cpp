@@ -1,3 +1,5 @@
+#include <isweep_planner/swept_distance/minco_local.h>
+#include <fstream>
 #include "isweep_planner/framework/svsdf_runtime.h"
 #include "isweep_planner/ros_interface/ros_visualizer.h"
 #include "isweep_planner/framework/recovery_manager.h"
@@ -18,6 +20,8 @@ namespace isweep_planner {
 SvsdfPlanResult SvsdfRuntime::Plan(const Eigen::Vector3d& start,
                                    const Eigen::Vector3d& goal) {
   SvsdfPlanResult result;
+  swept::previews.clear();
+  swept::candidate = -1;
   experiment_telemetry_ = RuntimeExperimentTelemetry();
   post_incumbent_budget_active_ = false;
   if (!map_ready_) {
@@ -69,6 +73,14 @@ SvsdfPlanResult SvsdfRuntime::Plan(const Eigen::Vector3d& start,
         raw_topology_count, topo_paths.size());
     const std::chrono::steady_clock::time_point shortcut_start =
         std::chrono::steady_clock::now();
+    if (swept::enabled(experiment_options_.method_name)) {
+      if (auto file = getenv("NS_TRACE")) {
+        std::ofstream trace(file, std::ios::app);
+        for (size_t i = 0; i < topo_paths.size(); ++i)
+          for (const auto& wp : topo_paths[i].waypoints)
+            trace << "topology " << i << " " << wp.pos.transpose() << "\n";
+      }
+    }
     topology_planner_.shortenPaths(topo_paths);
     experiment_telemetry_.t_shortcut_ms =
         std::chrono::duration<double, std::milli>(
@@ -324,6 +336,9 @@ SvsdfPlanResult SvsdfRuntime::Plan(const Eigen::Vector3d& start,
       continue;
     }
 
+    if (swept::enabled(experiment_options_.method_name))
+      if (auto file = getenv("NS_TRACE")) std::ofstream(file, std::ios::app) << "index " << i << "\n";
+    swept::candidate = static_cast<int>(i);
     CandidateResult candidate = EvaluateCandidate(
         preprocessed[i].segments, start_state, goal_state, optimize_deadline);
     candidate.candidate_index = static_cast<int>(i);
@@ -418,6 +433,7 @@ SvsdfPlanResult SvsdfRuntime::Plan(const Eigen::Vector3d& start,
     const std::vector<MotionSegment> segments =
         se2_generator_.generate(hybrid_topo, start_state, goal_state);
     if (!segments.empty()) {
+      swept::candidate = -1;
       CandidateResult candidate = EvaluateCandidate(
           segments, start_state, goal_state, optimize_deadline, true);
       candidate.candidate_index = static_cast<int>(topo_paths.size());

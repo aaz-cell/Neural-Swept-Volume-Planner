@@ -1,0 +1,29 @@
+# 尺度单位 m / s / rad。网格半对角线由运行时另加。
+spacing: 0.40  # 最大平移支撑间距
+turn: 0.65     # 最大支撑转角
+arc: 0.44      # 窗口弧长
+translation: 0.40 # 窗口位移
+seconds: 1.6   # 窗口时长
+rotation: 0.5  # 窗口累计角
+bend: 0.9      # 相邻切线转角阈值
+safe: 0.09     # 优化净空
+activate: 0.12 # 激活
+release: 0.14  # 迟滞退出
+screen: 0.16   # 粗筛距离
+severe: 0.13   # 混合模式穿透升级阈值
+guard: 1       # 初始保护 piece 数
+coarse: 8      # 包围圆粗采样
+fine: 32       # 多边形时间分段数
+refine: 14     # 黄金分割次数
+outer: 4       # 最大全轨复查轮数
+inner: 8       # 每轮梯度步
+step: 0.009    # 单节点最大梯度步
+smooth: 0.0003   # jerk 积分权重
+obstacle: 10   # 碰撞权重
+dynamic: 2     # 四类超限平方权重
+reference: 1   # 支撑点偏离权重
+time: 0.05     # 总时间权重
+velocity: 1.35 # 线速设计上界
+acceleration: 1.7 # 加速度设计上界
+omega: 2.2     # 角速设计上界
+alpha: 5.0     # 角加速度设计上界

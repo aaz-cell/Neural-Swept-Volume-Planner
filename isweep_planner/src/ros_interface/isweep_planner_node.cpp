@@ -1,4 +1,5 @@
 #include <ros/ros.h>
+#include <isweep_planner/swept_distance/minco_local.h>
 #include <ros/topic.h>
 
 #include <geometry_msgs/PoseStamped.h>
@@ -86,7 +87,11 @@ class IsweepPlannerNode {
 
   void ApplyPlannerMethod() {
     RuntimeExperimentOptions options = runtime_.experiment_options();
-    if (!ConfigureRuntimeMethod(planner_method_, &options)) {
+    if (swept::enabled(planner_method_)) {
+      options.method_name = planner_method_;
+      options.tail_refinement = false;
+      pnh_.param("budget_sec", options.total_time_budget_sec, 12.0);
+    } else if (!ConfigureRuntimeMethod(planner_method_, &options)) {
       throw std::invalid_argument(
           "unsupported planner_method '" + planner_method_ +
           "'; expected current_full, full_r2, full_strict, or hybrid_astar");
@@ -187,6 +192,10 @@ class IsweepPlannerNode {
 
   void SetupPubSub() {
     map_sub_ = nh_.subscribe("/map", 1, &IsweepPlannerNode::MapCallback, this);
+    if (swept::enabled(planner_method_)) {
+      sweep_pub_=nh_.advertise<visualization_msgs::MarkerArray>("/isweep_planner/swept",1,true);
+      replay_timer_=nh_.createTimer(ros::Duration(0.04), &IsweepPlannerNode::Replay, this);
+    }
     start_sub_ = nh_.subscribe("/initialpose", 1, &IsweepPlannerNode::StartCallback, this);
     goal_sub_ = nh_.subscribe("/move_base_simple/goal", 1, &IsweepPlannerNode::GoalCallback, this);
     trajectory_pub_ = nh_.advertise<nav_msgs::Path>("/isweep_planner/trajectory", 1, true);
@@ -303,9 +312,72 @@ class IsweepPlannerNode {
     planning_ = false;
   }
 
+  // 仅回放已验证的多项式，不发布控制命令。所有分窗来自同一个入选候选。
+  ros::Publisher sweep_pub_;
+  ros::Timer replay_timer_;
+  ros::Time replay_start_;
+  Trajectory replay_;
+  swept::Preview preview_;
+  std::string replay_status_="Set initial pose and goal";
+  void Replay(const ros::TimerEvent&) {
+    using M=visualization_msgs::Marker;
+    visualization_msgs::MarkerArray arr;
+    auto marker=[&](int type,double size,float r,float g,float b){
+      M m; m.header.frame_id="map";m.header.stamp=ros::Time::now();m.ns="selective";
+      m.id=arr.markers.size();m.type=type;m.pose.orientation.w=1;
+      m.scale.x=size;m.color.r=r;m.color.g=g;m.color.b=b;m.color.a=1;
+      return m;
+    };
+    auto point=[](double x,double y,double z){
+      geometry_msgs::Point p;p.x=x;p.y=y;p.z=z;return p;
+    };
+    for (auto &span:preview_.spans) {
+      const int k=span.level;
+      M m=marker(M::LINE_STRIP,.074,k==1||k==2?1:.12,k==2?.14:k==3?.5:.83,k==3?1:.18);
+      for(int i=0;i<=10;i++){
+        auto s=preview_.initial.sample(span.start+(span.end-span.start)*i/10.);
+        m.points.push_back(point(s.x,s.y,.025));
+      }
+      arr.markers.push_back(m);
+    }
+    if(!replay_.empty()){
+      double t=fmod((ros::Time::now()-replay_start_).toSec(),replay_.totalDuration()+1);
+      auto s=replay_.sample(std::min(t,replay_.totalDuration()));
+      M body=marker(M::LINE_STRIP,.042,.1,1,1);
+      for(auto &p:runtime_.footprint().rotatedVertices(s.yaw))
+        body.points.push_back(point(p.x()+s.x,p.y()+s.y,.13));
+      if(!body.points.empty())body.points.push_back(body.points.front());
+      arr.markers.push_back(body);
+    }
+    M label=marker(M::TEXT_VIEW_FACING,0,.97,.97,.97);
+    label.pose.position=point(runtime_.grid_map().originX()+runtime_.grid_map().width()*runtime_.grid_map().resolution()/2,
+      runtime_.grid_map().originY()+runtime_.grid_map().height()*runtime_.grid_map().resolution()+.22,.05);
+    label.scale.z=.2;label.text=replay_status_+"    |    NN terms: "+std::to_string(preview_.terms);
+    arr.markers.push_back(label);sweep_pub_.publish(arr);
+  }
+
   void RunPlanning() {
     ROS_INFO("=== iSweep Planner: Starting coarse-to-fine planning ===");
+    if (sweep_pub_) {
+      replay_ = {};
+      visualization_msgs::MarkerArray clear;
+      visualization_msgs::Marker m;
+      m.header.frame_id = "map";
+      m.action = visualization_msgs::Marker::DELETEALL;
+      clear.markers.push_back(m);
+      sweep_pub_.publish(clear);
+    }
     const SvsdfPlanResult result = runtime_.Plan(start_, goal_);
+    if (sweep_pub_) {
+      replay_start_=ros::Time::now();
+      if (result.success) replay_=result.raw_trajectory;
+      preview_={};
+      auto it=swept::previews.find(result.selected_candidate_index);
+      if (it!=swept::previews.end()) preview_=it->second;
+      replay_status_=result.success ? (preview_.strict ? "SVSDF fallback" :
+          preview_.terms ? "Neural MINCO" : preview_.initial.empty() ? "Validated fallback" : "Geometry / MINCO") : "No valid path";
+      ROS_INFO("Swept preview: %s loaded=%d queries=%d terms=%d",replay_status_.c_str(), preview_.loaded,preview_.queries,preview_.terms);
+    }
 
     coarse_path_pub_.publish(result.coarse_path);
     trajectory_pub_.publish(result.trajectory);

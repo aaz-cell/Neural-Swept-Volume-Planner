@@ -1,0 +1,26 @@
+<launch>
+  <arg name="map_file" default="$(find planner_experiments)/maps/bench_random_obstacles_seed1/map.yaml"/>
+  <arg name="model" default="$(find isweep_planner)/../results/v2/shared/shared.txt"/>
+  <arg name="method" default="neural_hybrid"/>
+  <arg name="auto" default="true"/>
+  <arg name="rviz" default="true"/>
+  <node pkg="tf2_ros" type="static_transform_publisher" name="map_anchor" args="0 0 0 0 0 0 world map"/>
+  <node pkg="map_server" type="map_server" name="map_server" args="$(arg map_file)" required="true"/>
+  <node pkg="isweep_planner" type="isweep_planner_node" name="isweep_planner" output="screen" required="true">
+    <env name="NS_CONFIG" value="$(find isweep_planner)/config/minco_swept.yaml"/>
+    <env name="NS_MODEL" value="$(arg model)"/>
+    <rosparam command="load" file="$(find isweep_planner)/config/planner_benchmark.yaml"/>
+    <rosparam param="footprint">[-0.10,-0.25,0.20,-0.25,0.20,0.25,-0.10,0.25,-0.10,0.09,-0.30,0.09,-0.30,-0.09,-0.10,-0.09]</rosparam>
+    <param name="planner_method" value="$(arg method)"/>
+    <param name="use_start_goal_params" value="$(arg auto)"/>
+    <param name="run_local_planner" value="false"/>
+    <param name="occupancy_resolution" value="0.05"/>
+    <param name="topology/num_samples" value="550"/>
+    <param name="topology/max_paths" value="2"/>
+    <param name="optimizer/max_iterations" value="30"/>
+    <param name="threads_num" value="2"/>
+    <rosparam param="start_pose">{x: 1.5, y: 1.5, yaw: 0.65}</rosparam>
+    <rosparam param="goal_pose">{x: 8.5, y: 6.5, yaw: 0.65}</rosparam>
+  </node>
+  <node if="$(arg rviz)" name="rviz" pkg="rviz" type="rviz" args="-d $(find isweep_planner)/config/neural.rviz" required="true"/>
+</launch>

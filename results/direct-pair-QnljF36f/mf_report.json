@@ -1,0 +1,30 @@
+{
+  "top2": {
+    "reuse": 0,
+    "ambiguous": 0,
+    "available": 0,
+    "selected": 0,
+    "adjusted": 0,
+    "accepted_queries": 7947,
+    "fallback": 79,
+    "geometry": 3999,
+    "forward_rows": 16052,
+    "checked_pairs": 19662,
+    "pruned_pairs": 11636,
+    "median_ms": 1064.57893
+  },
+  "mf1": {
+    "reuse": 16328,
+    "ambiguous": 1615,
+    "available": 1566,
+    "selected": 1224,
+    "adjusted": 5280,
+    "accepted_queries": 7443,
+    "fallback": 1694,
+    "geometry": 6725,
+    "forward_rows": 18274,
+    "checked_pairs": 12424,
+    "pruned_pairs": 3287,
+    "median_ms": 1063.891829
+  }
+}

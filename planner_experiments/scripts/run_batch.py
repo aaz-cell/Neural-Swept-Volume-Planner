@@ -444,6 +444,9 @@ def run_one(combo: Dict[str, Any], batch: pathlib.Path,
     run_directory.mkdir(parents=True, exist_ok=True)
     node_name = "planner_experiment_" + combo["run_id"][:16]
     environment = dict(base_env)
+    if environment.pop("ISWEEP_SEED_ROADMAP", "") == "1":
+        # 所有对照方法按同一规则取低差异序列的不同起点。
+        environment["ISWEEP_HALTON_OFFSET"] = str(((int(combo["seed"]) - 1) % 100000) * 997)
     environment["OMP_NUM_THREADS"] = str(combo["threads"])
     environment["OPENBLAS_NUM_THREADS"] = "1"
     environment["MKL_NUM_THREADS"] = "1"
@@ -470,6 +473,8 @@ def run_one(combo: Dict[str, Any], batch: pathlib.Path,
                 assigned.stderr.strip(), 0.0))
             return combo["run_id"], False, assigned.stderr.strip()
 
+    if combo["method"] in ("geometric_selective", "geometric_swept", "neural_selective", "neural_hybrid"):
+        environment = dict(environment, NS_TRACE=str(run_directory / "swept.trace"))
     executable = resolve_catkin_executable(
         "planner_experiments", "experiment_runner_node", environment)
     command = [
@@ -826,6 +831,8 @@ def main() -> int:
     }
     atomic_write_json(batch / "manifest.json", manifest)
     environment = dict(os.environ)
+    if config.get("reproducibility", {}).get("seed_roadmap", False):
+        environment["ISWEEP_SEED_ROADMAP"] = "1"
     # Keep package:// resolution deterministic even when the caller invokes the
     # script directly after building but has only sourced /opt/ros/noetic.
     package_source_root = str(PACKAGE_ROOT.parent)

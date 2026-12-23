@@ -1,0 +1,10 @@
+free_thresh: 0.196
+image: map.pgm
+map_hash: 2046dc9fb88f61c2cfef6378e37cc85b0cff194c5a3c5b2a0440e26e37d4da41
+negate: 0
+occupied_thresh: 0.65
+origin:
+- 0.0
+- 0.0
+- 0.0
+resolution: 0.05

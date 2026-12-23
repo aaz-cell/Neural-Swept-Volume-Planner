@@ -1,0 +1,31 @@
+generation:
+  angle_units: radians
+  coordinate_units: metres
+  endpoint_validation_step_m: 0.01
+  scenario: symmetric_dual_route
+  type: hand_authored_key_tasks
+map: bench_dual_route
+map_yaml: ../../../planner_experiments/maps/bench_dual_route/map.yaml
+robot_shape: l_shape
+robot_yaml: ../../../planner_experiments/config/robot_shapes/l_shape.yaml
+tasks:
+- description: left_to_right_with_upper_or_lower_route
+  goal:
+  - 9.0
+  - 4.0
+  - 0.0
+  id: task_001
+  start:
+  - 1.0
+  - 4.0
+  - 0.0
+- description: right_to_left_with_upper_or_lower_route
+  goal:
+  - 1.0
+  - 4.0
+  - 3.141592653589793
+  id: task_002
+  start:
+  - 9.0
+  - 4.0
+  - 3.141592653589793

@@ -1,0 +1,14 @@
+map: test
+map_yaml: map.yaml
+robot_shape: t_shape
+robot_yaml: ../../../../../planner_experiments/config/robot_shapes/t_shape.yaml
+tasks:
+- goal:
+  - 7.0
+  - 3.0
+  - 0.0
+  id: test
+  start:
+  - 1.0
+  - 3.0
+  - 0.0

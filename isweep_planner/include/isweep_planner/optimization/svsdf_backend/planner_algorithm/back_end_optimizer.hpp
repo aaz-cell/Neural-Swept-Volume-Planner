@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <isweep_planner/swept_distance/full.h>
 
 #include <ros/ros.h>
 #include <visualization_msgs/Marker.h>
@@ -831,7 +832,9 @@ public:
             pos_eva(2) = 0;
             Eigen::Vector3d gradp_rel;
             double time_star;
-            double sdf_value      = obj.sv_manager -> getTrueSDFofSweptVolume<true>(pos_eva, time_star, gradp_rel, false);
+            const auto full = isweep_planner::swept::FullSVSDF<SweptVolumeManager>{*obj.sv_manager}
+                                  .query(obj.step_traj, pos_eva, time_star, gradp_rel);
+            double sdf_value = full.d;
             double time_seed_f = time_star;
             double time_local  = time_seed_f;
             int i = obj.step_traj.locatePieceIdx(time_local);

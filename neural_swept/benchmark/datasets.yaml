@@ -1,0 +1,19 @@
+datasets:
+- id: test
+  tasks: maps/test/tasks.yaml
+- id: bench_random_obstacles_seed1
+  task_ids:
+  - task_001
+  tasks: bench_random_obstacles_seed1.yaml
+- id: bench_dual_route
+  task_ids:
+  - task_001
+  tasks: bench_dual_route.yaml
+- id: bench_narrow_door_180
+  task_ids:
+  - task_001
+  tasks: bench_narrow_door_180.yaml
+- id: bench_l_corner_180
+  task_ids:
+  - task_001
+  tasks: bench_l_corner_180.yaml

@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.0.2)
 project(planner_experiments)
 
 set(CMAKE_CXX_STANDARD 14)
+if(NS_CXX17)
+  set(CMAKE_CXX_STANDARD 17) # Ubuntu 22.04 log4cxx
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 

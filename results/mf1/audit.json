@@ -1,0 +1,10 @@
+{
+  "gradient_retained": 10951,
+  "n": 11151,
+  "max_critical_error": 2.7200464103316335e-15,
+  "max_grid_improvement": 1.8041124150158794e-15,
+  "gradient_difference_over_004": 200,
+  "unstable": 103,
+  "inside": 447,
+  "union_unresolved": 0
+}

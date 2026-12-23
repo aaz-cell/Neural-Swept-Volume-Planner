@@ -1,0 +1,10 @@
+seed: 731
+groups: 1200   # 独立轨迹数，80/10/10
+points: 32     # 每条轨迹查询点数
+samples: 96    # 标签粗分段，随后 24 次黄金分割
+epochs: 55
+batch: 512
+lr: 0.002
+distance: 1.0  # SmoothL1 权重
+sign: 0.012    # 零距离 BCE 权重
+gradient: 0.02 # 世界点梯度平方误差权重

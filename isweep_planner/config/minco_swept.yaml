@@ -1,0 +1,31 @@
+minco: true
+spacing: 0.40      # m，支撑点最大间隔
+turn: 0.65         # rad，单段转角
+speed: 0.60        # m/s，名义分段速度
+omega: 1.5         # rad/s，名义角速度
+min_dt: 0.33       # s，最短分段时长
+vmax: 1.25         # 初始时间伸缩及内层软约束
+amax: 1.55
+wmax: 2.1
+alphamax: 4.5
+arc: 0.34          # m，每窗平移上界
+rotation: 0.45     # rad，每窗旋转上界
+seconds: 1.0
+safe: 0.09         # m，软目标
+activate: 0.12
+release: 0.14
+screen: 0.16
+severe: 0.13
+guard: 1
+fine: 24           # 粗搜索区间数
+refine: 12
+outer: 3
+inner: 6
+step: 0.012
+smooth: 0.00015    # jerk 积分权重
+reference: 0.55
+dynamic: 0.1
+obstacle: 10
+margin: 0.004      # 神经距离保守偏移，单位 m
+use_volume: true   # 预测内部点时使用第二输出
+batch: 1024

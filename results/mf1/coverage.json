@@ -1,0 +1,114 @@
+{
+  "calibration": {
+    "raw": {
+      "n": 11151,
+      "coverage": 0.4578064747556273,
+      "collision": 447,
+      "point": {
+        "miss": 34,
+        "false_alarm": 32
+      },
+      "cell": {
+        "miss": 43,
+        "false_alarm": 53
+      },
+      "safe": {
+        "miss": 187,
+        "false_alarm": 306
+      },
+      "fallback": 362
+    },
+    "fixed": {
+      "n": 11151,
+      "coverage": 0.7978656622724419,
+      "collision": 447,
+      "point": {
+        "miss": 17,
+        "false_alarm": 66
+      },
+      "cell": {
+        "miss": 16,
+        "false_alarm": 101
+      },
+      "safe": {
+        "miss": 54,
+        "false_alarm": 724
+      },
+      "fallback": 362
+    },
+    "mf1": {
+      "n": 11151,
+      "coverage": 0.9906734821989059,
+      "collision": 447,
+      "point": {
+        "miss": 3,
+        "false_alarm": 221
+      },
+      "cell": {
+        "miss": 0,
+        "false_alarm": 266
+      },
+      "safe": {
+        "miss": 5,
+        "false_alarm": 2094
+      },
+      "fallback": 2766
+    }
+  },
+  "heldout": {
+    "raw": {
+      "n": 59594,
+      "coverage": 0.6492096519783871,
+      "collision": 214,
+      "point": {
+        "miss": 6,
+        "false_alarm": 8
+      },
+      "cell": {
+        "miss": 9,
+        "false_alarm": 21
+      },
+      "safe": {
+        "miss": 52,
+        "false_alarm": 347
+      },
+      "fallback": 10874
+    },
+    "fixed": {
+      "n": 59594,
+      "coverage": 0.7911199114004765,
+      "collision": 214,
+      "point": {
+        "miss": 1,
+        "false_alarm": 14
+      },
+      "cell": {
+        "miss": 4,
+        "false_alarm": 41
+      },
+      "safe": {
+        "miss": 13,
+        "false_alarm": 619
+      },
+      "fallback": 10874
+    },
+    "mf1": {
+      "n": 59594,
+      "coverage": 0.9751149444574957,
+      "collision": 214,
+      "point": {
+        "miss": 0,
+        "false_alarm": 74
+      },
+      "cell": {
+        "miss": 0,
+        "false_alarm": 98
+      },
+      "safe": {
+        "miss": 2,
+        "false_alarm": 1077
+      },
+      "fallback": 11770
+    }
+  }
+}

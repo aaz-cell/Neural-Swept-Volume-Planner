@@ -1,4 +1,5 @@
 #pragma once
+#include "isweep_planner/env/grid_map.h"  // 在旧后端引入 std::set 前解析 Boost.Geometry
 
 #include <memory>
 
@@ -8,7 +9,6 @@
 #include <isweep_planner/env/map_manager/PCSmap_manager.h>
 #include <isweep_planner/env/swept_volume/sw_manager.hpp>
 
-#include "isweep_planner/env/grid_map.h"
 
 #include <isweep_planner/optimization/svsdf_backend/utils/minco.hpp>
 #include <isweep_planner/optimization/svsdf_backend/utils/config.hpp>

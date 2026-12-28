@@ -1,0 +1,20 @@
+{
+  "safe": 0.09, "margin": 0.018, "tol": 0.012, "depth": 3,
+  "sub": 2, "steps": 24, "reference_steps": 192, "verify_steps": 128,
+  "jerk": 0.00015, "dynamic": 0.1, "reference": 0.55, "lambda": 10,
+  "weight": "coverage", "beta": 100, "repair": 1, "budget_ms": 35,
+  "long_ms": 3000, "iterations": 60, "gtol": 0.00001,
+  "region_selection": "adaptive", "constraint_aggregation": "multi_active",
+  "groups": {
+   "E0": ["all","hard_min","global"],
+   "E1": ["top1","hard_min","network"],
+   "E2": ["top2","hard_min","network"],
+   "E3": ["top4","hard_min","network"],
+   "E4": ["all","hard_min","network"],
+   "E5": ["adaptive","hard_min","network"],
+   "E6": ["top2","multi_active","local"],
+   "E7": ["adaptive","soft_min","local"],
+   "E8": ["adaptive","multi_active","local"],
+   "E9": ["all","multi_active","local"]
+  }
+}

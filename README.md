@@ -2,6 +2,8 @@
 
 本项目基于 [iSweep](https://github.com/Poseforgecheng/Implicit_Swept_Volume_Planner) 的 `03a0643`，保留原提交历史。研究分支使用局部几何编码和 MINCO 轨迹预测连续扫掠距离，结合单侧误差校准、几何筛查与局部支撑点选择。最终轨迹仍由几何模块验收。
 
+- [MF2 连续下界与多活跃实验](docs/neural_swept_mf2.md) · [配对报告与图表](docs/neural_swept_mf2_experiments.md)
+- MF2 原始实验数据 · [端点无碰撞的主实验](results/mf2/MF2-clear.zip) · [压力测试与历史留出集](results/mf2/MF2-formal.zip) · [SHA-256 校验](results/mf2/SHA256SUMS)
 - [MF1 方法、数据、复现命令与局限](docs/neural_swept_mf1.md)
 - [Top-2 局部查询与模型训练](docs/neural_swept_top2.md)
 - [ROS Noetic 与 RViz 演示](docs/neural_swept_v2.md)

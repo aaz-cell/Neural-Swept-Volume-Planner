@@ -231,6 +231,11 @@ public:
     return result;
   }
 
+  // MF2 callers supply one explicit code per row. Never collapse the batch to Top-2.
+  std::vector<Estimate> branches(const std::vector<Feature> &rows) const {
+    return decode(rows, false);
+  }
+
 private:
   std::vector<Estimate> decode(const std::vector<Feature> &rows,
                                bool useVolume) const {

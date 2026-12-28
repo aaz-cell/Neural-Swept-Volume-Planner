@@ -1,0 +1,9 @@
+boundary_continuous,dataset_id,dynamics_valid,executable,folder,method,planner_status,t_risk_classification_ms,t_total_ms,task_id
+False,bench_l_corner_180,False,False,ros_l_corner/20261228_233425/runs.csv,,INTERNAL_ERROR,,4.717887844890356,task_001
+True,bench_l_corner_180,True,True,ros_l_corner/20261228_233513/runs.csv,,EXECUTABLE,2.9691829999999992,10569.26966,task_001
+False,bench_narrow_door_180,False,False,ros_narrow_door/20261228_233421/runs.csv,,INTERNAL_ERROR,,4.841748159378767,task_001
+True,bench_narrow_door_180,True,True,ros_narrow_door/20261228_233508/runs.csv,,EXECUTABLE,2.4325419999999998,668.380321,task_001
+False,bench_rotation_channel_180,False,False,ros_rotation_channel/20261228_233431/runs.csv,,INTERNAL_ERROR,,4.548666998744011,task_001
+False,bench_rotation_channel_180,False,False,ros_rotation_channel/20261228_233537/runs.csv,,TIMEOUT,1.315066,13912.713264,task_001
+False,bench_s_channel_180,False,False,ros_s_channel/20261228_233428/runs.csv,,INTERNAL_ERROR,,4.611867014318705,task_001
+False,bench_s_channel_180,False,False,ros_s_channel/20261228_233527/runs.csv,,NO_PATH,2.3211109999999993,6750.416485,task_001

@@ -1,0 +1,13 @@
+added,contacts,id,kind,n,name,nsteps,obstacles,reason,sat,seed,split,status,worse
+3,9,0,witness,30,L,2,1,ok,0,6900000,smoke,known,0
+79,185,1,pinch,30,rect,3,16,collision,80,6900001,smoke,unknown,2
+23,69,2,deep,30,T,3,8,collision,66,6900002,smoke,unknown,0
+10,33,3,corridor,20,T,3,6,below90,15,6900003,smoke,unknown,1
+14,70,4,pinch,10,U,3,4,collision,32,6900004,smoke,unknown,1
+8,19,5,corridor,10,long,3,2,below90,0,6900005,smoke,unknown,2
+2,12,6,single,30,U,2,1,ok,0,6900006,smoke,unknown,0
+3,12,7,single,30,U,2,1,ok,0,6900007,smoke,unknown,0
+48,72,8,pinch,30,U,3,4,below90,23,6900008,smoke,unknown,3
+0,3,9,multi,15,circle,1,1,ok,0,6900009,smoke,unknown,0
+13,36,10,corridor,10,T,3,6,below90,0,6900010,smoke,unknown,0
+17,57,11,corridor,15,rect,3,8,collision,15,6900011,smoke,unknown,0

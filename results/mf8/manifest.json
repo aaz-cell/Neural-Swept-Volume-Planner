@@ -1,0 +1,126 @@
+{
+  "cpu": "x86_64",
+  "python": "3.10.20",
+  "torch": "2.8.0+cu128",
+  "numpy": "2.2.6",
+  "base": "fe59a9fdeccd532ffea2274358d9af516bfe3b23",
+  "counts": {
+    "main": [
+      55200,
+      39844,
+      0
+    ],
+    "full": [
+      17600,
+      11790,
+      0
+    ],
+    "extra": [
+      5400,
+      3620,
+      0
+    ],
+    "seed": [
+      3000,
+      1959,
+      0
+    ],
+    "clock": [
+      18000,
+      11702,
+      0
+    ],
+    "repeat": [
+      14400,
+      10766,
+      0
+    ],
+    "confirm": [
+      3600,
+      3301,
+      0
+    ],
+    "learned": [
+      8000,
+      6358,
+      0
+    ],
+    "control": [
+      6600,
+      5472,
+      0
+    ],
+    "final": [
+      9000,
+      7546,
+      0
+    ],
+    "longtest": [
+      9000,
+      7534,
+      0
+    ]
+  },
+  "sha256": {
+    "plot8.py": "4fe14e372e9490b30b69f553b0804871e6b50f00b5c3c6bf0ea1009e62646a38",
+    "online8.py": "8f7a00b4be6dc7d7fcdbe04cfb84764ed3e9cd501ae66b946cd70419c4d5f003",
+    "policy8.py": "cece118dae9621fb17ff6379a4b86575f53dee03f509f193fe2e2d434339b332",
+    "learn8.py": "69c2592eeed6b71877d237548187ff7b5ff790cf49ac72266189ab3fb8cb8ce8",
+    "check8.py": "f4ef9b7b4afbd53909daf0c0a3bb69192ff84b374868961f9f1ca5f6162ced21",
+    "learned8.py": "9b2f4862df4f5827e152f5600a7f05bf2731b90b5fd126f072010b47cab88d05",
+    "base8.py": "25a476653e6e806f7eb7602c96a807eb505cedc9077fdc6953d58f44deb84af3",
+    "control8.py": "9378cc4ca798453144c875955b641e9e9ee4daa87a5f0a063ef445955bcae715",
+    "scenes8.py": "ad5ba98cfea84dbb963d5705757a04e88b97549db79bade48f06361fb3d8117c",
+    "report8.py": "ee56085f307b645ba07a93371974ea3a94e8acb28b7548b9d706640a2e1aade8",
+    "invariance8.py": "15afce23b98ad786bb95f87bd29ca0675fcb6b60388e4d1056400f4eb94e12ca",
+    "stats8.py": "233e369f6f876a0c876e474fd0628c5795e64382e4e9b50f15c8671fa3939091",
+    "feedback8.py": "d289ce3dd6d91f8046d5182ea7493eccff8773de43aac8280da969c9e62341a1",
+    "sweep8.py": "ceb2df2b775daf49de6a743e66f9e9f2a3a879e420c729274a7ae448a990a8a4",
+    "detail8.py": "d7975bc2472b9cff17ccc55f749b43c198c1ed1c6a4d311625baa16a32d15328",
+    "repeat8.py": "67d582842ba40cf611997996d2d0a6d5ac3243d483f6073a9465146921627873",
+    "net803.npz": "d5de7dafe5939a817fd4ae8625fa968e9aa090694298ac484cda1931c6f8a4df",
+    "fixed.json": "0e88261fd9db99c7ca351a313bf0f7f5bd89e7e1267f66afccfd424bd06f4d4f",
+    "net802.npz": "a2c046c48e307b25af622bfb1b4f0c6598ed6fe0841d4b94c3754271197a7f2b",
+    "net801.npz": "38144728ff159c226b30fde6a0ed40a89f6869bbc4fde1cd85e69d781a4ccacb",
+    "feedback803.pt": "4c9ba2baf8f6814a698b7868ab3576c746a5ecc093066602f7dc2c166cfc770c",
+    "feedback802.pt": "b972836d19a0827a8abf9a16a35d030e0f86f40557bb1c9f7816f95b1145e771",
+    "feedback801.pt": "0bbf3df59b445a6e3f61342528b132c0afeaaf84bbf1549f6a9052c923974fca",
+    "sweep_summary.csv": "0d0e4c7565b1f1288700bdcaad39a89f3834613db8e50bfd6db3a151ce495520",
+    "action_coverage.csv": "1f01fd840c4521b0dae8d9c221bdcc5141b902ae20d35de146c7aa695e2bf147",
+    "extra.csv": "733fd31b61d6f97cefd5128e067bf3c13b7dc79b0586161c6f18c838529ebe32",
+    "main.csv": "8be9e89b1bdc6ca6b95d25b7868f8ff3153e775d9d989881fdee96c6127ad139",
+    "tests.csv": "c694afd08e6ffb48404a8a1eeef08391e4d4108915a37ca8a2ac3631b1da7fb4",
+    "smoke.csv": "b9e16d54eafdbf7f0a7de6686e981fb1cb600a6b9c46d863fc0a7203bf930495",
+    "drive.csv": "7e84d18c76ab2f3de8d773bafa3bc64d343260ab6093cda8cb8aae2e4540c183",
+    "followup_pairs.csv": "bb949d33b83b5b0ac53dfd8e7338475a9ecc70be5d359578f2618bd40c457f29",
+    "final.csv": "e8b03f249399f285ba5778a60a272d29e4649ec96399e46c96cf5b7eb4fb04ae",
+    "search_curve.csv": "bd8a20196d257ea9253d0e8257dac9db339f1de57b6c8bb04c8e8ba4cfbc2ecc",
+    "fb.csv": "f4822fba2e628a8a203d780bd364e468fa6772f22220fbab2d81545f426e2c41",
+    "feedback.csv": "ca9cd3994ba52043fbacfa9a8ebde0ef311f9730ac596f67b699fc87a3e2376a",
+    "action_ablation.csv": "0b8f72245945cc273c9aefaec0af4d53f9c75c4ea49e4f662cca9ef920cd2cf7",
+    "teacher.csv": "d88837260014e3139dcfb4caebbabbfc4e1b0f5da016eaf41e563d06be55e8f8",
+    "paired.csv": "61dbb0cb608fef4d3cc685a8be48b58e3813497e88f06788698d04709f9e7980",
+    "summary.csv": "2248f3a89cfd06681967d8c3d9931ab4951888b0003e999c79681f43c5a33afc",
+    "sweep.csv": "e9ea6729f037ecdf1620c9aa886a7c4a6546a8dae6af6e49e68e86fe1eb74d34",
+    "repeat.csv": "a5b47a65f77222f9aefc64248b34d8cf447497093b6dda3ea33fb8f3b2656ca2",
+    "frequency.csv": "ac514ac24e13c2f55c1fb1f022094ff57ca3c200b9a041cf1ccf4409ed72cd55",
+    "control.csv": "003a85cfa70c7261b11220765d728aa06f7f2c7fadc3bb8461fb87318b74432e",
+    "fit.csv": "3bf60907df93b83343b849c0ab8390cc332e111a3229c69860b31ce5999acfb5",
+    "full.csv": "3c206c7c61c55c46b84a777aacb2305190efca6675f15df08dc9f6ca0eb63bbf",
+    "confirm.csv": "967d3f3a54e97d26deda2c8cf314d4224cd00e2edc7a5634cf0531f9e84f4377",
+    "directions.csv": "6dacb09d99810057c1943da28e0679b5e2835fbd65b92e49fc6be37a000d801c",
+    "learned.csv": "802e60bf5f3e37d175c06dc6cb64dbc76551542246dcb188033314e985bee58f",
+    "validation.csv": "fad3bf016e1400ac84de430a3fb4056d99df1a6c5104823f1fd08a59073f3da1",
+    "longtest.csv": "df62f88ccca8d21bf8b19fea8c5ef8f17c49ae1ed0a2c3105393405ceed885af",
+    "followups.csv": "38b545bf5ec047b83c61ca33f57441320358a2a1e98711104c51cc14eadfcec8",
+    "cases.csv": "632b2a9672720fc7b451e53df9dc431aa2514beac4193403dabb3775ccb57f23",
+    "oracle.csv": "45e1f4f3cad19b8541fa7473ef0d4cec3931dae1da34c75dee0d66f4596eb75a",
+    "subset_coverage.csv": "5eee8921d9e413909adf0affa9db04c389f5bba742ff82e8bde01440a0a04c41",
+    "strata.csv": "28b2f394189734cb47177cef2a86894809967342e0008edfa539ad896b6eb5e3",
+    "clock.csv": "a5f3ab3c30d285f3c246d955f680bad109b799ebd5825b3134e4f772a03df076",
+    "seed.csv": "8588544c74981fdcac990aee5dce5266356d7c402e6560f6a4c3c2fd353fda07",
+    "conditional_success.csv": "c921d59b170f255c5617b4865312705e3e9f86c2ce5f10c7de4ef32c759b574b",
+    "invariance.csv": "00274086e00f12cc090dd647bf8551540d759e928f608a9199f516b95b7cf316",
+    "action_overlap.csv": "dd495d9fd0f03cb79b332775496c6a70eae6392f7891577f76004e5024daa487"
+  }
+}

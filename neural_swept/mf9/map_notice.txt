@@ -1,0 +1,4 @@
+Nav2 turtlebot3_world.pgm, unmodified, ros-navigation/navigation2, humble branch.
+https://github.com/ros-navigation/navigation2/blob/humble/nav2_bringup/maps/turtlebot3_world.pgm
+nav2_bringup package metadata: https://github.com/ros-navigation/navigation2/blob/humble/nav2_bringup/package.xml
+Apache License 2.0, see LICENSE-nav2. Resolution 0.05 m/pixel.

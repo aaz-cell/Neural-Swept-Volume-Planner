@@ -1,0 +1,68 @@
+[
+  {
+    "file": "room-map.zip",
+    "url": "https://www.movingai.com/benchmarks/room/room-map.zip",
+    "sha256": "f1442dea9b6f8d828e393ea4db90a12d3d87e535c278aa392a6008e3026d5c86",
+    "size": 205465
+  },
+  {
+    "file": "room-scen.zip",
+    "url": "https://www.movingai.com/benchmarks/room/room-scen.zip",
+    "sha256": "ad0dc899eb3e78cf0af1569be4e3bde8f4c6d91f00bef8736ade11c2b97c0c61",
+    "size": 1093624
+  },
+  {
+    "file": "maze-map.zip",
+    "url": "https://www.movingai.com/benchmarks/maze/maze-map.zip",
+    "sha256": "c89a11188104953a79bd5ab5020f82f3749cdff3bd2ba04efa7d9c62fe1eefb2",
+    "size": 682515
+  },
+  {
+    "file": "maze-scen.zip",
+    "url": "https://www.movingai.com/benchmarks/maze/maze-scen.zip",
+    "sha256": "b6123a77a45e6d7ad1f8a12bd675d1b551365fac0d837fb31cea15d388b40a67",
+    "size": 7723091
+  },
+  {
+    "file": "random-map.zip",
+    "url": "https://www.movingai.com/benchmarks/random/random-map.zip",
+    "sha256": "0b4a655e7b112c6b38d07495834fc3890100367f2f7a75493a16cdb2d730a663",
+    "size": 2806388
+  },
+  {
+    "file": "random-scen.zip",
+    "url": "https://www.movingai.com/benchmarks/random/random-scen.zip",
+    "sha256": "390baeec47835743bcae71165056f9c51b36c2dda6514e8b79087abaeda2359d",
+    "size": 2015361
+  },
+  {
+    "file": "street-map.zip",
+    "url": "https://www.movingai.com/benchmarks/street/street-map.zip",
+    "sha256": "588442dee46ae99c4194831baafca2b121fe0b037de7a4c57f142e4fa55e1da8",
+    "size": 997213
+  },
+  {
+    "file": "street-scen.zip",
+    "url": "https://www.movingai.com/benchmarks/street/street-scen.zip",
+    "sha256": "fed6a54c370a4041e07ec94f02aca9416d5149037151418f2908ebae28b4b6d2",
+    "size": 2739267
+  },
+  {
+    "file": "BARN_dataset.zip",
+    "url": "https://www.cs.utexas.edu/~xiao/BARN/BARN_dataset.zip",
+    "sha256": "5ad443412f6f2f38b6d0e1d330c9a820ab48e566553197459005e751711fe320",
+    "size": 4048923
+  },
+  {
+    "file": "turtlebot3_world.pgm",
+    "url": "https://raw.githubusercontent.com/ros-navigation/navigation2/humble/nav2_bringup/maps/turtlebot3_world.pgm",
+    "sha256": "0103b9dfaa3b79592af71cc35d64f69cfbd3565d173160820ad8ef56cd27b3fc",
+    "size": 147512
+  },
+  {
+    "file": "turtlebot3_world.yaml",
+    "url": "https://raw.githubusercontent.com/ros-navigation/navigation2/humble/nav2_bringup/maps/turtlebot3_world.yaml",
+    "sha256": "b8ae812072966350f38966a3fdfb6a44f252ac2ce30b0f73b654ab31ad7a0de4",
+    "size": 143
+  }
+]

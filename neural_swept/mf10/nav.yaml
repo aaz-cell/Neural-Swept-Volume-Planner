@@ -1,0 +1,9 @@
+map: ../../results/mf10/raw/turtlebot3_world.yaml
+resolution: 0.05
+origin: [-10, -10, 0]
+unknown: true
+start: [-1.775, -0.425, 0]
+goal: [-0.475, 1.975, 0]
+footprint: circle
+window_segments: 12
+front_buffer: 0.21

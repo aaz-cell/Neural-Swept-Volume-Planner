@@ -1,0 +1,426 @@
+--- /dev/null
++++ b/build_fused.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fno-fast-math -ffp-contract=off -shared -fPIC "$F/fused11.cpp" -o "$O/fused11.so.tmp"
++mv "$O/fused11.so.tmp" "$O/fused11.so"
+--- /dev/null
++++ b/common11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.66",
++ "seed":116601,"cap":35,
++ "anchor":"gate",
++ "methods":["B2","B3","B5","C0","C5","C6","base","axial","batch","gate"],
++ "primary":[["gate","B2"],["gate","B3"],["gate","B5"],["gate","C0"],["gate","C5"],["gate","C6"],["base","B2"],["gate","base"],["batch","axial"],["gate","batch"]],
++ "role":"Re-measure all frozen point baselines and entity exchange with fused interval screening, dense checks, dynamics and independent dyadic proof in one call. Axial retains unfused calls for isolation. Extra historical GEOS replays are vetoes. No selection on sealed or other external sets."
++}
+--- /dev/null
++++ b/common11.py
+@@ -0,0 +1,58 @@
++"""11.66. One wall clock per trial. Shared interval tests including on legacy solvers."""
++from fused11 import Fused,measure as engine,valid
++from integer11 import *
++from trial11 import startup
++from exchange11 import plan as exchange
++from frozen_base import legacy
++SET=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def common(g,sc,name,method,cap):
++    if method in ('axial','batch','gate'):return engine(g,sc,name,method,cap)
++    if method not in BASES and method!='base': raise ValueError(method)
++    start=now()
++    check_map(g)
++    key,q,t,obstacles=sc
++    if not np.isfinite(cap) or cap<=0 or key!=name:raise ValueError('invalid call')
++    gate=Fused(g)
++    body=partition(name)[0];out=None
++    if method=='base':
++        r,c=exchange(gate,sc,cfg('fast_base',cap=cap))
++        r.update(inner_ms=r['ms'],third_inside=r['audit_ms'])
++    else:
++        r,c=legacy.repair(sc,method,cap,8,np.inf)
++        r.update(legacy_ms=r['ms'],point_ok=r['success'],legacy_inside=r['audit_ms'],area_ms=0.,area_checks=0,
++                 point_lower=r.get('lower'),point_clearance=r.get('clearance'))
++        if c is not None:
++            tic=now()
++            status,lo,hi,n=gate.review_trajectory(body,c,t)
++            r.update(grid_lower=lo,grid_upper=hi,lower=lo,clearance=hi,area_lower=lo,area_upper=hi,
++                     grid_calls=n,grid_reason=status,area_checks=1,area_ms=ms(tic))
++            if status!='ok':r.update(success=0,reason='grid_'+status);c=None
++    r.update(audit_ms=0.,review_poses=gate.n,review_pairs=gate.pairs,review_cells=gate.cells,raw_reason=r['reason'])
++    if c is not None:
++        status,info=limits(c,t)
++        ends=joints(c,t)
++        fixed=bc0(q)
++        if (abs(ends[0,-1]-fixed[3:]).max()>1.e-7 or abs(ends[1,0]-fixed[:3]).max()>1.e-7):
++            r.update(success=0,reason='endpoints')
++        elif not (status==1).all():r.update(success=0,reason='continuous_limits')
++        else:
++            tic=now()
++            proof=exact.verify(g,body,c,t)
++            r.update(integer_ms=ms(tic),derivative_upper=info[:,1].max(),**{'integer_'+k:v for k,v in proof.items()})
++            if proof['code']!=1:r.update(success=0,reason='integer_'+proof['status'])
++            elif not r['success'] or r['wrong'] or min(r['lower'],r['area_lower'])<SAFE:
++                raise AssertionError('admission disagreement')
++            else:out=Plan(c,t)
++    dt=ms(start)
++    r.update(ms=dt,over=max(0.,dt-cap))
++    if dt>cap:r.update(success=0,reason='timeout');out=None
++    return r,out
++
++def run(split):
++    startup(SET['methods'])
++    ext={'population':451} if split=='city' else {}
++    paired11.compare('common_'+split,split,False,SET['methods'],SET['cap'],SET['seed'],common,valid,stamp=SET,**ext)
++
++if __name__=='__main__':
++    for s in sys.argv[1:]:run(s)
+--- /dev/null
++++ b/fused11.cpp
+@@ -0,0 +1,130 @@
++// MF10's two independent temporal schedules on the original controls.
++// Keep the same levels, buffer, refusal tests and work limits. No optimiser
++// or interval-auditor code is used in either floating point test.
++#include "review11.cpp"
++#include <array>
++#include <stdexcept>
++#include <utility>
++namespace schedules {
++using Pose=std::array<double,3>;
++using Span=std::array<Pose,6>;
++using second_distance::Distance;
++constexpr double delta=.09, pad=1.e-8;
++struct Pair {
++ Span a,b;
++};
++inline Pair split(const Span& s){
++ Span z=s;
++ Pair u;
++ for(int i=0;i<=5;++i){
++  u.a[i]=z[0];u.b[5-i]=z[5-i];
++  for(int j=0;j<5-i;++j)for(int k=0;k<3;++k)
++   z[j][k]=(z[j][k]+z[j+1][k])*.5;
++ }
++ return u;
++}
++struct Evaluator {
++ Distance geom;
++ double ox,oy,cos0,sin0,radius;
++ const double *body;
++ int vertices;
++ long long counter=0;
++ double dist(const Pose& p){
++  ++counter;
++  double a=p[0]-ox,b=p[1]-oy;
++  if(!(std::max(std::abs(a),std::abs(b))<1e8&&std::abs(p[2])<1e8))throw std::domain_error("pose");
++  double d=geom.one(a*cos0+b*sin0,b*cos0-a*sin0,p[2]-angle,body,vertices);
++  if(!std::isfinite(d))throw std::domain_error("distance");
++  return d-1.e-10;
++ }
++ double angle=0;
++ double bound(const Pose& p,const Pose& r,double scale){
++  double dx=(p[0]-r[0])*scale,dy=(p[1]-r[1])*scale,dz=(p[2]-r[2])*scale;
++  double result=std::sqrt(dx*dx+dy*dy)+radius*std::abs(dz);
++  if(!std::isfinite(result))throw std::domain_error("displacement");
++  return result;
++ }
++ int certify(std::vector<Span> a,int depth,double &lower,double &upper){
++   lower=upper=std::numeric_limits<double>::infinity();
++   long long init=counter;
++   std::vector<Span> next,other;
++   for(int j=0;j<=depth;++j){
++    next.clear();other.clear();
++    double worst=std::numeric_limits<double>::infinity();
++    for(const Span& s:a){
++     Pair cuts=split(s);
++     const Pose& mid=cuts.b[0];
++     double d=dist(mid);upper=std::min(d,upper);
++     double margin=0;
++     for(auto &p:s)margin=std::max(margin,bound(p,mid,1.));
++     double lo=d-margin-pad;worst=std::min(worst,lo);
++     if(lo<delta){next.push_back(cuts.a);other.push_back(cuts.b);}
++     else lower=std::min(lower,lo);
++    }
++    if(upper<delta){lower=-std::numeric_limits<double>::infinity();return 0;}
++    if(next.empty())return 1;
++    if(j==depth||counter-init>30000){lower=std::min(lower,worst);return 2;}
++    next.insert(next.end(),other.begin(),other.end());a.swap(next);
++   }
++   throw std::domain_error("schedule");
++ }
++ int dense(const std::vector<Span>& ctrl,const double*c,const double*t){
++   std::vector<double> speed(ctrl.size(),0.);
++   std::vector<int> pending;
++   for(size_t j=0;j<ctrl.size();++j){
++    pending.push_back(int(j));
++    for(int k=0;k<5;++k){
++     Pose v;
++     for(int p=0;p<3;++p)v[p]=(ctrl[j][k+1][p]-ctrl[j][k][p])*5./t[j];
++     speed[j]=std::max(speed[j],bound(v,Pose{},1.));
++    }
++   }
++   for(int n:{16,64,256,1024}){
++    std::vector<int> keep;
++    bool hit=false;
++    for(int j:pending){
++     double min_d=std::numeric_limits<double>::infinity();
++     const double* coef=c+18*j;
++     for(int i=0;i<n;++i){
++       double x=t[j]*(i+.5)/n;
++       Pose p;
++       for(int d=0;d<3;++d){
++        p[d]=coef[15+d];
++        for(int k=4;k>=0;--k)p[d]=p[d]*x+coef[3*k+d];
++       }
++       min_d=std::min(min_d,dist(p));
++     }
++     hit|=min_d<delta;
++     if(min_d-speed[j]*t[j]/(2*n)-pad<delta)keep.push_back(j);
++    }
++    if(hit)return 3;
++    if(keep.empty())return 1;
++    pending.swap(keep);
++   }
++   std::vector<Span> hard;
++   for(int j:pending)hard.push_back(ctrl[j]);
++   double lo,hi;
++   return certify(std::move(hard),14,lo,hi)==1?1:3;
++ }
++};
++}
++extern "C" int fused11(const unsigned char*map,int h,int w,double pitch,int disc,const double*origin,
++                       const double*body,int n,double radius,const double*c,const double*t,const double*b,int num,
++                       double*result,std::int64_t*info){
++ using namespace schedules;
++ try {
++  if(h<=0||w<=0||!(pitch>0&&radius>0)||n<3||num<1||num>100000)return -1;
++  Evaluator test{Distance{map,h,w,pitch,disc!=0,std::vector<second_distance::Edge>(n)},
++                 origin[0],origin[1],std::cos(origin[2]),std::sin(origin[2]),radius,body,n};
++  test.angle=origin[2];
++  std::vector<Span> s(num);
++  for(int j=0;j<num;++j)for(int k=0;k<6;++k)for(int p=0;p<3;++p)s[j][k][p]=b[18*j+3*k+p];
++  int code=test.certify(s,11,result[0],result[1]);
++  info[0]=test.counter;
++  if(code==1)code=test.dense(s,c,t);
++  info[1]=test.counter;
++  info[2]=test.geom.pairs;
++  info[3]=test.geom.cells;
++  return code;
++ }catch(...){return -1;}
++}
+--- /dev/null
++++ b/fused11.py
+@@ -0,0 +1,129 @@
++"""11.65. One dispatch, both archival temporal schedules. Exact same work limits."""
++from review11 import *
++from protocol import load as problems
++from integer11 import window,audit_window,paired11
++from door11 import screen
++from data7 import coeff
++fn=ct.CDLL(str(OUT/'fused11.so')).fused11
++fn.argtypes=[P,I,I,D,I,P,P,I,D,P,P,P,I,P,P]
++fn.restype=I
++
++class Fused(Review):
++    def review_trajectory(self,b,c,t):
++        b,c,t=map(arr,(b,c,t))
++        if (b.ndim!=2 or b.shape[1]!=2 or not 3<=len(b)<=10000 or t.ndim!=1 or
++            c.shape!=(len(t),6,3) or not 0<len(t)<=100000 or not np.isfinite(b).all() or
++            not np.isfinite(c).all() or not np.isfinite(t).all() or (t<=0).any()):
++            raise ValueError('bad controls for verification')
++        ctrl=bern(c,t)
++        if not np.isfinite(ctrl).all():raise ValueError('nonfinite hull')
++        rad=np.linalg.norm(b,axis=1).max()
++        result=np.empty(2);info=np.zeros(4,np.int64)
++        code=fn(ptr(self.map),*self.map.shape,self.r,self.disc,ptr(self.origin),ptr(b),len(b),
++                rad,ptr(c),ptr(t),ptr(ctrl),len(t),ptr(result),ptr(info))
++        if code<0:raise ValueError('bad pose or geometry')
++        self.pairs+=int(info[2]);self.cells+=int(info[3]);self.n+=int(info[1])
++        return ('witness','ok','unresolved','independent')[code],result[0],result[1],int(info[0])
++
++def slow(g,b,c,t):
++    code,l,u,n=certify(g,b,c,t)
++    if code=='ok':
++        try:old.audit_grid(g,b,c,t)
++        except AssertionError:code='independent'
++    return code,l,u,n
++
++def compare(g,b,c,t,record):
++    for k in ['scan','fused']:
++        tick=time.perf_counter()
++        if k=='scan':
++            grid=Review(g);status,lo,hi,count=slow(grid,b,c,t)
++        else:
++            grid=Fused(g);status,lo,hi,count=grid.review_trajectory(b,c,t)
++        dt=(time.perf_counter()-tick)*1000
++        record.update({k+'_ms':dt,k+'_code':status,k+'_lo':lo,k+'_hi':hi,k+'_n':count,
++                       k+'_checks':grid.n,k+'_pairs':grid.pairs})
++    for name in ['code','n','checks']:
++        if record['scan_'+name]!=record['fused_'+name]:raise AssertionError(record)
++    for name in ['lo','hi']:
++        a,b=record['scan_'+name],record['fused_'+name]
++        assert a==b or abs(a-b)<1.e-10,record
++    return record
++
++def test():
++    pin()
++    rng=np.random.default_rng(116501);rows=[]
++    for i in range(720):
++        occ=rng.uniform(size=(11,17))<.2
++        size=[.05,.5,1.,1.5][i%4]
++        rot=rng.uniform(-3.2,3.2)
++        g=Grid(occ,size,[.349,-.35,rot],i%3==0).setup()
++        p=g.world(np.array([[5,7]]))[0]
++        c=rng.normal(size=(1+i%12,6,3))*.02
++        c[:,0,:2]+=p;c[:,:,2]*=70
++        t=rng.uniform(.25,2,size=len(c))
++        name=['rect','circle','L','jackal','U','long'][i%6]
++        rows.append(compare(g,partition(name)[0],c,t,dict(id=i)))
++    occ=np.zeros((7,9),bool);occ[3,5]=True
++    g=Grid(occ,1.).setup()
++    b=partition('rect')[0]
++    for i in range(15):
++        c=np.zeros((1,6,3));c[0,0]=[5.-b[:,0].max()-.09-(i-2)*1.e-9,3.,0.]
++        c[0,1,1]=1.
++        rows.append(compare(g,b,c,np.array([1.]),dict(id=len(rows))))
++    codes=collections.Counter(v['fused_code']for v in rows)
++    print(codes)
++    assert all(k in codes for k in ('ok','unresolved','witness'))
++    write(OUT/'fused_tests.csv',rows)
++
++def regression():
++    pin()
++    archive=group([r for r in read(OUT/'dual_full.csv')if int(r['success'])],'archive')
++    out=[]
++    for i,j in enumerate(old.spec()):
++        path=OUT/'fused'/f'map_{i}.csv'
++        if not path.exists():
++            g,tasks=problems(j)
++            cases=[(key(m),'input',coeff(sc[1],sc[2]),sc[2]) for m,sc in tasks if sc is not None]
++            z=f'accepted_{i}.npz'
++            with np.load(OUT/'dual_full'/z,allow_pickle=False) as data:
++                for r in archive[z,]:
++                    name=r['record']
++                    c,t=data[name+'_c'],data[name+'_t']
++                    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++                    cases.append((r['uid'],r['method'],c,t))
++            if cases:
++                write(path,[compare(g,partition(j[2])[0],c,t,dict(uid=u,method=k,dataset=j[0],map=j[1]))
++                            for u,k,c,t in cases])
++        if path.exists():out+=read(path)
++    assert len(out)==3050+sum(map(len,archive.values()))
++    write(OUT/'fused_checks.csv',out)
++    for (key0,),a in group(out,'fused_code').items():
++        print(key0,len(a),np.mean([float(z['scan_ms'])for z in a]),np.mean([float(z['fused_ms'])for z in a]))
++
++def measure(g,sc,name,k,cap):
++    if k=='axial':return window(g,sc,name,'axial',cap)
++    start=time.perf_counter()
++    if k not in ('batch','gate'): raise ValueError(k)
++    bad=k=='gate' and screen(g,sc)[0]
++    dt=(time.perf_counter()-start)*1000
++    if bad or dt>=cap:
++        r,p=dict(success=0,reason='gate_cut' if bad else 'timeout',wrong=0,queries=0,steps=0,audit_ms=0.),None
++    else:r,p=window(g,sc,name,'axial',cap-dt,review=Fused)
++    elapsed=(time.perf_counter()-start)*1000
++    r.update(ms=elapsed,over=max(0.,elapsed-cap),pre_ms=dt)
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def valid(g,sc,name,k,r,p):
++    return audit_window(g,sc,name,'axial',r,p)
++
++def run(split):
++    methods=['axial','batch','gate']
++    ext={'population':451} if split=='city'else {}
++    paired11.compare('batch_'+split,split,False,methods,35.,116502,measure,valid,
++                     stamp={'common':'boundwindow/axial','ablations':['batch','gate']},**ext)
++if __name__=='__main__':
++    for name in sys.argv[1:]:
++        if name=='test':test()
++        elif name=='regression':regression()
++        else:run(name)
+--- /dev/null
++++ b/headroom11.py
+@@ -0,0 +1,44 @@
++"""How much could a pure, zero-cost early rejection oracle save?
++
++The computed maxima apply to a *fixed* costed execution trace. An algorithm
++that changes directions, the verifier, or execution costs is outside this
++comparison. They are not claims about all classifiers.
++"""
++from stats11 import *
++def estimate(cost,ok,slack=0):
++    # Allow exactly floor(n/100) failed formerly-successful trials in the
++    # permissive diagnostic. A real NI claim would additionally require a CI.
++    if not np.isfinite(cost).all() or (cost<0.).any():raise ValueError('bad work')
++    good=cost[ok]
++    extra=np.sort(good)[-slack:].sum() if slack else 0
++    return (cost[~ok].sum()+extra)/cost.sum() if cost.sum() else 0.
++
++def bounds(tag,method):
++    a=[r for r in load([tag]) if r['method']==method]
++    if not a:raise ValueError((tag,method))
++    ok=arr(a,'success')==1
++    x=arr(a,'ms')
++    units=dict(ms=x,with_audit=x+arr(a,'audit_ms',0),inner=arr(a,'queries',0),
++               total_pairs=arr(a,'queries',0)+arr(a,'integer_pairs',0)+arr(a,'review_pairs',0))
++    rows=[]
++    for key,z in units.items():
++        row=dict(tag=tag,method=method,metric=key,n=len(a),ok=ok.sum(),baseline=z.mean(),
++                 expendable_failures=z[~ok].sum()/len(a),baseline_failures=(~ok).sum(),
++                 zero_loss=estimate(z,ok),drop_allowed=len(a)//100,
++                 extreme=estimate(z,ok,len(a)//100))
++        rows.append(row)
++    return rows
++
++def test():
++    cost=np.array([4.,5.,1.,0.]);ok=np.array([1,0,1,0],bool)
++    assert estimate(cost,ok)==.5 and estimate(cost,ok,1)==.9 and estimate(cost,ok,2)==1.
++def run(extra):
++    test()
++    pairs=[('parity_original','memo'),('parity_sealed','memo'),('clock_unseen','memo'),('clock_ros2','memo')]
++    pairs.extend(('boundwindow_'+s,'axial')for s in ['original','sealed','unseen','ros2'])
++    if extra:pairs.extend(('common_'+s,'gate')for s in ['original','sealed','unseen','ros2','city'])
++    out=[x for tag,m in pairs for x in bounds(tag,m)]
++    write(TABLES/('stopping_all.csv' if extra else 'stopping.csv'),out)
++    for r in out:
++        if r['metric'] in ('ms','total_pairs'):print(r['tag'],r['metric'],round(r['zero_loss'],4),round(r['extreme'],4))
++if __name__=='__main__':run('full' in sys.argv)
+--- a/integer11.py
++++ b/integer11.py
+@@ -14,7 +14,7 @@
+         raise ValueError('initialized static whole-cell grid required')
+     if exact.tube!='axial':raise RuntimeError('choose MF11_TUBE=axial')
+ 
+-def window(g,sc,name,kind,cap):
++def window(g,sc,name,kind,cap,*,review=Review):
+     if kind=='memo':return timed(g,sc,'memo',cap)
+     start=now()
+     check_map(g)
+@@ -28,7 +28,7 @@
+         r,p=dispatch(g,(key,q,t,o),'memo',cap)
+     else:
+         result={}
+-        gate=Review(g)
++        gate=review(g)
+         r,c=stacked(gate,(key,q,t,o),'memo',cap,record=result)
+         r.update(review_poses=gate.n,review_pairs=gate.pairs,review_cells=gate.cells,
+                 third_inside=r['audit_ms'],inner_ms=r['ms'],audit_ms=0.,raw_reason=r['reason'])
+--- a/repair11.py
++++ b/repair11.py
+@@ -67,6 +67,11 @@
+  v=metrics(c,t)
+  if not dynamic_ok(v):return 'dynamic',v
+  body=partition(name)[0]
++ # Optional compiled evaluation of both complete MF10 temporal schedules.
++ if getattr(type(grid),'review_trajectory',None) is not None:
++  why,lo,hi,n=grid.review_trajectory(body,c,t)
++  v.update(clearance=hi,lower=lo,geos_calls=n)
++  return why,v
+  why,lo,hi,n=certify(grid,body,c,t)
+  v.update(clearance=hi,lower=lo,geos_calls=n)
+  if why=='ok':

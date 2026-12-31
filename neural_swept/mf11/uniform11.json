@@ -1,0 +1,50 @@
+{
+  "version": "11.92",
+  "tag": "uniform_original",
+  "pairing": "Original 3050 MF10 repair windows, all six historic controls and both geometric solvers, identically timed shared continuous predicates with independent replay. Same algorithms as oneclock_original. This is a second measurement with different validation costs. Preserve the first clock, never pick the best of either.",
+  "hypothesis": "If geometry is the main bottleneck, the advantage should persist when all historical solvers are given the shared independent threshold check. Check at base as well as gate. Do not bundle support changes into fixed-support results.",
+  "start": 119201,
+  "ms": 35,
+  "n": 3050,
+  "methods": [
+    "B2",
+    "B3",
+    "B5",
+    "C0",
+    "C5",
+    "C6",
+    "base",
+    "gate"
+  ],
+  "primary": [
+    [
+      "gate",
+      "B2"
+    ],
+    [
+      "gate",
+      "B5"
+    ],
+    [
+      "gate",
+      "C6"
+    ],
+    [
+      "gate",
+      "base"
+    ],
+    [
+      "base",
+      "B2"
+    ],
+    [
+      "base",
+      "B5"
+    ],
+    [
+      "base",
+      "C6"
+    ]
+  ],
+  "clock": "oneclock11.execute(...,verification='shared'), separate veto, all attempts inside one budget, all families, deterministic per-UID method permutation. New supplementary contrast family separate from previously evaluated studies."
+}

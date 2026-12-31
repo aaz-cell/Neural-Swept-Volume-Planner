@@ -1,0 +1,9 @@
+{
+  "version": "11.170",
+  "hypothesis":"Do all the original point-certified C6 outputs with a reported solid witness still exhibit one under independent geometry, and how many can MF11 fix from the *original* launch?",
+  "rows":2502, "confirmed":1659, "method":"C6","seed":1001,
+  "history":"c72f00984d785f5cea0e1dc59893d248d14037b8b5d7d637abe20f7a34f073dc",
+  "scope":"All 2502 historical C6 point passes. Freeze the original history, recompute candidates without a deadline and compare the available numerical fingerprints. No time comparison. No original coefficient hashes assumed.",
+  "fields":["steps","queries","prior_norm","clearance","lower","jerk","length","dynamic","speed","omega","lateral","acc","alpha","join","grid_upper","grid_lower","grid_calls","grid_reason"],
+  "max_depth":22
+}

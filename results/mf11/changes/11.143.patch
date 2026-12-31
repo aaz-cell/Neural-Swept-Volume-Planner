@@ -1,0 +1,180 @@
+--- /dev/null
++++ b/build_ring.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/ring11.cpp" -o "$O/ring11.so.tmp"
++mv "$O/ring11.so.tmp" "$O/ring11.so"
+--- /dev/null
++++ b/ring11.cpp
+@@ -0,0 +1,38 @@
++#define MF11_RING
++#define rowrequest11 ring11
++#define Demand RingDemand
++#include "rowrequest11.cpp"
++#undef Demand
++#undef rowrequest11
++
++// Reference check independent of planning: compare every individual offset
++// in the joint template, including the final rotation crossing 2*pi.
++extern "C" int match_masks11(Scene*s,int factor,int k,double*values){
++ using namespace mf11::stripes;
++ if(!s||!values||factor<1||factor>7||k<4||k>64)return -2;
++ try{
++   RingDemand graph(*s,factor,k,30.);
++   auto mark=[](const std::vector<Link>& links,std::vector<unsigned char>&mask){
++     for(const auto &r:links){
++       for(int x=r.lo;x<r.hi;x++)
++         mask.at((r.y+128)*257+x+128)=1;
++     }
++   };
++   std::fill_n(values,6,0.);
++   for(int a=0;a<k;++a){
++     std::vector<unsigned char> endpoints(257*257),turn(endpoints),extra(endpoints);
++     mark(graph.position_mask(a),endpoints);
++     mark(graph.position_mask((a+1)%k),endpoints);
++     mark(graph.mask(a,true),turn);
++     mark(graph.remainder(a),extra);
++     for(size_t i=0;i<endpoints.size();i++){
++       if(extra[i]!=(turn[i]&&!endpoints[i]))return a+1;
++       values[0]+=endpoints[i];values[1]+=turn[i];values[2]+=extra[i];
++       if(endpoints[i]&&!turn[i])++values[3];
++     }
++     values[4]+=std::find(extra.begin(),extra.end(),1)!=extra.end();
++     ++values[5];
++   }
++   return 0;
++ }catch(...){return -1;}
++}
+--- /dev/null
++++ b/ring11.hpp
+@@ -0,0 +1,52 @@
++// Within Demand. Every rotation tests a source, destination and sweep.
++// A required-free cell covered by either endpoint never has to be tested
++// AGAIN for the sweep. No assumption that the angular predicate is exact,
++// or that it agrees with endpoint masks on floating point boundaries.
++std::vector<std::vector<Link>> endpoints;
++const std::vector<Link>& position_mask(int a) {
++  if(endpoints.empty()) endpoints.resize(k);
++  auto& v=endpoints[a];
++  if(v.empty())v=Plane::mask(a,false);
++  return v;
++}
++std::vector<Link> remainder(int a){
++  auto& first=position_mask(a);
++  auto& last=position_mask((a+1)%k);
++  const int d=int(std::ceil((s.radius+safe+1.e-6)/pitch+1.5));
++  if(d>128)throw std::bad_alloc();
++  const int width=2*d+1;
++  std::vector<unsigned char> covered(width*width,0);
++  for (const auto* layer:{&first,&last}) {
++    for(const auto& z:*layer){
++       const int t=(z.y+d)*width+d;
++       std::fill(covered.begin()+t+z.lo,covered.begin()+t+z.hi,1);
++    }
++  }
++  Pose p{{0,0},double(a)*Lattice::tau/k},q{{0,0},double(a+1)*Lattice::tau/k};
++  std::vector<Link> links;
++  for(int i=-d;i<=d;++i){
++    int from=d+1;
++    for(int j=-d;j<=d+1;++j){
++      V c{pitch*j,pitch*i};
++      bool blocked=false;
++      if(j<=d && !covered[(d+i)*width+d+j] &&
++         c.norm()<=s.radius+safe+.708*pitch+1.e-6){
++        ++tests;
++        blocked=!raster.possible(p,q,c);
++      }
++      if(blocked){if(from>d)from=j;}
++      else if(from<=d){links.push_back({i,from,j});from=d+1;}
++    }
++    tick();
++  }
++  parts+=links.size();
++  return links;
++}
++Table prepare(int a,bool turn) {
++  auto table=group_table(turn?remainder(a):position_mask(a),factor);
++  if(!turn)return table;
++  // A residual forbidden subcell which does not overlap an endpoint
++  // subcell may still lie inside the same input pixel. Dropping those is
++  // optional. Here we keep them to preserve phase-independent semantics.
++  return table;
++}
+--- /dev/null
++++ b/ring11.json
+@@ -0,0 +1,6 @@
++{
++ "version":"11.143","test_seed":121434,"repeat_seed":121435,
++ "question":"Can the endpoints be subtracted exactly from continuous rotated occupancy templates in the proposal graph? No relaxation of final geometry, no precomputed map, one clock for each search.",
++ "checks":"Explicit bit-mask identity versus all nominal orientations on twelve simple and nonconvex polygons. 288 generated paired cases. Repeat 64 development passes on the independent synthetic plans. Require identical path output, labels visited, and search arcs absent resource limits. Report any additional generated rows and refusals.",
++ "go":"Take to timed full-route replay only if both larger sizes (1024 and 2048) at spatial factor 3 and 32 headings reduce the median shared cost, without any additional limit or safety veto."
++}
+--- /dev/null
++++ b/ring11.py
+@@ -0,0 +1,40 @@
++"""Exact subtraction of endpoint masks from required-free rotation tests."""
++import sys,json
++import ctypes as ct
++from pathlib import Path
++import numpy as np
++from protocol import Grid,OUT,partition,write,pin
++from rowrequest11 import selected,experiment
++from solid11 import Solid,ptr
++from ipa11 import register
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++lib=ct.CDLL(str(OUT/'ring11.so'))
++ring=lib.ring11
++ring.argtypes=selected.argtypes
++ring.restype=selected.restype
++compare=lib.match_masks11
++compare.argtypes=[ct.c_void_p,ct.c_int,ct.c_int,ct.c_void_p]
++compare.restype=ct.c_int
++
++def test():
++    pin();register()
++    rows=[]
++    for n in ('rect','chisel11','recess11','slot126','arm141','U','T','long','L','hook','jackal','circle'):
++        body=partition(n)[0]
++        for pitch,f,k in [(.05,1,16),(.05,3,32),(.12,5,24),(.15,7,12)]:
++            g=Grid(np.zeros((71,80),bool),pitch).setup()
++            s=Solid(body,g,gate=2)
++            out=np.zeros(6)
++            check=compare(s.handle,f,k,ptr(out))
++            assert check==0 and out[-1]==k
++            rows.append(dict(name=n,pitch=pitch,f=f,k=k,endpoints=int(out[0]),
++                             turn=int(out[1]),residual=int(out[2]),missing=int(out[3]),
++                             nonzero=int(out[4])))
++    write(OUT/'ring_test.csv',rows)
++    print('offsets',len(rows),sum(r['k']for r in rows),sum(r['turn']for r in rows),sum(r['residual']for r in rows))
++
++if __name__=='__main__':
++    for phase in sys.argv[1:]:
++        if phase=='test':test()
++        else:experiment('ring',S,dict(eager=selected,ring=ring),phase)
+--- a/rowrequest11.cpp
++++ b/rowrequest11.cpp
+@@ -43,6 +43,9 @@
+       if(!(i&127))tick();
+     }
+  }
++#ifdef MF11_RING
++#include "ring11.hpp"
++#endif
+  const Band& get(int y,int a,bool turn=false){
+    int slot=2*a+int(turn);
+    Band& result=memo[size_t(slot)*h+y];
+@@ -50,7 +53,11 @@
+    if(!(nrows++&63))tick();
+    Table& table=masks[slot];
+    if(table.empty()){
++#ifdef MF11_RING
++      table=prepare(a,turn);
++#else
+       table=group_table(mask(a,turn),factor);
++#endif
+       ++nmasks;
+    }
+    auto& cur=result.r;

@@ -1,0 +1,12 @@
+{
+ "version":"11.96",
+ "protocol":"884a5ccc18a8e371f5c4742d970a531dd9499989607014a5b3610cb79117ddcc",
+ "tag":"junction_fresh",
+ "seed":119601,
+ "cap":35,
+ "methods":["gate","swing","gate_box","centred_box","swing_box","B2_box","C6_box"],
+ "contrasts":[["swing_box","swing"],["gate_box","gate"],["swing_box","gate_box"],["swing_box","centred_box"],["centred_box","gate_box"],["swing_box","B2_box"],["swing_box","C6_box"]],
+ "scope":"Prospective new query transfer on the nine previously used maze and warehouse maps of the MAPF campaign. The map identities are not out of sample.",
+ "sample":"Use junction11.json and the locked geometry of maps2.json. Change to even-3. Ignore exact and reversed pairs from both prior experiments including the direct and invalid starts. Same 48-row rule, same four outlines. Preserve all refusals. No retuning.",
+ "hypotheses":"Swept boxes can improve throughput of the online GEOS predicate in the shift-augmented algorithm. Separate incremental shift effect by comparing to centred_box under the same cap. Map-cluster intervals use the nine maps, paired event test Holm within the seven contrasts. No retrospective timing replacement."
+}

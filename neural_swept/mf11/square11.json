@@ -1,0 +1,29 @@
+{
+  "version": "11.157",
+  "question": "Does changing BARN to square obstacles remove strict safety even with unlimited computation? Compare guaranteed exclusions, continuous constructions, and budget misses.",
+  "protocol": "All failed square controls, immutable endpoints, orientation lifts, original window time. No finite search failure is counted as an exclusion. Posterior only.",
+  "seed": 121570,
+  "radial_factor": 16,
+  "levels": [
+    [
+      4,
+      128
+    ],
+    [
+      8,
+      256
+    ],
+    [
+      16,
+      512
+    ]
+  ],
+  "stamp_buffer": 0.0005,
+  "graph_limit": 5000000,
+  "checks": [
+    "4 cells / 600 mm slot fails for 430+180 mm",
+    "5 cells / 750 mm slot stays connected",
+    "diagonal edges touch",
+    "G5, GEOS, exact verification of any recovered trajectory"
+  ]
+}

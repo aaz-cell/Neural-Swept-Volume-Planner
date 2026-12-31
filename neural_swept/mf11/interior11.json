@@ -1,0 +1,18 @@
+{
+  "version": "11.155",
+  "question": "Could the BARN interior-cylinder discrepancy or a square-cell interpretation change which of the reported continuous paths are safe?",
+  "scope": "Post hoc file semantics, no planning, network, timing or relabelling of MF10 or MF11. XML and the original BARN cylinder shape are authoritative. Restore every raw inner pixel as a disk of the same radius only in a separate counterfactual. Compare square cells only in another counterfactual.",
+  "worlds": 300,
+  "pitch_mm": 150,
+  "radius_mm": 75,
+  "clearance_mm": 90,
+  "seed": 121550,
+  "queries": "All BARN start/goal pairs, all original BARN repair windows, and every path in the independent full verification capsule. Count per UID and per unique path within UID. Preserve rejections.",
+  "test_cases": [
+    "Intact 7x7 square with a hollowed interior",
+    "A point in the interior is a counterexample to unrestricted equality",
+    "Lower margin on the boundary of a removed cell",
+    "A covered raw grid cell cannot be silently represented by its centre when it is a square",
+    "Missing external cell is a fatal error"
+  ]
+}

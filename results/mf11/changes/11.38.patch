@@ -1,0 +1,479 @@
+--- /dev/null
++++ b/build_raster.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/raster11.cpp" -o "$O/raster11.so.tmp"
++mv "$O/raster11.so.tmp" "$O/raster11.so"
+--- a/cases11.py
++++ b/cases11.py
+@@ -72,7 +72,7 @@
+    label=f'{tag}_{ii}'
+    curves[label+'_c']=c;curves[label+'_t']=dt
+    diagnostic_row=diagnostic(s,g,b,c,dt)
+-   records.append(dict(kind=case,uid=uid,name=name,method=tag,iteration=ii,frame=label,n=len(dt),
++   records.append(dict(kind=case,uid=uid,name=name,method=tag,iteration=it.get('step',ii),frame=label,n=len(dt),
+                       code=code,accepted=int(ii==len(items)-1 and why=='ok'),result=why,
+                       lb=bounds[0] if code==1 else None,**diagnostic_row))
+    if code in (-1,0) and w[ENTITY]!=-10:
+@@ -92,12 +92,13 @@
+  for k in methods[case]:
+   path=[]
+   if k in ('C6','B2'):
+-   r,c=legacy.repair(sc,k,np.inf,8)
++   seq=[]
++   r,c=legacy.repair(sc,k,np.inf,8,trace=seq)
+    if c is not None:
+     why,lo,hi,count=certify(g,b,c,t)
+     if why=='ok':
+      why,_=audit(g,sc,c)
+-    path=[dict(c=c,t=t)]
++    path=[dict(c=initial,t=t)]+[dict(c=e[1].c,t=t) for e in seq] if seq else [dict(c=c,t=t,step=r['steps'])]
+     r['reason']=why if why=='ok' else 'area_'+why
+   elif k=='net1101':r,c=execute(g,sc,k,cap=np.inf,trace=path)
+   elif k=='walls':r,c=run_one(g,sc,k,cap=np.inf,trace=path)
+@@ -105,6 +106,7 @@
+    z={}
+    r,c=pipeline(g,sc,k,cap=1000.,trace=path,record=z)
+    if not path and z:path=[dict(c=c,t=z['durations'])]
++   if path:path[-1]['step']=r['steps']+int(r['repair_front'])
+   elif k in ('proxy','proxy_cut'):r,c=cross(g,sc,k,cap=np.inf,trace=path)
+   elif k=='paired':
+    r,c=repair(g,sc,cfg(k,cap=np.inf),trace=path)
+--- a/draw11.py
++++ b/draw11.py
+@@ -87,8 +87,8 @@
+   ax.plot(*bx,'o',color=color,mec='white',mew=.6,ms=4,zorder=5)
+ CASES={
+  'point_region':'A passing point proxy can miss the obstacle surface',
+- 'feedback':'An unresolved collision check returns a new constraint',
+- 'row_only':'Row8 succeeds where the solid update stalls',
++ 'feedback':'A failed area check returns a new constraint',
++ 'row_only':'Row8 succeeds where the solid update fails',
+  'solid_only':'Contact with the entire wall guides the repair',
+  'insert_win':'An extra support unlocks a narrow passage',
+  'insert_loss':'Additional degrees of freedom can also hurt',
+@@ -131,7 +131,7 @@
+   if k=='initial':continue
+   ax.plot([int(e['iteration']) for e in p],[1000*float(e['clearance'])for e in p],'-o',color=colors[k],ms=4,lw=1.5,label=LABELS[k])
+  ax.set_xlabel('Correction step');ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+- ax.legend(loc='lower center',bbox_to_anchor=(.5,-.48),ncol=2,fontsize=7,columnspacing=.8)
++ ax.legend(loc='lower center',bbox_to_anchor=(.5,-.38),ncol=2,fontsize=7,columnspacing=.8)
+  fig.text(.06,.052,'Footprints and normals are samples. Negative values denote penetration or an escape estimate.\nOnly a continuous certificate plus independent replay permits release.',color=MUTED,fontsize=7.8)
+  finish(fig,'cases/'+kind)
+ 
+--- /dev/null
++++ b/figures11.py
+@@ -0,0 +1,150 @@
++"""Plots from immutable per-task data or their reproducible CSV summaries."""
++from draw11 import *
++from stats11 import TABLES
++from matplotlib.ticker import FuncFormatter
++DATASETS=['barn','room','maze','random','street','nav']
++DS=dict(zip(DATASETS,['BARN','Room','Maze','Random','Street','Nav2']),all='All')
++def figure(k,h,sub,cols=2,figsize=(10,5.6),gap=.3,**kw):
++ fig,axes=plt.subplots(1,cols,figsize=figsize,**kw)
++ fig.subplots_adjust(left=.08,right=.963,top=.69,bottom=.18,wspace=gap)
++ title(fig,k,h,sub)
++ return fig,axes
++def note(fig,txt):
++ fig.text(.055,.035,txt,color=MUTED,fontsize=8,va='bottom')
++def values(v,k='rate',scale=1.):
++ return np.array([float(r[k])*scale for r in v])
++def table(tag,ds='all'):
++ return {r['method']:r for r in read(TABLES/tag/'summary.csv')if r['dataset']==ds}
++def keylist(rows,methods):
++ return [rows[m]for m in methods]
++def bars(ax,v,labels,colors,fmt='{:.1f}',lim=100):
++ loc=np.arange(len(labels))
++ ax.barh(loc,v,color=colors,height=.57)
++ ax.set_yticks(loc,labels)
++ ax.invert_yaxis();ax.set_xlim(0,lim*1.1)
++ ax.grid(axis='x',color=FOG,lw=.8)
++ for i,x in enumerate(v):
++  ax.text(x+lim*.014,i,fmt.format(x),va='center',fontsize=8,fontweight='bold')
++ ax.spines['left'].set_visible(False);ax.tick_params(axis='y',length=0)
++
++def overview():
++ fig=plt.figure(figsize=(11,5.1))
++ title(fig,'01    /    Method','Repair the same physical region that will be verified',
++  'The optimizer proposes a motion. The continuous verifier can add constraints, request refinement or block release.')
++ ax=fig.add_axes([.02,.085,.955,.645]);ax.set_xlim(-.2,11.25);ax.set_ylim(-.08,3.9);ax.axis('off')
++ def node(x,y,w,head,body,tone):
++  p=FancyBboxPatch((x,y),w,1.08,boxstyle='round,pad=0.05,rounding_size=.08',linewidth=.8,facecolor=mpl.colors.to_rgba(tone,.055),edgecolor=tone)
++  ax.add_patch(p);ax.text(x+.1,y+.8,head,color=tone,weight='bold',va='center',size=9.8)
++  ax.text(x+.1,y+.405,body,color=INK,va='center',size=8.25,linespacing=1.4)
++ def arrow(x,y,u,v,color=MUTED,style='-'):
++  ax.annotate('',(u,v),(x,y),arrowprops=dict(arrowstyle='-|>',color=color,lw=1.3,ls=style,shrinkA=0,shrinkB=0))
++ node(.05,2.45,2.1,'Frozen window','Map, polygon, poses\nFixed endpoint PVA',INK)
++ node(2.65,2.45,2.2,'Contact rows','Closest solid features\nPose and knot gradients',CYAN)
++ node(5.35,2.45,2.15,'Clamped update','Soft constraints, box\nFixed-time quintics',PURPLE)
++ node(8,2.45,2.98,'Continuous area proof','Swept lower bound ≥ 90 mm\nRefine every undecided interval',SEA)
++ for x,y in [(2.23,2.56),(4.93,5.26),(7.58,7.91)]:arrow(x,2.995,y,2.995)
++ node(.05,.20,2.10,'Optional reseed','Stop or propose a path\nOne shared clock',MUTED)
++ node(2.65,.20,2.2,'Reject','Unresolved, over time\nor audit failure',RUST)
++ node(5.35,.20,2.15,'Release','Trajectory coefficients\nand segment durations',SEA)
++ node(8,.20,2.98,'Independent replay','Separate geometry implementation\nBoundary and dynamics checks',INK)
++ arrow(9.5,2.37,9.5,1.36,SEA);arrow(7.92,.74,7.58,.74,SEA)
++ arrow(8.5,2.37,8.5,1.87,RUST);arrow(8.5,1.87,3.75,1.87,RUST)
++ arrow(3.75,1.87,3.75,2.37,RUST);arrow(3.75,1.87,3.75,1.36,RUST)
++ ax.text(6.1,1.97,'New witness or unresolved interval',ha='center',color=RUST,size=8)
++ arrow(1.08,1.36,1.08,1.87,MUTED,'--');arrow(1.08,1.87,3.7,1.87,MUTED,'--')
++ note(fig,'Optional geometry and learning branches change proposals only. Every returned motion must satisfy the same gates.')
++ finish(fig,'01_method')
++def public():
++ d=['all']+DATASETS
++ keys=['B2','C6','fast_base','fast_bridge']
++ f,a=figure('02    /    Frozen benchmark','Where full-area constraints change the outcome',
++  'First failed window per original MF10 task. Endpoint violations remain in the denominator.',cols=1)
++ x=np.arange(len(d))
++ A=[table('original',e)for e in d]
++ for j,(m,color,lab)in enumerate(zip(keys,[MUTED,GOLD,SEA,CYAN],['Row8','C6','Solid','Extra supports'])):
++  y=values([p[m]for p in A],scale=100)
++  a.bar(x+(j-1.5)*.19,y,width=.186,color=color,label=lab)
++ up={r['dataset']:r for r in read(TABLES/'ceilings.csv') if r['tag']=='extra_original'and r['method']=='fast_bridge'}
++ y=[100*float(up[k]['upper_bound'])/int(up[k]['n']) for k in d]
++ a.hlines(y,x-.4,x+.4,color=INK,lw=1.7,label='Necessary-condition ceiling',zorder=4)
++ a.set_xticks(x,[DS[k]+'\n'+A[j]['B2']['n'] for j,k in enumerate(d)])
++ a.set_ylim(0,107);panel(a,ylabel='Strict repairs  (%)')
++ a.legend(loc='lower left',bbox_to_anchor=(-.01,1.015),ncol=5)
++ note(f,'Numbers under the labels give repair tasks. The ceiling excludes only independently demonstrated obstructions. It is not achievable by definition.')
++ finish(f,'02_local')
++def gaps():
++ d=table('original')
++ f,ax=figure('03    /    Representation mismatch','A passing point test often leaves an unsafe swept area',
++  'Measured on all original repair tasks with the point test enabled. The area verifier vetoes every actual violation.',gap=.37)
++ labels=['Row8','Long','C0','C5','C6','Solid + G5']
++ m=['B2','B5','C0','C5','C6','paired']
++ colors=[MUTED,MUTED,GOLD,GOLD,GOLD,SEA]
++ for a,key,caption in zip(ax,['first_leak_ratio','rate'],['Point passes with an area witness','Strictly verified local repairs']):
++  bars(a,values(keylist(d,m),key,100),labels,colors)
++  a.set_title(caption,loc='left')
++  a.set_xlabel('Share  (%)')
++ note(f,'Left: one first passing point test per task, denominator varies by method. Right: the same 3,050 tasks for every method.')
++ finish(f,'03_gap')
++def runtime():
++ f,ax=figure('04    /    Runtime','Count failed attempts and report audit costs separately',
++   'Online 35 ms local-window cap on a single CPU thread. No offline audit can turn a rejection into a success.',gap=.35)
++ names=['Fast','+ supports','Double','Double + S']
++ r=[table(t)[m]for t in ('original','dual_full')for m in ('fast_base','fast_bridge')]
++ for z in r[:2]:z['dual_ms']='0'  # this control has no second online gate
++ x=np.arange(4)
++ a=ax[0]
++ fields=['events_ms','qp_ms','area_ms','dual_ms']
++ prev=np.zeros(4)
++ for k,l,c in zip(fields,['Events','QP step','Proof','2nd gate'],[CYAN,PURPLE,SEA,GOLD]):
++  v=values(r,k)
++  a.bar(x,v,.56,bottom=prev,color=c,label=l);prev+=v
++ a.bar(x,values(r,'ms')-prev,.56,bottom=prev,color=GREY,label='Other')
++ a.set_xticks(x,names);a.set_ylim(0,max(values(r,'ms'))*1.3)
++ a.legend(ncol=3,loc='upper left',fontsize=7,columnspacing=.9)
++ panel(a,'Mean online time','Time  (ms)')
++ a=ax[1];a.bar(x,values(r,'ms'),.56,color=SEA,label='Online')
++ a.bar(x,values(r,'audit'),.56,bottom=values(r,'ms'),color=SKY,label='External audit')
++ a.set_xticks(x,names)
++ panel(a,'Complete measured cost','Time  (ms)')
++ a.set_ylim(0,max(values(r,'with_audit'))*1.25);a.legend(ncol=2,loc='upper left')
++ note(f,'Fast uses fixed support; + S adds adaptive support. Double adds an independent swept-hull gate inside the budget. All four receive a full legacy replay.')
++ finish(f,'04_cost')
++def learning():
++ f,ax=figure('05    /    Learning','A useful cost prediction can still miss the noninferiority bound',
++  'Handoff after two corrections, relative to the same eight-step solver. Lines show paired 95% intervals.',gap=.33)
++ names=['Synthetic','New bodies','New maps','Historical']
++ tags=['risk_holdout','risk_transfer','risk_challenge','risk_original']
++ for i,(k,l)in enumerate([('gain','Change in strict success  (pp)'),('query_reduction','Entity-pair savings  (%)')]):
++  a=ax[i];x=np.arange(len(tags))
++  for j,m in enumerate(['net1101','net1102','net1103']):
++   r=[next(r for r in read(TABLES/t/'paired.csv')if r['dataset']=='all'and r['method']==m and r['ref']=='full')for t in tags]
++   v=values(r,k,100);lo=values(r,k+'_lo',100);hi=values(r,k+'_hi',100)
++   a.errorbar(v,x+(j-1)*.19,xerr=np.array([v-lo,hi-v]),fmt='o',ms=4,lw=1.4,capsize=2,color=[SEA,CYAN,PURPLE][j],label=str(1101+j))
++  a.axvline(-1 if i==0 else 25,color=RUST,lw=1.2,ls='--');a.grid(axis='x',color=FOG)
++  a.set_yticks(x,names);a.invert_yaxis();a.set_xlabel(l)
++  a.set_title('Paired success' if i==0 else 'Narrow-phase work',loc='left')
++  if i==0:a.legend(ncol=3,loc='lower left',bbox_to_anchor=(-.07,-.39))
++ note(f,'Dashed lines: −1 pp noninferiority margin and 25% query target. Each training seed is paired separately. Public intervals resample maps.')
++ finish(f,'05_learning')
++def route():
++ f,ax=figure('06    /    Complete routes','Moving a stop boundary can reopen a route',
++  'All 3,295 valid original start–goal pairs, including 245 directly safe routes. Separate 500 ms planning clock.',gap=.42)
++ d=table('route_total')
++ keys=['locked','expand','halt','still','turn','reserveshiftflow','adaptive']
++ labs=['Locked','Expand','Halt','Fixed yaw','Turn','Shift + flow','Retry']
++ colors=[MUTED,CYAN,INK,SEA,SEA,PURPLE,GOLD]
++ if (TABLES/'joint_original'/'summary.csv').exists():
++  d['bracket']=table('joint_original')['bracket'];keys+=['bracket'];labs+=['Tile graph'];colors+=[RUST]
++ r=keylist(d,keys)
++ bars(ax[0],values(r,scale=100),labs,colors)
++ ax[0].set_title('Strict end-to-end success',loc='left')
++ ax[0].set_xlabel('Success  (%)');ax[0].axvline(100*3123/3295,ls=':',lw=1.,color=INK)
++ a=ax[1];a.set_title('Online vs supplementary cost',loc='left')
++ x=np.arange(len(labs));a.barh(x,values(r,'ms'),.58,color=SEA,label='Online mean')
++ a.barh(x,values(r,'audit'),.58,left=values(r,'ms'),color=SKY,label='Extra audit')
++ a.scatter(values(r,'p95'),x,color=INK,marker='|',s=70,label='Online P95')
++ a.invert_yaxis();a.set_yticks(x,labs);a.set_xlabel('Time per task  (ms)')
++ a.grid(axis='x',color=FOG);a.legend(ncol=3,loc='lower right',bbox_to_anchor=(1,-.38))
++ note(f,'Locked and Expand start from the cached front-end construction. The rest change the front end or retry with one. Dotted mark: geometric ceiling.')
++ f.subplots_adjust(left=.13)
++ finish(f,'06_routes')
+--- /dev/null
++++ b/raster11.cpp
+@@ -0,0 +1,147 @@
++// Packed swept solid stencils for fine occupancy grids, priced per request.
++// No finite centre-line sample is a certificate. An inconclusive edge is blocked.
++// The complete candidate still goes through the original independent gates.
++#include "solid11.cpp"
++namespace mf11 {
++struct Raster: Lattice {
++ struct Entry{int dr;uint64_t word;};
++ using Mask=std::vector<Entry>;
++ int radius;
++ int stride;
++ struct Bits {
++  bool ready=false;
++  int tries=0;
++  Mask list;
++ };
++ std::vector<uint64_t> bits;
++ std::vector<Bits> saved;
++ int64_t trials=0,blocks=0,wordcount=0;
++ int trigger;
++ Raster(Scene&world,int k,double yaw,int skip):Lattice(world,1,k,yaw),
++  radius(int(std::ceil((s.radius+safe+1.e-6)/s.r+1.5))),stride((s.cols+63)/64+2),saved(k*10),trigger(skip){}
++ void setup(){
++  if(!bits.empty())return;
++  bits.assign(stride*nr,~uint64_t(0));
++  for(int i=0;i<nr;i++){
++   uint64_t*row=&bits[i*stride+1];
++   for(int j=0;j<nc;j++)if(!s.grid[i*nc+j])
++    row[j/64]&=~(uint64_t(1)<<(j%64));
++  }
++ }
++ // Local coordinates are centred at the lattice source. A separating axis
++ // is only tried after a positive, closed-cell separation test at the midpoint.
++ bool possible(Pose q,Pose z,V center,int depth=0){
++  Pose p=(q+z)*.5,delta=(z+q*(-1.))*.5;
++  double e=s.radius*std::abs(delta.a)+delta.p.norm();
++  if((p.p-center).norm()>s.radius+s.r*.708+safe+e+1.e-7)return true;
++  ++s.count.pairs;++s.count.poses;
++  s.poly.reset(s.body,p);
++  V r{.5*s.r,.5*s.r};auto hit=s.poly.rect({center-r,center+r});
++  if(hit.d<safe)return false;
++  if(hit.d-e>=safe+2.e-8)return true;
++  V n=hit.n;
++  double sup=center.dot(n)+.5*s.r*(std::abs(n.x)+std::abs(n.y));
++  double lower=1.e100;
++  for(auto v:s.poly.v){
++   double slope=(delta.p+(v-p.p).left()*delta.a).dot(n);
++   lower=std::min(lower,v.dot(n)-sup-std::abs(slope));
++  }
++  if(lower-.5*s.radius*delta.a*delta.a>=safe+2.e-8)return true;
++  if(depth>=10)return false;
++  return possible(q,p,center,depth+1)&&possible(p,z,center,depth+1);
++ }
++ void compile(Bits&m,int a,int j){
++  setup();
++  ++prepriced;
++  m.ready=true;
++  Pose p{{0.,0.},angle0-s.origin.a+a*tau/angles};
++  Pose q{{s.r*dx[j],s.r*dy[j]},p.a+((j==8)-(j==9))*tau/angles};
++  for(int i=-radius;i<=radius;i++){
++   uint64_t stencil=0;
++   for(int k=-radius;k<=radius;k++){
++    ++trials;
++    if(!possible(p,q,{s.r*k,s.r*i}))stencil|=uint64_t(1)<<(radius+k);
++   }
++   if(stencil)m.list.push_back({i,stencil});
++  }
++ }
++ bool allow(int r,int c,int a,int j){
++  ++tested;
++  Bits&m=saved[a*10+j];
++  if(!m.ready){
++   if(++m.tries<=trigger)return check(s,pose(r,c,a),pose(r+dy[j],c+dx[j],a+(j==8)-(j==9)));
++   compile(m,a,j);
++  }
++  const int base=c+64-radius;
++  for(auto item:m.list){
++   ++wordcount;int y=r+item.dr;
++   if(y<0||y>=nr)return false;
++   const uint64_t* w=&bits[y*stride+base/64];
++   int q=base%64;
++   uint64_t u=w[0]>>q;
++   if(q)u|=w[1]<<(64-q);
++   if(u&item.word)return false;
++  }
++  return true;
++ }
++ int plan(int sy,int sx,int gy,int gx,Pose*out,int limit,double sec){
++  auto tic=std::chrono::steady_clock::now();
++  int start=sy*nc+sx,goal=gy*nc+gx;
++  if(start<0||goal<0||start>=area||goal>=area||start==goal)return 0;
++  std::vector<double>dist(area*angles,std::numeric_limits<double>::infinity());
++  std::vector<int>prev(area*angles,-1);
++  std::vector<unsigned char>closed(area*angles);
++  std::priority_queue<std::pair<double,int>>queue;
++  dist[start]=0;queue.emplace(0,start);
++  double h=s.r,turn=std::max(.14,.7*s.radius)*tau/angles;
++  while(!queue.empty()){
++   int i=queue.top().second;queue.pop();
++   if(closed[i])continue;
++   closed[i]=1;
++   if(i==goal){
++    int n=0;
++    for(int k=i;k!=-1;k=prev[k]){
++     if(n==limit)return -2;
++     out[n++]=pose(k%area/nc,k%nc,k/area);
++    }
++    return n;
++   }
++   if((++expanded&63)==0&&std::chrono::duration<double>(std::chrono::steady_clock::now()-tic).count()>sec)return -1;
++   int a=i/area,r=i%area/nc,c=i%nc;
++   for(int j=0;j<(angles==1?8:10);j++){
++    int y=r+dy[j],x=c+dx[j];
++    if(y<0||x<0||y>=nr||x>=nc)continue;
++    int b=(a+(j==8)-(j==9)+angles)%angles;
++    int k=b*area+y*nc+x;
++    if(closed[k])continue;
++    double g=dist[i]+(j>=8?turn:h*(j>=4?std::sqrt(2.):1.));
++    if(g>=dist[k]-1.e-12)continue;
++    if(!allow(r,c,a,j))continue;
++    dist[k]=g;prev[k]=i;
++    double estimate=h*std::hypot(double(gy-y),double(gx-x))+turn*std::min(b,angles-b);
++    queue.emplace(-(g+estimate),k);
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int raster11(Scene*s,int sy,int sx,int gy,int gx,int angles,double yaw,int skip,Pose*out,int limit,double sec,double*info){
++ if(s->rows<=0||s->cols<=0||s->discs||angles<1||angles>64||s->rows*double(s->cols)*angles>5e7||skip<0)return -2;
++ Raster g(*s,angles,yaw,skip);
++ if(g.radius>31)return -2;
++ int n=g.plan(sy,sx,gy,gx,out,limit,sec);
++ info[0]=g.expanded;info[1]=g.tested;info[2]=g.prepriced;info[3]=g.trials;info[4]=g.wordcount;
++ return n;
++}
++extern "C" int raster_test11(Scene*s,const int*queries,int n,int angles,double yaw,int*result){
++ Raster g(*s,angles,yaw,0);
++ if(g.radius>31||s->discs||s->rows<2||s->cols<2)return -2;
++ for(int i=0;i<n;i++){
++  int y=queries[4*i],x=queries[4*i+1],a=queries[4*i+2],j=queries[4*i+3];
++  if(y<0||x<0||y>=s->rows||x>=s->cols||a<0||a>=angles||j<0||j>=10)return -3;
++  result[2*i]=g.allow(y,x,a,j);
++  result[2*i+1]=g.check(*s,g.pose(y,x,a),g.pose(y+g.dy[j],x+g.dx[j],a+(j==8)-(j==9)));
++ }
++ return 0;
++}
+--- /dev/null
++++ b/raster11.py
+@@ -0,0 +1,108 @@
++"""Fine-grid front end. Benchmark against the original turn on unchanged tasks."""
++from front11 import *
++from flow11 import limits
++from portal11 import screen
++from portfolio11 import iterator
++from trial11 import check_lock
++import io
++raster=ct.CDLL(str(OUT/'raster11.so'))
++search=raster.raster11
++search.argtypes=[P]+[I]*5+[D,I,P,I,D,P]
++search.restype=I
++compare=raster.raster_test11
++compare.argtypes=[P,P,I,I,D,P]
++compare.restype=I
++def check():
++ from confirm11 import shapes
++ shapes()
++ pin();rng=np.random.default_rng(113800)
++ rows=[];winner=0
++ for j in range(32):
++  shape=['rect','chisel11','recess11','long','U','L','hook','circle'][j%8]
++  body=partition(shape)[0]
++  occ=rng.random((48,135))<rng.uniform(.001,.035)
++  g=Grid(occ,[.045,.11,.05,.16][j//8%4],[-.4,.27,j*.53]).setup()
++  f=Solid(body,g,gate=2);k=8
++  a=np.ascontiguousarray(rng.integers((0,0,0,0),(48,135,8,10),size=(480,4)),np.int32)
++  result=np.empty((len(a),2),np.int32)
++  rc=compare(f.handle,ptr(a),len(a),k,g.origin[2],ptr(result))
++  assert rc==0,rc
++  y,x,theta,n=a.T
++  pos=np.c_[g.world(a[:,:2]),g.origin[2]+theta*2*np.pi/k]
++  off=np.array([[0,1],[0,-1],[1,0],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1],[0,0],[0,0]])
++  end=np.c_[g.world(a[:,:2]+off[n]),pos[:,2]+((n==8).astype(int)-(n==9).astype(int))*2*np.pi/k]
++  for i in np.flatnonzero((result[:,0]==1)&(result[:,1]!=1)):
++   bad=g.distances(body,np.linspace(pos[i],end[i],129)).min()
++   assert bad>=SAFE
++  # All candidates are independently checked, including word and map boundaries.
++  ix=result[:,0]==1
++  if ix.any():
++   c,t=profile(np.array([pos[ix][0],end[ix][0]]))
++   d=end[ix]-pos[ix]
++   curve=np.zeros((len(d),6,3));curve[:,0]=pos[ix]
++   curve[:,3:]=np.array([10.,-15.,6.])[None,:,None]*d[:,None,:]
++   why,lo,hi,count,_=audit_hulls(g,body,curve,np.ones(len(d)))
++   assert why=='ok',(j,why,lo,hi)
++  rows.append(dict(test=j,shape=shape,n=len(a),open=int(ix.sum()),different=int(np.sum(result[:,0]!=result[:,1]))))
++ print('edges',sum(r['n'] for r in rows),'open',sum(r['open'] for r in rows),'different',sum(r['different'] for r in rows))
++ write(OUT/'raster_tests.csv',rows)
++def plan(g,task,name,kind,cap=500.,record=None):
++ if kind=='turn':return replan(g,task,name,kind,cap,record)
++ start=now();s=Solid(partition(name)[0],g,gate=2);r=collections.Counter()
++ ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
++ if s.query(ep,.1)[:,DIST].min()<SAFE:return finish(s,g,None,None,ep,r,'endpoint',start,cap)
++ if kind in ('port','adaptive'):
++  at=now();ok,stats=screen(s,ep)
++  r.update(stats);r['portal_ms']=ms(at)
++  if ok==0:return finish(s,g,None,None,ep,r,'disconnected',start,cap)
++ z=np.empty((65536,3))
++ for k in (1,8):
++  if k>1:r['turn_search']=1
++  info=np.zeros(5)
++  skip=0 if kind in ('raster','port') else 32
++  left=cap-ms(start)
++  if left<=0:return finish(s,g,None,None,ep,r,'timeout',start,cap)
++  code=search(s.handle,*task[1],*task[2],k,ep[0,2],skip,ptr(z),len(z),left/1000.,ptr(info))
++  r.update(dict(zip(('expanded','graph_edges','stencils','cells_tested','words'),map(int,info))))
++  if code!=0:break
++ if code<2:return finish(s,g,None,None,ep,r,{-1:'timeout',-2:'limit',0:'front'}[code],start,cap)
++ r['front_ms']=ms(start)
++ p=z[:code][::-1].copy();p[:,2]=np.unwrap(p[:,2])
++ p=compact(p);c,t=profile(p)
++ if not (limits(c,t)[0]==1).all():return finish(s,g,None,None,ep,r,'bounds',start,cap)
++ r['fit_ms']=ms(start)-r['front_ms']
++ return finish(s,g,c,t,ep,r,'ok',start,cap,record)
++
++def run(tag,cap,methods):
++ from run11 import summary
++ check_lock()
++ cpu=pin();root=OUT/tag;f=root/'settings.json'
++ config=dict(cpu=cpu,cap=cap,methods=methods)
++ if f.exists():assert json.loads(f.read_text())==config
++ dump(f,config)
++ data=[]
++ for j,g,values in iterator('ros2'):
++  path=root/f'batch_{j}.csv'
++  coll=root/f'accepted_{j}.npz'
++  if not path.exists() or not coll.exists():
++   out=[];mem={}
++   for i,(m,task)in enumerate(values):
++    for k in np.random.default_rng(1138001+i+71*j).permutation(methods):
++     a=dict(uid=m['uid'],name=m['name'],map=m['map'],dataset=m['dataset'],front=m['front'],method=str(k))
++     if m['front']=='endpoint':a.update(success=0,reason='endpoint')
++     else:
++      sol={}
++      a.update(plan(g,task,m['name'],str(k),cap,sol))
++      if a['success']:
++       c,t=sol['c'],sol['t'];lbl=f"{k}_{i}"
++       assert a['ms']<=cap and a['lower']>=SAFE and a['audit_ms']>0.
++       mem[lbl+'_c']=c;mem[lbl+'_t']=t
++       a.update(archive=coll.name,record=lbl,coef_sha=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest())
++     out.append(a)
++   blob=io.BytesIO();np.savez_compressed(blob,**mem);atomic(coll,blob.getvalue());write(path,out)
++  data+=read(path);print(j,len(data),flush=True)
++ write(OUT/(tag+'.csv'),data)
++ summary([v for v in data if v['front']!='endpoint'])
++if __name__=='__main__':
++ if len(sys.argv)==1:check()
++ else:run(sys.argv[1],float(sys.argv[2]),sys.argv[3:])

@@ -1,0 +1,222 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "B2_joint",
+    "B5_joint",
+    "C6_joint",
+    "base_joint",
+    "gate_joint",
+    "detour_joint"
+  ],
+  "route": false,
+  "seed": 121410,
+  "spec": {
+    "experiment": {
+      "bodies": [
+        "rect",
+        "slot126",
+        "arm141"
+      ],
+      "cap": 35,
+      "clusters": {
+        "Freiburg79_scan": "fr79_c",
+        "lab_c_scan": "fr79_c",
+        "office_a": "office_ab",
+        "office_b": "office_ab"
+      },
+      "contrasts": [
+        [
+          "detour_joint",
+          "gate_joint"
+        ],
+        [
+          "detour_joint",
+          "base_joint"
+        ],
+        [
+          "gate_joint",
+          "base_joint"
+        ],
+        [
+          "gate_joint",
+          "B2_joint"
+        ],
+        [
+          "gate_joint",
+          "B5_joint"
+        ],
+        [
+          "gate_joint",
+          "C6_joint"
+        ]
+      ],
+      "distance_m": [
+        1.2,
+        20
+      ],
+      "front_radius": 0.21,
+      "inference": "Evaluate office/NLB as primary group using prespecified floor clusters. Other ten layouts are auxiliary, with possible historical overlap. Study the effect of furniture within common-valid, matched endpoints. The same geometry-bound, independently audited 90 mm standard applies throughout.",
+      "inputs": {
+        "archive": "63280bd7534eb53eb8bc96ad80961297d31cdd33a5817e60f43c0f67f90cdab1",
+        "cases": {
+          "direct": 284,
+          "endpoint": 3701,
+          "repair": 1775
+        },
+        "grids": "50809138a939684524b7a42276924ea82e61af2aee2c09cb9b0eec980e60e5db",
+        "n": 5760,
+        "profiles": {
+          "arm141": "69ec7ecbcd59e47c09239301874b8b868968134bbe7d36811427516695a91ea2",
+          "rect": "1d7cd3d6cae15c264862bc84eca9a9df0b582f6f08e89aaabe407f77cc30a999",
+          "slot126": "5ffe08daa3098a0fb3e0a442b8f877e4ac08ed7d5852ccb7bbd27038a8b923e0"
+        },
+        "protocol": "aa4774faf73f580831fc7b20b64d50a2097a8e2ea9a2a2ff45b30c3c854959ab",
+        "tasks": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271"
+      },
+      "maps": [
+        "Freiburg101_scan",
+        "Freiburg52_scan",
+        "Freiburg79_scan",
+        "NLB",
+        "lab_a_scan",
+        "lab_b_scan",
+        "lab_c_scan",
+        "lab_d_scan",
+        "lab_f_scan",
+        "lab_intel",
+        "lab_ipa",
+        "office_a",
+        "office_b",
+        "office_c",
+        "office_d",
+        "office_e",
+        "office_f",
+        "office_g",
+        "office_h",
+        "office_i"
+      ],
+      "methods": [
+        "B2_joint",
+        "B5_joint",
+        "C6_joint",
+        "base_joint",
+        "gate_joint",
+        "detour_joint"
+      ],
+      "new": [
+        [
+          -0.44,
+          -0.28
+        ],
+        [
+          0.4,
+          -0.28
+        ],
+        [
+          0.4,
+          0.005
+        ],
+        [
+          0.12,
+          0.005
+        ],
+        [
+          0.12,
+          0.24
+        ],
+        [
+          -0.02,
+          0.31
+        ],
+        [
+          -0.44,
+          0.31
+        ]
+      ],
+      "pairs": 48,
+      "pitch": 0.05,
+      "primary": [
+        "NLB",
+        "office_a",
+        "office_b",
+        "office_c",
+        "office_d",
+        "office_e",
+        "office_f",
+        "office_g",
+        "office_h",
+        "office_i"
+      ],
+      "question": "Does lazy row reachability generalize to paired indoor plans with furniture? Confirm identical completed routes per graph. On MF10 frozen initial windows, compare the transfer of the two geometry reconstruction policies against the strongest historical controls and identical gates.",
+      "ref": "986c18384ed884dadd3bc857cd0c47c13b7d4716",
+      "route_cap": 500,
+      "route_contrasts": [
+        [
+          "compact_demand16",
+          "compact_eager16"
+        ],
+        [
+          "compact_demand32",
+          "compact_eager32"
+        ],
+        [
+          "compact_demand32",
+          "compact_demand16"
+        ],
+        [
+          "compact_demand32",
+          "compact_diagonal"
+        ],
+        [
+          "compact_diagonal",
+          "compact_pages"
+        ]
+      ],
+      "routes": [
+        "compact_pages",
+        "compact_diagonal",
+        "compact_eager16",
+        "compact_demand16",
+        "compact_eager32",
+        "compact_demand32"
+      ],
+      "seed": 121410,
+      "sha256": "63280bd7534eb53eb8bc96ad80961297d31cdd33a5817e60f43c0f67f90cdab1",
+      "source": "https://codeload.github.com/ipa320/ipa_coverage_planning/tar.gz/986c18384ed884dadd3bc857cd0c47c13b7d4716",
+      "source_note": "Fraunhofer IPA room segmentation test maps. Mostly drawn. Some may share sources with other cohorts. Obtain from upstream under applicable conditions, no redistribution here.",
+      "task": "Raster origin bottom left. All nonopaque or RGB min below 250 is occupied. Draw distinct unordered pairs uniformly from pixels white in both views, without reusing endpoint cells, randomize orientation of pair through draw order. Fixed +x end headings. Retain every invalid endpoint, front failure, repair failure, timeout, and unresolved result.",
+      "version": "11.141",
+      "views": {
+        "furnished": "_furnitures",
+        "plain": ""
+      }
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    }
+  },
+  "split": "ipa"
+}

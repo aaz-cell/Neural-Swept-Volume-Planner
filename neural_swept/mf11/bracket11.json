@@ -1,0 +1,15 @@
+{
+ "version":"11.32",
+ "study":"Constructive routes and independent exclusion bounds, separated from local repair",
+ "budget_ms":500.0,
+ "frontends":["turn","tile4","tile8"],
+ "tile4":{"phase":4,"angles":16,"joint":false},
+ "tile8":{"phase":8,"angles":32,"joint":true},
+ "stopping":"First successful geometry and dynamics. Retry only after finite graph exhaustion. Full independent replay vetoes but never initiates a retry.",
+ "preconditions":"tile graph for square cells, R+0.090001 < (1-1/phase)*resolution. No solver access to the negative atlas or previous outcomes.",
+ "sets":["original","unseen"],
+ "unseen":{"maps_per_dataset":8,"task_count":16,"shapes":["long","U","stair11"],"metres_per_cell":1.0,"selection":"uniform indices among filenames outside all earlier groups; no city-disjoint Street claim"},
+ "stair11":[[-0.465,-0.30],[0.35,-0.30],[0.35,-0.16],[0.515,-0.16],[0.515,0.16],[0.18,0.16],[0.18,0.315],[-0.465,0.315],[-0.465,0.12],[-0.24,0.12],[-0.24,-0.055],[-0.465,-0.055]],
+ "paired":"turn vs bracket on unseen. Original timing reruns bracket only, earlier turn numbers on same CPU declared.",
+ "rarity":"All new tasks, including invalid endpoints. Report local success only on separate local study, no conditioning on turn or atlas."
+}

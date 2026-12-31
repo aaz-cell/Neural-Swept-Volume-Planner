@@ -1,0 +1,298 @@
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='laserhold':
++        from laserhold11 import stream
++        yield from stream()
++        return
+     if split=='bonn':
+         from bonn11 import stream
+         yield from stream()
+--- /dev/null
++++ b/laserhold11.json
+@@ -0,0 +1,18 @@
++{
++ "version":"11.126",
++ "question":"On the same three maps, are savings from contracted reachability robust to (a) genuinely new endpoint cells, (b) new bodies, and (c) a within-task change of the body? Does the local detour variant still help? Same gate on each paired trial.",
++ "holdout":"Use val.json only to draw endpoints, without reusing any test.json cell. No models or threshold selection. This is a paired same-map robustness check, not independent evidence for a new building. Same fixed map transform, unknown handling, task length sampling and heading as 11.116.",
++ "seed":121260,
++ "maps":["fr079","intel","mit"],
++ "pairs":80,
++ "bodies":["rect","recess11","kite126","slot126"],
++ "new":{"kite126":[[-0.39,-0.22],[-0.18,-0.31],[0.41,-0.18],[0.46,0.07],[0.11,0.32],[-0.39,0.26]],"slot126":[[-0.39,-0.32],[0.39,-0.32],[0.39,-0.16],[0.16,-0.16],[0.16,0.17],[0.39,0.17],[0.39,0.32],[-0.39,0.32]]},
++ "cap":35,
++ "methods":["B2_joint","B5_joint","C6_joint","base_joint","gate_joint","detour_joint"],
++ "contrasts":[["detour_joint","gate_joint"],["detour_joint","base_joint"],["detour_joint","B2_joint"],["detour_joint","B5_joint"],["detour_joint","C6_joint"]],
++ "route_cap":500,
++ "routes":["pages","compact_pages","compact_diagonal","compact_merged"],
++ "route_contrasts":[["compact_diagonal","compact_pages"],["compact_merged","compact_diagonal"],["compact_pages","pages"]],
++ "measure":"All walls, dynamics, integer and independent GEOS checks including active rollback inside clock. Always run archive recheck. Primary route comparison is compact_diagonal vs compact_pages at identical nominal resolution. State quality tradeoffs explicitly. Other methods do not affect choice of methods on these endpoint cells.",
++ "first_manifest":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93"
++}
+--- /dev/null
++++ b/laserhold11.py
+@@ -0,0 +1,144 @@
++"""Additional independent endpoint cells, including two newly registered bodies.
++
++No selection by initial collision, feasibility evidence, timing or a model.
++Only aggregated evidence about the enrolled maps is intended.
++"""
++import os,json,sys,hashlib,pickle
++from pathlib import Path
++from collections import Counter
++import numpy as np
++import shapely as sh
++from protocol import OUT,write,dump,read,atomic,sha,partition,parallel,legacy,old,group
++from bonn11 import container,grid_hash,poses,manifest,make_grid,uid,shapes,S,lock as original_lock
++ROOT=OUT/'laserhold'
++CONF=Path(__file__).with_suffix('.json')
++H=json.loads(CONF.read_text())
++
++def register():
++    shapes()
++    for name,points in H['new'].items():
++        body=np.array(points,float)
++        poly=sh.Polygon(body)
++        assert poly.is_valid and poly.exterior.is_ccw and poly.contains(sh.Point(0,0))
++        assert (poly.area<.99*poly.convex_hull.area)==(name=='slot126')
++        legacy.register(name,body)
++        if not np.array_equal(partition(name)[0],body):raise ValueError('unexpected shape registration')
++
++def identity():
++    return {name:hashlib.sha256(partition(name)[0].tobytes()).hexdigest()for name in H['bodies']}
++
++def distinct(key,g):
++    with container() as z:
++        xy=poses(z,key,'val')[0][:,:2,-1]
++        other=poses(z,key,'test')[0][:,:2,-1]
++    occupied=set(map(tuple,g.index(other)))
++    ij=g.index(xy)
++    if (ij<0).any()or (ij>=g.a.shape).any():raise ValueError('position outside file')
++    ids=[k for k in np.unique(ij,axis=0,return_index=True)[1]if tuple(ij[k])not in occupied]
++    values=ij[ids]
++    i,j=np.triu_indices(len(ids),1)
++    delta=np.linalg.norm(values[i]-values[j],axis=1)*g.r
++    lo,hi=S['distance_m']
++    pool=np.flatnonzero((delta>=lo)&(delta<=hi))
++    rng=np.random.default_rng(H['seed']+H['maps'].index(key))
++    for number,k in enumerate(rng.choice(pool,size=H['pairs'],replace=False)):
++        p,q=ids[i[k]],ids[j[k]]
++        if rng.integers(2):p,q=q,p
++        a,b=ij[p],ij[q]
++        assert not ({tuple(a),tuple(b)}&occupied)
++        src=dict(source_pose=int(p),goal_pose=int(q),unique_cells=len(ids),pool=len(pool))
++        yield (number,a,b,delta[k]),src
++
++def path(key,name):
++    return ROOT/(key+'_'+name+'.pkl')
++
++def make(key):
++    register()
++    g=make_grid(key)
++    tasks=list(distinct(key,g))
++    for name in H['bodies']:
++        where=path(key,name)
++        if where.exists():continue
++        rows=[]
++        for t,side in tasks:
++            m,sc=old.prep(g,t,name)
++            m.update(**side,uid=uid(('laserhold',key,name,g.r),m),map=key,resolution=g.r,dataset='laserhold')
++            rows.append((m,sc))
++        atomic(where,pickle.dumps(rows,protocol=5))
++        print(key,name,Counter(m['front']for m,_ in rows),flush=True)
++    return key,grid_hash(g)
++
++def pairs(key,g,name):
++    rows=pickle.loads(path(key,name).read_bytes())
++    choices=list(distinct(key,g))
++    for (m,sc),((number,a,b,d),src)in zip(rows,choices,strict=True):
++        assert m['map']==key and m['name']==name and m['id']==number
++        assert (m['src'],m['dst'])==(str(a),str(b)) and all(m[k]==v for k,v in src.items())
++        if (sc is not None)!=(m['front']=='repair'):raise ValueError('slice mismatch')
++    return rows,choices
++
++def frozen(prepare=False):
++    register()
++    prev=original_lock()
++    if prev['tasks']!=H['first_manifest']:raise ValueError('old data changed')
++    f=ROOT/'tasks.csv'
++    lock=ROOT/'lock.json'
++    if prepare:
++        grids=dict(parallel(make,H['maps'],min(3,int(os.environ.get('WORKERS',2)))))
++        if grids!=prev['grids']:raise ValueError('unexpected raster')
++        a=[]
++        for key in H['maps']:
++            g=make_grid(key)
++            for name in H['bodies']:a.extend(manifest(m,sc)for m,sc in pairs(key,g,name)[0])
++        assert len(a)==H['pairs']*len(H['maps'])*len(H['bodies'])==len(group(a,'uid'))
++        assert all(set(r['name']for r in batch)==set(H['bodies'])for batch in group(a,'map','src','dst').values())
++        staged=ROOT/f'preparation_{os.getpid()}.csv'
++        write(staged,a)
++        current=dict(tasks=sha(staged),protocol=sha(CONF),grids=grids,profiles=identity(),n=len(a),
++                     cases=Counter(r['front']for r in a))
++        if lock.exists() and current!=json.loads(lock.read_text()):raise ValueError('immutable protocol')
++        staged.replace(f);dump(lock,current)
++    state=json.loads(lock.read_text())
++    if state['tasks']!=sha(f)or state['protocol']!=sha(CONF)or state['profiles']!=identity()or state['grids']!=prev['grids']:
++        raise ValueError('identity mismatch')
++    return state
++
++def stream(route=False):
++    state=frozen()
++    schedules={r['uid']:r for r in read(ROOT/'tasks.csv')}
++    j=0
++    for key in H['maps']:
++        g=make_grid(key)
++        if grid_hash(g)!=state['grids'][key]:raise ValueError('grid changed')
++        for name in H['bodies']:
++            rows,task=pairs(key,g,name)
++            for m,sc in rows:
++                assert {k:str(v)for k,v in manifest(m,sc).items()}=={k:v for k,v in schedules.pop(m['uid']).items()if v}
++            if route:rows=[(m,t)for(m,_),(t,_)in zip(rows,task,strict=True)]
++            yield j,g,rows
++            j+=1
++    assert not schedules
++
++def run(op):
++    state=frozen()
++    if op=='window':
++        from joint_trial11 import compare
++        compare('laserhold_window','laserhold',{**H,'inputs':state},state['cases']['repair'])
++    elif op=='route':
++        from guard11 import solve,audit
++        from traverse11 import paired11,audit_route
++        from subcover_trial11 import report
++        paired11.compare('laserhold_route','laserhold',True,H['routes'],H['route_cap'],H['seed'],solve,
++            audit_route,stamp=dict(inputs=state,trial=H),population=state['n']-state['cases'].get('endpoint',0),
++            source=lambda:stream(True))
++        report('laserhold_route',H['route_contrasts'])
++        audit('laserhold_route')
++    else:raise ValueError(op)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='freeze':print(frozen(True))
++        elif op=='test':
++            assert sum(len(rows)for j,g,rows in stream())==frozen()['n']
++            print('disjoint endpoint cells and pinned profiles',frozen()['n'])
++        else:run(op)
+--- /dev/null
++++ b/yawcase11.json
+@@ -0,0 +1,10 @@
++{
++ "version":"11.127",
++ "question":"Could the unexplained local failures be due to 8 angular bins or to restrictions on simultaneous rotation, rather than physical impossibility? Test full unwrapped yaw and unchanged end PVA and timeline. Only use originally unresolved windows. An extra modulo check is a different problem.",
++ "names":["bonn.mit.59.rect.0.05","bonn.mit.31.recess11.0.05"],
++ "inputs":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
++ "specs":[[1,8,0],[1,8,1],[1,16,0],[1,16,1],[2,16,1],[2,32,1]],
++ "maximum":220000,
++ "watchdog":30000,
++ "scope":"Post-measurement diagnosis, not an independent sample or a retry under the original deadline."
++}
+--- /dev/null
++++ b/yawcase11.py
+@@ -0,0 +1,101 @@
++"""The two post-diagnostic lifted-yaw cases. No credit to the online solver."""
++import io,sys,time,json,hashlib
++from pathlib import Path
++import numpy as np
++from bonn11 import stream,lock
++from closure11 import check
++from quick11 import lookup
++from front11 import profile
++from solid11 import Solid
++from lift11 import lift
++from protocol import OUT,pin,partition,read,write,atomic,sha
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++dest=OUT/'yawcase'
++def study(g,m,sc,f,k,coupled,wrap=False):
++    name,q,t,obs=sc
++    base=q.copy()
++    if wrap:
++        q=q.copy()
++        q[-1,2]-=np.rint((q[-1,2]-q[0,2])/(2*np.pi))*2*np.pi
++        if abs(q[-1,2]-base[-1,2])<1.e-7:return []
++    uid=m['uid']
++    prefix=dest/f'{uid}_{f}_{k}_{coupled}_{int(wrap)}'
++    index=Path(str(prefix)+'.csv')
++    if index.exists():return read(index)
++    source=hashlib.sha256(q.tobytes()+t.tobytes()).hexdigest()
++    ts=time.perf_counter()
++    region=Solid(partition(name)[0],g,gate=2)
++    code,p,info=lookup(region,q,f,k,coupled,1,S['watchdog'],limit=S['maximum'])
++    row=dict(uid=uid,source=source,wrap=int(wrap),yaw_requested=base[-1,2]-base[0,2],
++            yaw_tested=q[-1,2]-q[0,2],initial_s=t.sum(),f=f,k=k,together=coupled,
++            code=code,search_ms=(time.perf_counter()-ts)*1000,queries=region.counts()['pairs'],
++            **info,decision={0:'exhausted',-1:'timeout',-2:'resource',-3:'node cap'}.get(code,'found'))
++    arrays={}
++    if p is not None:
++        assert np.max(abs(q[[0,-1]]-p[[0,-1]]))<1.e-9
++        arrays['path']=p
++        row['required_s']=float(profile(p)[1].sum())
++        proposed=lift(p,t)
++        if proposed is None:row['decision']='duration'
++        else:
++            c,h=proposed
++            valid,details=check(g,(name,q,t,obs),c,h)
++            row.update(details)
++            row['decision']='verified' if valid else 'veto'
++            if valid:
++                arrays.update(c=c,t=h)
++                row['hash']=hashlib.sha256(c.tobytes()+h.tobytes()).hexdigest()
++        compressed=io.BytesIO()
++        np.savez_compressed(compressed,**arrays)
++        path=Path(str(prefix)+'.npz')
++        atomic(path,compressed.getvalue())
++        row.update(archive=path.name,sha=sha(path))
++    row['positive']=int(not wrap and row['decision']=='verified')
++    write(index,[row])
++    print(uid,f,k,coupled,wrap,code,row['decision'],row.get('required_s'),round(row['search_ms'],2),flush=True)
++    return read(index)
++
++def run():
++    pin()
++    assert lock()['tasks']==S['inputs']
++    roster=set(S['names'])
++    rows=[]
++    for i,g,cases in stream():
++        for m,sc in cases:
++            if m['uid']not in roster:continue
++            roster.remove(m['uid'])
++            for f,k,j in S['specs']:
++                for mod in [False,True]:rows+=study(g,m,sc,f,k,j,mod)
++    assert not roster
++    write(OUT/'yawcase.csv',rows)
++    replay()
++
++def replay():
++    pending={}
++    for row in read(OUT/'yawcase.csv'):
++        if row['decision']!='verified':continue
++        pending.setdefault(row['uid'],[]).append(row)
++    result=[]
++    for i,g,cases in stream():
++        for m,sc in cases:
++            for row in pending.pop(m['uid'],[]):
++                key,q,t,obs=sc
++                path=dest/row['archive']
++                assert sha(path)==row['sha']
++                with np.load(path,allow_pickle=False)as z:
++                    c=z['c'];h=z['t']
++                assert hashlib.sha256(c.tobytes()+h.tobytes()).hexdigest()==row['hash']
++                if int(row['wrap']):
++                    q=q.copy()
++                    q[-1,2]-=np.rint((q[-1,2]-q[0,2])/(2*np.pi))*2*np.pi
++                assert hashlib.sha256(q.tobytes()+t.tobytes()).hexdigest()==row['source']
++                valid,details=check(g,(key,q,t,obs),c,h)
++                assert valid and int(row['positive'])==1-int(row['wrap'])
++                result.append(dict(uid=m['uid'],variant=row['archive'],eligible=row['positive'],**details))
++    assert not pending
++    write(OUT/'tables'/'bonn'/'yaw_recheck.csv',result)
++    print('verified arcs',len(result),'eligible trajectories',sum(int(x['eligible'])for x in result),flush=True)
++if __name__=='__main__':
++    if 'replay'in sys.argv:replay()
++    else:run()

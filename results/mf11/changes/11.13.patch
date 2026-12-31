@@ -1,0 +1,52 @@
+--- /dev/null
++++ b/final11.json
+@@ -0,0 +1,17 @@
++{
++  "version":"11.13",
++  "primary_solver":{"solid":"fast_base","point":"fast_bandcoarse-2"},
++  "main_time_ms":35,
++  "step_limit":8,
++  "contact_trials":["fast_face","paired"],
++  "reference":"fast_bandcoarse-2",
++  "learned":["fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
++  "local_public":["fast_base","fast_face","paired","fast_bandcoarse-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
++  "independent_public":["B2","B3","B5","C6","fast_base","fast_bandcoarse-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
++  "transfer":["B2","B5","C6","fast_base","fast_bandcoarse-2","fast_policy1-1101"],
++  "synthetic":["B2","B3","B5","C0","C5","C6","fast_base","fast_bandcoarse-2","fast_bandhand-2","fast_bandrand-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
++  "split_counts":{"independent":1600,"shapes":400,"test":500},
++  "public_manifest":["confirm","scale","barnshape","ros2"],
++  "controls":{"steps":[4,8,16],"queries":[300,1000],"deadline_ms":[5,10,35],"diagnostic_steps":16},
++  "statistics":{"bootstrap":10000,"grouping":"map for transfer, scene for synthetic","seed":112027,"noninferiority_delta":0.01,"benefit":"success +3pp or noninferior with time -15% or noninferior with pair queries -25% and no time increase","test":"exact paired two sided and Holm within primary contrasts, one method per seed, no pooling repeated runs as independent trials"}
++}
+--- a/repair11.py
++++ b/repair11.py
+@@ -149,7 +149,13 @@
+      stats['point_checks']+=1;stats['point_calls']+=used
+      if point:stats['point_ok']+=1
+     code,w,proofdata,_=s.check(c,t)
+-    if conf.pointgate and point and code==0:stats['point_leak']+=1
++    if conf.pointgate and point:
++     if code==0:stats['point_leak']+=1
++     if code<0:stats['point_pending']+=1
++     if stats['point_ok']==1:
++      stats['first_leak']=int(code==0)
++      stats['first_undecided']=int(code<0)
++     stats['last_leak']=int(code==0)
+     if conf.pointgate and not point and code==1:status='point_unresolved';break
+     stats['area_checks']+=1
+     stats['area_ms']+=ms(tic)
+@@ -195,11 +201,11 @@
+    if st['step_norm']<1e-9:status='stalled';break
+  counts=s.counts()
+  latency=ms(start)
+- if counts['pairs']>conf.quota:status='query'
++ if counts['pairs']+stats['point_calls']>conf.quota:status='query'
+  if latency>conf.cap:status='timeout'
+  result=dict(ms=latency,over=max(0.,latency-conf.cap),reason=status,success=int(status=='ok'),wrong=0,audit_ms=0.,
+-  queries=counts['pairs'],area_lower=low,area_upper=high,**counts,
+-  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms rows oracle_ms oracle_pairs passes touched pending_cuts point_checks point_calls point_ok point_leak'.split()})
++  queries=counts['pairs']+int(stats['point_calls']),area_lower=low,area_upper=high,**counts,
++  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms rows oracle_ms oracle_pairs passes touched pending_cuts point_checks point_calls point_ok point_leak first_leak first_undecided last_leak point_pending'.split()})
+  if status=='ok':
+   tic=now()
+   outcome,v=audit(grid,sc,c)

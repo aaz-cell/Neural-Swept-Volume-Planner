@@ -1,0 +1,8 @@
+{
+ "extension":"Support insertion. Fixed original endpoints, continuous geometry, total duration, original knot times and PVA. Extra internal variables.",
+ "versions":["11.16","11.17"],
+ "methods":["fast_insert","fast_bridge"],
+ "primary":"fast_insert",
+ "transfer":["confirm","scale","barnshape","ros2"],
+ "reason":"Fourth-update midpoint insertion non-degrading in the public dev, less costly than two rounds with neighbors. Both reported as secondary analyses."
+}

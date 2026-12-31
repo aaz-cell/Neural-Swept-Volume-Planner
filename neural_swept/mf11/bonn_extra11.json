@@ -1,0 +1,12 @@
+{
+ "version":"11.124",
+ "question":"Do unresolved tasks merely need the 35 ms deadline removed, or do extra angular and spatial exclusion levels reveal true obstructions? Re-evaluate all 415 windows, with 60 s watchdog for runaway tasks. Complete all 9 grid/shape outer reachability tests at 16 x 1024 regardless of outcomes.",
+ "cap":60000,
+ "seed":121240,
+ "methods":["gate_joint","detour_joint"],
+ "contrasts":[["detour_joint","gate_joint"]],
+ "level":[16,1024],
+ "all":1135,
+ "input":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
+ "scope":"Offline diagnostic. No retroactive changes to 35 ms or 500 ms. A connection in this graph is not a feasible path."
+}

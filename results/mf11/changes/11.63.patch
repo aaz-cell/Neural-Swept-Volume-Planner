@@ -1,0 +1,231 @@
+--- /dev/null
++++ b/build_door.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fno-fast-math -ffp-contract=off -shared -fPIC "$F/door11.cpp" -o "$O/door11.so.tmp"
++mv "$O/door11.so.tmp" "$O/door11.so"
+--- /dev/null
++++ b/door11.cpp
+@@ -0,0 +1,118 @@
++// A low cost necessary condition at a one-cell gate. Numerical guards
++// are in the direction of *retaining* uncertain space. No scene labels.
++#include "dyadic11.cpp"
++namespace slices {
++using namespace proof;
++constexpr int bins=64, per_edge=4;
++struct Point{A x,y;};
++bool contains(const double*b,int n) {
++  int winding=0;
++  for(int i=0;i<n;++i){
++    int j=(i+1)%n;
++    A x=exact(b[i*2]),y=exact(b[i*2+1]),u=exact(b[j*2]),v=exact(b[j*2+1]);
++    if(max(x.mag(),y.mag())>4*q)return false;
++    A cross=product(x,v)-product(y,u);
++    if(cross.l<=0&&cross.h>=0)return false;
++    bool up=b[i*2+1]<=0&&b[j*2+1]>0,down=b[i*2+1]>0&&b[j*2+1]<=0;
++    if(up&&cross.l>0)++winding;
++    if(down&&cross.h<0)--winding;
++  }
++  return winding!=0;
++}
++bool determine(const double*b,int n,double size,Int*diag) {
++  A h=exact(size);
++  if(h.l<=0||!contains(b,n))return false;
++  std::vector<Point> pts;
++  Int xlo=lim,xhi=-lim,ylo=lim,yhi=-lim;
++  for(int i=0;i<n;++i) {
++    int j=(i+1)%n;
++    A x=exact(b[2*i]),y=exact(b[2*i+1]);
++    xlo=min(x.l,xlo);xhi=max(x.h,xhi);
++    ylo=min(y.l,ylo);yhi=max(y.h,yhi);
++    for(int a=0;a<per_edge;++a){
++      auto interp=[&](A z,double t) {return mul(z,per_edge-a,per_edge)+mul(exact(t),a,per_edge);};
++      pts.push_back({interp(x,b[2*j]),interp(y,b[2*j+1])});
++    }
++  }
++  const Int needed=h.h-18*q/100+q/1000000;
++  if(min(xhi-xlo,yhi-ylo)<=needed)return false;
++  Int all=lim;
++  for(int j=0;j<bins;++j) {
++    A theta=mul(A(HALF_PI,HALF_PI+1),4*j,bins),s,c;
++    trig(theta.mid(),s,c);
++    Int da=theta.err(theta.mid())+up(2*(HALF_PI+1),bins);
++    Int low=lim,high=-lim;
++    for(auto p:pts) {
++      Int motion=up(Big(da)*(p.x.mag()+p.y.mag()),q);
++      A error(-motion,motion);
++      A x=product(p.x,c)-product(p.y,s)+error;
++      if(2*x.mag()>h.l)continue;
++      A y=product(p.x,s)+product(p.y,c)+error;
++      if(y.mag()>h.l)continue;
++      low=min(low,y.h);high=max(high,y.l);
++    }
++    if(high-low<=needed)return false;
++    all=min(all,high-low);
++  }
++  diag[1]=all;
++  return true;
++}
++// The two squares straddle the opening in each affected direction.
++// Splitting free cells into four quadrants represents the cuts exactly.
++// A true positive-clearance path has a face-adjacent quadrant walk.
++// Crop only by the maximum travel length. The real, uncut occupancy is
++// always used when testing for a wall. Never count a crop edge as a wall.
++int flood(const unsigned char* occ,int H,int W,double h,const double* ends,double T,Int*diag) {
++  if(H<=0||W<=0||H>4096||W>4096||T<0||T>1000||!std::isfinite(T))return -1;
++  int starts[4],goals[4],n=0,m=0;
++  for(int j=0;j<2;++j)for(int d=0;d<2;++d) {
++    double x=ends[j*2+d];
++    if(!(x>=0&&x<h*(d==0?W:H)))return -1;
++  }
++  int rad=T==0?max(H,W)+2:int(ceil(1.26*T/h))+3;
++  int ax=int(ends[0]/h),ay=int(ends[1]/h);
++  int lx=max(0,ax-rad),ly=max(0,ay-rad);
++  int X=min(W,ax+rad+1),Y=min(H,ay+rad+1);
++  int width=2*(X-lx),height=2*(Y-ly);
++  if(width*height>2400000)return -1;
++  auto match=[&](double x,double y,int* v,int& k) {
++    x=x*2/h;y=y*2/h;
++    constexpr double slip=1.e-7;
++    for(int j=int(floor(y-slip));j<=int(floor(y+slip));++j)
++      for(int i=int(floor(x-slip));i<=int(floor(x+slip));++i){
++        if(i<2*lx||i>=2*X||j<2*ly||j>=2*Y)continue;
++        if(occ[(j/2)*W+i/2])continue;
++        v[k++]=(j-2*ly)*width+(i-2*lx);
++      }
++  };
++  match(ends[0],ends[1],starts,n);match(ends[2],ends[3],goals,m);
++  if(!n||!m)return -1;
++  std::vector<uint8_t> seen(height*width);
++  std::vector<int> next;
++  auto visit=[&](int j){if(!seen[j]){seen[j]=1;next.push_back(j);}};
++  for(int j=0;j<n;++j)visit(starts[j]);
++  for(size_t it=0;it<next.size();++it){
++    int u=next[it];
++    diag[2]++;
++    for(int v=0;v<m;++v)if(goals[v]==u)return 0;
++    int y=u/width,x=u%width;
++    int Y0=ly+y/2,X0=lx+x/2;
++    int cell=Y0*W+X0;
++    bool horizontal=(Y0==0||occ[cell-W])&&(Y0==H-1||occ[cell+W]);
++    bool vertical=(X0==0||occ[cell-1])&&(X0==W-1||occ[cell+1]);
++    if(!horizontal)visit(u+1-2*(x&1));
++    if(!vertical)visit(u+(1-2*(y&1))*width);
++    if((x&1)?x+1<width&&!occ[cell+1]:x>0&&!occ[cell-1])visit(u+2*(x&1)-1);
++    if((y&1)?y+1<height&&!occ[cell+W]:y>0&&!occ[cell-W])visit(u+(2*(y&1)-1)*width);
++  }
++  return 1;
++}
++}
++extern "C" int slice11(const double*b,int n,const unsigned char*occ,int H,int W,double h,const double*ends,double T,proof::Int*diag){
++ try {
++   if(!(h>=.08&&h<=2.)||n<3||n>300)return -1;
++   if(!slices::determine(b,n,h,diag))return 0;
++   diag[0]=1;
++   return slices::flood(occ,H,W,h,ends,T,diag);
++ }catch(...){return -1;}
++}
+--- /dev/null
++++ b/door11.py
+@@ -0,0 +1,99 @@
++"""11.63. Test a query-local sufficient certificate for refusing closed portals."""
++from integer11 import *
++from solid11 import P,I,D,ct,ptr
++_native=ct.CDLL(str(OUT/'door11.so'))
++_slice=_native.slice11
++_slice.argtypes=[P,I,P,I,I,D,P,D,P]
++_slice.restype=I
++spec=dict(bins=64,subdivide=4,ceiling=1.26,paired=['axial','cut'],seed=116301,cap=35.)
++
++def barrier(g,b,ends,duration):
++    if g.discs or np.any(np.asarray(g.origin)!=0.) or g.a.dtype!=np.bool_:return False,0,0.,0
++    o=np.ascontiguousarray(g.a.view(np.uint8))
++    e=arr(ends)
++    b=arr(b)
++    if o.ndim!=2 or e.shape!=(2,2) or b.ndim!=2 or b.shape[1]!=2: raise ValueError('shape')
++    z=np.zeros(3,dtype=np.int64)
++    flag=_slice(ptr(b),len(b),ptr(o),*o.shape,g.r,ptr(e),duration,ptr(z))
++    return flag==1,int(z[0]),z[1]/2**40,int(z[2])
++
++def test():
++    from barrier11 import split_graph,cross_bound
++    rng=np.random.default_rng(spec['seed'])
++    b=arr(partition("L")[0])
++    assert cross_bound('L')[0]<SAFE
++    a=np.zeros((7,12),bool)
++    a[:,5]=True
++    a[4,5]=False
++    g=Grid(a,1.).setup()
++    e=arr([[2.,3.],[8.1,5.]])
++    bad,valid,span,walk=barrier(g,b,e,0.)
++    assert bad and valid and span>.82 and walk>0
++    for name in ('rect','circle','long','U'):
++        assert not barrier(g,partition(name)[0],e,0.)[0]
++    assert not barrier(Grid(a,1.1).setup(),b,e,0.)[0]
++    a[3,5]=False
++    assert not barrier(Grid(a,1.).setup(),b,e,0.)[0]
++    trials=0;rejects=0
++    for i in range(80):
++        a=rng.random((42,51))<rng.uniform(.1,.6)
++        g=Grid(a,1.).setup()
++        part,*_=split_graph(g)
++        opt=np.argwhere(~a)[:,::-1]
++        p=opt[rng.integers(0,len(opt),size=(32,2))]+rng.uniform(.01,.99,(32,2,2))
++        for e in p:
++            # Endpoints avoid any quadrant or cut ambiguity.
++            if (abs(e%1-.5)<1.e-6).any():continue
++            v,w=part(e)
++            flag,possible,gap,cost=barrier(g,b,e,0.)
++            assert possible and flag==(v!=w)
++            rejects+=flag;trials+=1
++    print('BFS checks',trials,'disconnected',rejects, 'L bound',span)
++    dump(OUT/'door_test.json',dict(cases=trials,rejections=rejects,span=span,disagreements=0))
++
++def screen(g,sc):
++    return barrier(g,partition(sc[0])[0],np.asarray(sc[1])[[0,-1],:2],float(np.sum(sc[2])))
++
++def verify():
++    records={r['uid']:r['outcome'] for r in read(OUT/'closure.csv')}
++    items=[]
++    for i,g,batch in dataset('original'):
++        for m,sc in batch:
++            if sc is None:continue
++            t=now()
++            bad,active,gap,effort=screen(g,sc)
++            dt=ms(t)
++            label=records[m['uid']]
++            if bad and label=='feasible':raise AssertionError(m['uid'])
++            items.append(dict(uid=m['uid'],dataset=m['dataset'],reason=label,cut=int(bad),span=gap,
++                            active=active,work=effort,slice_ms=dt))
++    assert len(items)==len(records)==3050
++    print('cover',collections.Counter(r['reason']for r in items if r['cut']),np.mean([r['slice_ms']for r in items]))
++    write(OUT/'door_checks.csv',items)
++
++def timed_gate(g,sc,name,kind,cap):
++    if kind=='axial':return window(g,sc,name,'axial',cap)
++    if kind!='cut':raise ValueError(kind)
++    start=now()
++    bad,active,gap,effort=screen(g,sc)
++    dt=ms(start)
++    if bad or dt>=cap:
++        r,p=dict(success=0,reason='gate_cut' if bad else 'timeout',wrong=0,queries=0,steps=0,audit_ms=0.),None
++    else:r,p=window(g,sc,name,'axial',cap-dt)
++    r.update(slice_ms=dt,slice_span=gap,slice_work=effort,slice_active=active)
++    total=ms(start)
++    r.update(ms=total,over=max(0.,total-cap))
++    if total>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def replay_gate(g,sc,name,kind,r,p):
++    return audit_window(g,sc,name,'axial',r,p)
++
++def study(split):
++    paired11.compare('door_'+split,split,False,spec['paired'],spec['cap'],spec['seed'],
++                     timed_gate,replay_gate,stamp=spec)
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':test()
++        elif op=='verify':verify()
++        else:study(op)

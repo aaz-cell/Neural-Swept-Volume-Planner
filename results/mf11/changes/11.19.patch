@@ -1,0 +1,183 @@
+--- /dev/null
++++ b/lab_routes11.py
+@@ -0,0 +1,29 @@
++"""Separate front-end comparison on the procedural solids, no filtering by algorithm."""
++from lab11 import *
++from front11 import replan
++from route11 import multiroute
++def full(tag,split,n,methods):
++ pin()
++ a=collection(split,n,False);shapes()
++ directory=OUT/tag;directory.mkdir(exist_ok=True)
++ data=[]
++ for m,sc in a:
++  dest=directory/(m['uid']+'.csv')
++  if not dest.exists():
++   g,task,name,d=arena(split,m['map'])
++   block_bad=(int(g.distances(partition(name)[0],sc[1][[0,-1]]).min()<SAFE) if sc is not None else 0)
++   rows=[]
++   for method in np.random.default_rng(m['map']+980).permutation(methods):
++    r=dict(uid=m['uid'],map=m['map'],dataset=d,method=method,name=name,front=m['front'],fixed=block_bad)
++    if m['front']=='endpoint':r.update(reason='endpoint',success=0)
++    elif method in ['locked','expand']:r.update(multiroute(g,task,name,method,500))
++    else:r.update(replan(g,task,name,method,500))
++    rows.append(r)
++   write(dest,rows)
++  data.extend(read(dest))
++ write(OUT/(tag+'.csv'),data)
++ for (k,),x in group(data,'method').items():
++  good=[r for r in x if r['front']!='endpoint']
++  b=[r for r in good if r.get('fixed')=='1']
++  print(k,len(good),sum(int(r['success']) for r in good),'fixed',len(b),sum(int(r['success']) for r in b),np.mean([float(r['ms']) for r in good]),collections.Counter(r['reason'] for r in good))
++if __name__=='__main__':full('lab_routes','pilot',300,['locked','expand','turn'])
+--- /dev/null
++++ b/oracles11.py
+@@ -0,0 +1,30 @@
++"""Finite counterfactual coverage. Include end failures in every denominator."""
++from protocol import *
++def calc(tag):
++ data=read(OUT/(tag+'.csv'))
++ out=[];cases=[]
++ for (ds,),a in [(('all',),data)]+list(group(data,'dataset').items()):
++  rows=group(a,'uid')
++  kinds=sorted(set(v['method'] for v in a))
++  assert len(a)==len(rows)*len(kinds)
++  score=np.array([[int(x['success']) for x in sorted(v,key=lambda x:x['method'])] for v in rows.values()])
++  cost=np.array([[float(x['ms']) for x in sorted(v,key=lambda x:x['method'])] for v in rows.values()])
++  queries=np.array([[float(x['queries']) for x in sorted(v,key=lambda x:x['method'])] for v in rows.values()])
++  best=score.sum(0).argmax()
++  valid=score.max(1)
++  optimal=lambda x:np.where(np.logical_or(score,valid[:,None]==0),x,np.inf).argmin(1)
++  # Time-based oracle is descriptive only; not training labels.
++  j=optimal(cost);i=np.arange(len(score))
++  u=optimal(queries)
++  row=dict(dataset=ds,n=len(score),best=kinds[best],fixed=score[:,best].sum(),joint=valid.sum(),exclusive=sum(score.sum(1)==1),
++   endpoints=sum(all(x['reason']=='endpoint' for x in v) for v in rows.values()),
++   attainable_gain=valid.mean()-score[:,best].mean(),enumerated_ms=cost.sum(1).mean(),fixed_ms=cost[:,best].mean(),
++   known_min_ms=cost[i,j].mean(),known_min_queries=queries[i,u].mean(),fixed_queries=queries[:,best].mean())
++  out.append(row)
++  if ds=='all':
++   print(tag,row)
++   for k,(key_,g) in enumerate(rows.items()):cases.append(dict(uid=key_[0],dataset=g[0]['dataset'],map=g[0]['map'],success=int(valid[k]),covered=int(score[k].sum()),offline_ms=cost[k].sum(),best_if_success=kinds[j[k]] if valid[k] else 'none'))
++ write(OUT/'progress'/(tag+'_oracle.csv'),out)
++ write(OUT/'progress'/(tag+'_oracle_cases.csv'),cases)
++if __name__=='__main__':
++ for tag in sys.argv[1:]:calc(tag)
+--- /dev/null
++++ b/watch11.py
+@@ -0,0 +1,115 @@
++"""Which contacts of a nominal proposal will be active one update later?
++Hindsight labels are diagnostics. Online policies never see their values."""
++from repair11 import *
++from solid_data11 import samples
++from synthetic11 import synth
++from run11 import summary
++def support_overlap(h,f,t):
++ q=lambda x:x[:,SEG]+x[:,TIME]/t[x[:,SEG].astype(int)]
++ return (h[:,ENTITY,None]==f[None,:,ENTITY])&(abs(q(h)[:,None]-q(f)[None,:])<=.45)
++
++def optimize(s,q,t,c,method,limit=8,cap=35.):
++ conf=cfg('fast_base')
++ v=collections.Counter()
++ J=None
++ for k in range(limit+1):
++  tic=now();state,w,_,_=s.check(c,t);v['area_ms']+=ms(tic);v['area_checks']+=1
++  if state==1:return c,'ok' if valid_dynamics(c,t) else 'dynamics',v
++  if k==limit:break
++  tic=now()
++  h=contacts(s,c,t,conf.band,conf.bins,conf.neighbors,conf.refine,conf.merge)
++  if h[:,0].min(initial=1.)>=SAFE and w[ENTITY]!=-10:h=np.vstack((h,w))
++  v['events_ms']+=ms(tic)
++  if not len(h):break
++  if J is None:J=control(t)
++  tic=now()
++  G=adjoint(h,J,s.radius)
++  b=conf.target-h[:,0]
++  r=np.repeat(np.minimum(.22,.075*np.minimum(t[:-1],t[1:])**2),3)
++  v['offered']+=len(h)
++  which=np.arange(len(b))
++  if method=='viol':which=np.flatnonzero(b>0)
++  if method=='random':
++   pick=np.random.default_rng(11751+len(t)*100+k).uniform(size=len(h))
++   which=np.flatnonzero((b>0)|(pick<.5))
++  if method=='diagonal':
++   z0=np.clip(G.T@(np.maximum(0.,b)/((G*G).sum(1)+.002)),-r,r)
++   which=np.flatnonzero((b>0)|(G@z0<b+.001))
++  if method in ('oracle','dual','anticipate'):
++   begin=now()
++   before=s.counts()['pairs']
++   z,dual,it=solve_qp(G,b,r,conf.reg,conf.sweeps)
++   candidate=c+J@(z.reshape(-1,3)/[1.,1.,s.radius])
++   future=contacts(s,candidate,t,conf.target,conf.bins,conf.neighbors,conf.refine,conf.merge)
++   link=support_overlap(h,future,t)
++   labels=link.any(axis=1)
++   v['label_active']+=int(labels.sum())
++   v['future']+=len(future)
++   v['outside']+=int((~link.any(axis=0)).sum())
++   v['forecast_only']+=int((labels&(b<=0)).sum())
++   if method=='oracle':
++    which=np.flatnonzero((b>0)|labels)
++   elif method=='dual':
++    # Cherish binding constraints, including those hit by the nonlinear step.
++    which=np.flatnonzero((dual>1e-7)|labels)
++   else:
++    # Optimistic cutting-plane counterfactual: transport exact future rows
++    # into the original tangent model; no row generation time is hidden.
++    if len(future):
++     A=adjoint(future,J,s.radius)
++     G=np.vstack((G,A))
++     b=np.r_[b,conf.target-future[:,0]+A@z]
++     which=np.arange(len(b))
++   v['label_pairs']+=s.counts()['pairs']-before
++   v['label_ms']+=ms(begin)
++  if not len(which):break
++  z,dual,it=solve_qp(G[which],b[which],r,conf.reg,conf.sweeps)
++  c=c+J@(z.reshape(-1,3)/[1.,1.,s.radius])
++  v['active']+=int((dual>1e-7).sum());v['steps']+=1;v['constraints']+=len(which);v['qp_ms']+=ms(tic)
++  if np.max(abs(z))<1e-9:break
++ return c,'unresolved' if state<0 else 'witness',v
++def solve(g,sc,method):
++ start=now()
++ name,q,t,o=sc
++ s=Solid(partition(name)[0],g,o if g is None else None,gate=1)
++ c=coeff(q,t)
++ if s.query(q[[0,-1]],.1)[:,0].min()<SAFE:
++  reason='endpoint';v=collections.Counter()
++ else:c,reason,v=optimize(s,q,t,c,method)
++ if reason=='ok' and g is None:
++  ok,calls=points(sc,c);v['point_calls']+=calls
++  if not ok:reason='point_unresolved'
++ info=s.counts()
++ elapsed=ms(start)
++ r=dict(success=int(reason=='ok'),ms=elapsed,reason=reason,audit_ms=0.,wrong=0,
++   queries=info['pairs']+int(v['point_calls']),**info,ideal_ms=elapsed-v['label_ms'],
++   **{k:v[k] for k in 'area_ms area_checks steps offered active constraints events_ms qp_ms label_ms label_pairs point_calls future outside label_active forecast_only'.split()})
++ if r['success']:
++  tic=now();why,m=audit(g,sc,c)
++  r.update(m,audit_ms=ms(tic))
++  if why!='ok':r.update(success=0,wrong=int(why in ['independent','witness']),reason='audit_'+why)
++ return r
++
++def run(tag,solid):
++ pin();data=[]
++ if solid:tasks=samples('oracle',900)
++ else:
++  def stream():
++   for i in range(480):
++    sc,m=synth('oracle',i)
++    yield None,dict(uid=f'oracle.{i}',dataset=m['split'],map=i),sc
++  tasks=stream()
++ for g,m,sc in tasks:
++  f=OUT/tag/(m['uid']+'.csv')
++  if not f.exists():
++   a=[]
++   for method in np.random.default_rng(11071+int(m['map'])).permutation(['full','viol','random','diagonal','oracle','dual','anticipate']):
++    r=solve(g,sc,method)
++    a.append(dict(method=method,uid=m['uid'],dataset=m['dataset'],name=sc[0],map=m['map'],**r))
++   write(f,a)
++  data+=read(f)
++ write(OUT/(tag+'.csv'),data)
++ for (k,),rows in group(data,'method').items():
++  print(k,len(rows),sum(int(r['success']) for r in rows),[round(sum(float(r[n]) for r in rows)/len(rows),3) for n in ['ideal_ms','ms','queries','constraints','offered','future','outside','forecast_only']],flush=True)
++if __name__=='__main__':
++ for k in sys.argv[1:]:run('watch_'+k,k=='solid')

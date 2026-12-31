@@ -1,0 +1,20 @@
+{
+ "version":"11.99",
+ "external":"https://github.com/ros-industrial/stomp/tree/b1a87c80f7338caae25a5c689b876da15492aa75",
+ "upstream_archive":"c7f547db27319458c467585afcdef934d000de618e0897e6a16f4f7d8ce517ca",
+ "seed":119901,
+ "draw_seeds":[94061,94062,94063],
+ "budget_ms":35,
+ "arms":{
+   "tutorial":[0,6,0.116,0.3,0.0004,0.0001,40,20,10],
+   "smooth":[1,6,0.116,0.22,0.0004,0.0001,40,12,14],
+   "draw":[2,6,0.116,0.22,0.0004,0.0001,40,12,14],
+   "dense":[-1,8,0.114,0,0.001,0.0002,80,4,10],
+   "fine":[-1,16,0.105,0,0.0003,0.00003,80,4,10],
+   "wide":[-1,10,0.138,0,0.0006,0.0001,80,4,10]
+ },
+ "dev":["base","tutorial","smooth","draw","dense","fine","wide"],
+ "columns":["proposal","samples_per_segment","target_m","noise_m","anchor","bending","max_iter","rollouts","heat"],
+ "selection":"Development 327 only. Include unmodified update and task-tuned STOMP, and best clearance and density scheme for analytic L-BFGS. Maximize verified successes then minimize average latency. Do not pick a seed. Hold fixed for every other dataset.",
+ "scope":"Phased additional test. MF10-dev subset for preliminary cost tuning, outside-dev results required. Same frozen knots, area, full end-to-end deadline, archive recheck, integer proof and dynamic bounds. Random seed comparisons repeated on the same UIDs are correlated."
+}

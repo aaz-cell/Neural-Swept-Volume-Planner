@@ -1,0 +1,17 @@
+{
+  "rate_mean": [
+    "base_joint",
+    "gate_joint",
+    "refine_wide_joint"
+  ],
+  "rate_mean_p95_audit": [
+    "base_joint",
+    "gate_joint",
+    "refine_wide_joint"
+  ],
+  "rate_with_audit": [
+    "B2_joint",
+    "gate_joint",
+    "refine_wide_joint"
+  ]
+}

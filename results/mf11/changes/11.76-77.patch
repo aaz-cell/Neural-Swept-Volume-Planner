@@ -1,0 +1,300 @@
+--- /dev/null
++++ b/build_flat.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/flat11.cpp" -o "$O/flat11.so.tmp"
++mv "$O/flat11.so.tmp" "$O/flat11.so"
+--- a/cell11.cpp
++++ b/cell11.cpp
+@@ -7,6 +7,9 @@
+ namespace mf11 {
+ struct CellArc:Raster{
+     int mode;
++#ifdef MF11_FLAT
++    bool flat=false,larger=false,thin=false;
++#endif
+     std::vector<Bits> vertex;
+     long long nodes=0,transitions=0,failures=0,checks=0;
+     CellArc(Scene&s,int k,int type):Raster(s,k,s.origin.a,0),mode(type),vertex(k){}
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='rosplus':
++        from transfer11 import source
++        yield from source()
++        return
+     if split=='fine':
+         from cell11 import fine
+         yield from fine()
+--- /dev/null
++++ b/flat11.cpp
+@@ -0,0 +1,18 @@
++#define MF11_FLAT
++#include "cell11.cpp"
++extern "C" int flat11(Scene*s,const Pose*q,int nq,int k,double weight,int count,double sec,int mode,
++                      Pose*out,int cap,double*info) {
++    if(s->rows<=0||s->cols<=0||s->discs||k<4||k>64||nq<2||cap<2||sec<=0||mode<0||mode>7)return -2;
++    try {
++        mf11::CellArc edges(*s,k,2);
++        if(edges.radius>31)return -2;
++        edges.flat=mode&1;edges.larger=mode&2;edges.thin=mode&4;
++        if(edges.flat && (q[0].a!=s->origin.a||q[nq-1].a!=s->origin.a))return -2;
++        mf11::Lift engine(*s,1,k,weight,count,sec,false);
++        engine.edges=&edges;
++        int code=engine.search(q,nq,out,cap);
++        info[0]=engine.expanded;info[1]=engine.checks;
++        info[2]=edges.transitions;info[3]=edges.failures;info[4]=edges.trials;
++        return code;
++    }catch(...){return -2;}
++}
+--- /dev/null
++++ b/flat11.py
+@@ -0,0 +1,70 @@
++"""11.76. Expand the spatial crop at constant yaw before spending on lifted angles."""
++from shadow11 import *
++engine=ct.CDLL(str(OUT/'flat11.so')).flat11
++engine.argtypes=cellpath.argtypes
++engine.restype=I
++
++def search(s,q,cap,*,modes):
++    p=np.empty((4096,3));info=np.zeros(5)
++    q=arr(q)
++    assert q.shape[1:]==(3,) and np.isfinite(q).all()
++    r=collections.Counter()
++    started=now()
++    code=-2
++    for mode in modes:
++        if mode&1 and not np.all(q[[0,-1],2]==s.origin[2]):continue
++        left=cap-ms(started)
++        if left<=0:code=-1;break
++        info.fill(0)
++        code=engine(s.handle,ptr(q),len(q),8,1.35,120000,.001*left,mode,ptr(p),len(p),ptr(info))
++        r.update(dict(zip(['expanded','graph_edges','stencil_transitions','corner_fails','pricing'],map(int,info))))
++        r['searches']+=1
++        if mode&1:r['flat_status']=code
++        if code>1:
++            assert np.allclose(p[[0,code-1]],q[[0,-1]],atol=1.e-11,rtol=0)
++            r['flat_path']=int(bool(mode&1))
++            return dict(r,found=code),p[:code].copy()
++        if code==-1:break
++    return dict(r,found=code),None
++
++class Flat(Sweep):
++    local_arcs=staticmethod(functools.partial(search,modes=(5,4)))
++class Wider(Sweep):
++    local_arcs=staticmethod(functools.partial(search,modes=(7,4)))
++class Reduce(Sweep):
++    local_arcs=staticmethod(functools.partial(search,modes=(4,)))
++class WideOnly(Sweep):
++    local_arcs=staticmethod(functools.partial(search,modes=(6,)))
++
++STRATEGY={'original':Sweep,'compress':Reduce,'expand':WideOnly,'fixed':Flat,'detour':Wider}
++def trial_flat(g,sc,name,mode,cap):
++    return window(g,sc,name,'axial',cap,review=STRATEGY[mode])
++
++def study_flat(split,cap):
++    ext={'source':fine,'population':72} if split=='fine'else {}
++    tag='flat_'+('diag_' if cap>35 else '')+split
++    paired11.compare(tag,split,False,list(STRATEGY),cap,117602,
++          trial_flat,more,stamp=dict(initial_k=1,lifted_k=8,limit=120000,baseline='original',main='detour'),**ext)
++
++def check_flat():
++    pin()
++    n=0
++    for i,g,items in fine():
++        for m,sc in items:
++            name,q,t,_=sc
++            s=Solid(partition(name)[0],g,gate=2)
++            a,p=edges(s,q,2000.,2,limit=120000)
++            b,w=search(s,q,2000.,modes=(0,))
++            assert a['found']==b['found'] and (w is None or np.array_equal(w,p))
++            c,v=search(s,q,2000.,modes=(7,))
++            if v is not None:
++                assert np.all(v[:,2]==q[0,2])
++                # Segment interior poses on each of the variable-length shortcuts.
++                poses=(v[:-1,None,:]+np.diff(v,axis=0)[:,None,:]*np.linspace(0,1,33)[None,:,None]).reshape(-1,3)
++                assert g.distances(s.body,poses).min()>=.09-1.e-10
++                n+=1
++    print('lift and no-modification control identical on all 72 generated cases, planar proposals checked',n)
++if __name__=='__main__':
++    for o in sys.argv[1:]:
++        if o=='test':check_flat()
++        else:study_flat(o.split(':')[0],2500. if o.endswith(':diag')else 35.)
+--- a/lift11.cpp
++++ b/lift11.cpp
+@@ -64,11 +64,17 @@
+   }
+   // The graph is local. A failure says nothing about global path existence.
+   double pad=1.+2.5*s.radius;
++#ifdef MF11_FLAT
++  if(edges && edges->larger)pad=2.+4.*s.radius;
++#endif
+   auto i0=[&](double a){return std::max(0,int(std::floor((a-pad-s.r*.5)/h)));};
+   auto i1=[&](double a,int dim){return std::min((dim-1)*phase,int(std::ceil((a+pad-s.r*.5)/h)));};
+   int x0=i0(lo.x),y0=i0(lo.y),ny=i1(hi.y,s.rows)-y0+1,nx=i1(hi.x,s.cols)-x0+1;
+   int a0=int(std::floor((std::min(first.a,last.a)-s.origin.a)/da))-angles/2;
+   int na=int(std::ceil((std::max(first.a,last.a)-s.origin.a)/da))+angles/2-a0+1;
++#ifdef MF11_FLAT
++  if(edges && edges->flat){a0=0;na=1;}
++#endif
+   if(nx<=0||ny<=0||na<=0||double(nx)*ny*na>2500000)return -2;
+   int size=nx*ny*na;
+   std::vector<double>g(size,1.e30);
+@@ -123,6 +129,24 @@
+     if(estimate(first,path.back())<1.e-10&&path.size()>1)path.back()=first;
+     else path.push_back(first);
+     std::reverse(path.begin(),path.end());
++#ifdef MF11_FLAT
++    if(edges && edges->thin){
++       // Compress nearly collinear chains only after checking the replacement.
++       std::vector<Pose> support{path.front()};
++       for(size_t j=1;j<path.size();){
++          size_t k=j;
++          auto move=path[k]+path[k-1]*(-1.);
++          while(k+1<path.size()){
++              auto diff=path[k+1]+path[k]*(-1.);
++              if((move.p-diff.p).norm()>1.e-8||std::abs(move.a-diff.a)>1.e-8)break;
++              ++k;
++          }
++          if(k!=j&&!clear(support.back(),path[k]))k=j;
++          support.push_back(path[k]);j=k+1;
++       }
++       return trim(support,out,cap);
++    }
++#endif
+     return trim(path,out,cap);
+    }
+    if(++expanded>budget)return -3;
+--- /dev/null
++++ b/transfer11.json
+@@ -0,0 +1,18 @@
++{
++  "version":"11.77",
++  "question":"Test transfer of compressed fine-grid checks, free yaw and a full rectangle detour on different fixed endpoints and footprint combinations. Same previously inspected map images, no new map claim.",
++  "scenes":["glass","warehouse"],
++  "names":["U","long","notch11"],
++  "seed":117701,
++  "measurement_seed":117702,
++  "n":96,
++  "nearest_pixel_m":0.56,
++  "length_m":[1.2,20],
++  "methods":["B2","B5","C6","regular","retry","sweep","detour"],
++  "window_comparisons":[["detour","regular"],["detour","sweep"],["detour","B2"],["detour","C6"],["retry","regular"],["sweep","retry"]],
++  "routes":["raster","corners","hybrid"],
++  "route_comparisons":[["hybrid","raster"],["corners","raster"]],
++  "window_cap":35,
++  "route_cap":500,
++  "note":"Entire archives checked with a separate dyadic sweep. Keep all failed tasks. Data from these two images are not counted as independent maps for significance."
++}
+--- /dev/null
++++ b/transfer11.py
+@@ -0,0 +1,104 @@
++"""New endpoint pairs and footprints on the same two contributed scans."""
++import json,sys
++from pathlib import Path
++from slam11 import real_map,uid,distance_transform_edt,shapes
++from sealed11 import add_shape
++from trial11 import startup
++from protocol import *
++from integer11 import audit_route,paired11
++from stripe11 import more
++from common11 import common
++import traverse11
++import flat11
++spec=Path(__file__).with_suffix('.json')
++SET=json.loads(spec.read_text())
++folder=OUT/'transfer'
++
++def new_file(key):
++    return folder/f'{key}.pkl'
++def endpoints(key,seed):
++    g,prior=real_map(key)
++    free=np.argwhere(distance_transform_edt(~g.a)*g.r>SET['nearest_pixel_m'])
++    rng=np.random.default_rng(seed)
++    def key_of(a,b):return tuple(sorted([tuple(a),tuple(b)]))
++    keep={key_of(a,b) for _,a,b,_ in prior}
++    pairs=[]
++    for _ in range(50000):
++        a,b=free[rng.choice(len(free),2,replace=False)]
++        dist=float(np.linalg.norm(a-b)*g.r)
++        lower,upper=SET['length_m']
++        if lower<=dist<=upper and key_of(a,b)not in keep:
++            keep.add(key_of(a,b))
++            pairs.append((len(pairs),a,b,dist))
++            if len(pairs)==SET['n']:break
++    assert len(pairs)==SET['n']
++    return g,pairs
++def make(key,seed):
++    shapes()
++    add_shape()
++    g,pairs=endpoints(key,seed)
++    f=new_file(key)
++    config=sha(spec)
++    if f.exists():
++        h,v=pickle.loads(f.read_bytes())
++        assert h==config
++        return v
++    variants=[]
++    for name in SET['names']:
++        items=[]
++        for task in pairs:
++            meta,sc=old.prep(g,task,name)
++            meta.update(uid=uid(('rosplus',key,name,g.r),meta),map=key,resolution=g.r,dataset='rosplus')
++            items.append((meta,sc,task))
++        variants.append(items)
++    atomic(f,pickle.dumps((config,variants),protocol=5))
++    return variants
++
++def source(routes=False):
++    shapes()
++    add_shape()
++    for index,key in enumerate(SET['scenes']):
++        g,pairs=endpoints(key,SET['seed']+index)
++        h,v=pickle.loads(new_file(key).read_bytes())
++        assert h==sha(spec)
++        for j,items in enumerate(v):
++            assert len(pairs)==len(items)
++            block=[]
++            for (m,sc,task),b in zip(items,pairs,strict=True):
++                assert all(np.array_equal(x,y) for x,y in zip(task,b,strict=True))
++                block.append((m,task if routes else sc))
++            yield index*len(v)+j,g,block
++def freeze():
++    rows=[]
++    for index,key in enumerate(SET['scenes']):
++        for items in make(key,SET['seed']+index):
++            for m,sc,task in items:
++                v={k:x for k,x in m.items() if k!='front_ms'}
++                v.update(config=sha(spec))
++                if sc is not None:v['sha256']=hashlib.sha256(b''.join(a.tobytes()for a in sc[1:])).hexdigest()
++                rows.append(v)
++            print(key,items[0][0]['name'],collections.Counter(m['front'] for m,sc,t in items),flush=True)
++    assert len(rows)==len(set(x['uid']for x in rows))==len(SET['scenes'])*len(SET['names'])*SET['n']
++    write(folder/'manifest.csv',rows)
++    print('total',len(rows),collections.Counter(r['front']for r in rows),sha(folder/'manifest.csv'))
++
++def measure(g,sc,name,key,cap):
++    if key in BASES:return common(g,sc,name,key,cap)
++    methods={'regular':flat11.Fused,'retry':flat11.Retry,'sweep':flat11.Sweep,'detour':flat11.Wider}
++    return flat11.window(g,sc,name,'axial',cap,review=methods[key])
++def run(routes):
++    v=read(folder/'manifest.csv')
++    assert all(r['config']==sha(spec)for r in v)
++    methods=SET['routes'] if routes else SET['methods']
++    kind='route' if routes else 'window'
++    n=sum(r['front']!='endpoint' if routes else r['front']=='repair'for r in v)
++    engine=traverse11.measure if routes else measure
++    validate=audit_route if routes else more
++    startup(methods)
++    paired11.compare('transfer_'+kind,'rosplus',routes,methods,SET[kind+'_cap'],SET['measurement_seed']+int(routes),
++                     engine,validate,stamp=SET,source=lambda:source(routes),population=n)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='freeze':freeze()
++        elif k in ('window','route'):run(k=='route')
++        else:raise ValueError(k)

@@ -1,0 +1,509 @@
+--- /dev/null
++++ b/bracket11.json
+@@ -0,0 +1,15 @@
++{
++ "version":"11.32",
++ "study":"Constructive routes and independent exclusion bounds, separated from local repair",
++ "budget_ms":500.0,
++ "frontends":["turn","tile4","tile8"],
++ "tile4":{"phase":4,"angles":16,"joint":false},
++ "tile8":{"phase":8,"angles":32,"joint":true},
++ "stopping":"First successful geometry and dynamics. Retry only after finite graph exhaustion. Full independent replay vetoes but never initiates a retry.",
++ "preconditions":"tile graph for square cells, R+0.090001 < (1-1/phase)*resolution. No solver access to the negative atlas or previous outcomes.",
++ "sets":["original","unseen"],
++ "unseen":{"maps_per_dataset":8,"task_count":16,"shapes":["long","U","stair11"],"metres_per_cell":1.0,"selection":"uniform indices among filenames outside all earlier groups; no city-disjoint Street claim"},
++ "stair11":[[-0.465,-0.30],[0.35,-0.30],[0.35,-0.16],[0.515,-0.16],[0.515,0.16],[0.18,0.16],[0.18,0.315],[-0.465,0.315],[-0.465,0.12],[-0.24,0.12],[-0.24,-0.055],[-0.465,-0.055]],
++ "paired":"turn vs bracket on unseen. Original timing reruns bracket only, earlier turn numbers on same CPU declared.",
++ "rarity":"All new tasks, including invalid endpoints. Report local success only on separate local study, no conditioning on turn or atlas."
++}
+--- /dev/null
++++ b/bracket11.py
+@@ -0,0 +1,151 @@
++"""A single 500 ms route. No oracle inputs. Save trajectory arrays independently of timing."""
++from portfolio11 import *
++from challenge11 import outline_jobs
++from zipfile import ZipFile
++from tiles11 import attempt
++from flow11 import limits
++from trial11 import scene_hash
++import shapely as sh
++CONF=Path(__file__).with_suffix('.json')
++C=json.loads(CONF.read_text())
++
++def register():
++ poly=np.asarray(C['stair11'],float)
++ assert sh.Polygon(poly).is_valid and sh.is_ccw(sh.LinearRing(poly))
++ legacy.register('stair11',poly)
++def heldout():
++ register()
++ used={j[1] for j in old.spec()}|{j[1] for j in jobs('confirm')}|{j[1] for j in outline_jobs()}
++ for d in ('room','maze','random','street'):
++  with ZipFile(raw/(d+'-map.zip')) as z:
++   names=[f for f in sorted(z.namelist()) if f.endswith('.map') and f not in used and (d!='street' or f.endswith('_256.map'))]
++  ix=np.linspace(0,len(names)-1,C['unseen']['maps_per_dataset'],dtype=int)
++  assert len(set(ix))==len(ix)
++  for j in ix:
++   for n in C['unseen']['shapes']:yield d,names[j],n
++def load_new(job):
++ register()
++ g,t=prepare(job)
++ assert len(t)==100 and g.r==C['unseen']['metres_per_cell']
++ return g,[t[i]for i in np.linspace(0,len(t)-1,C['unseen']['task_count'],dtype=int)]
++def cache(job):
++ d,f,n=job
++ dest=OUT/'bracket_inputs'/f'{d}_{f}_{n}.pkl'
++ if not dest.exists():
++  g,tasks=load_new(job)
++  rows=[]
++  for task in tasks:
++   m,sc=old.prep(g,task,n)
++   m.pop('front_ms',None)
++   m.update(dataset=d,map=f,uid=f'{d}.{f}.{task[0]}.{n}',geom=hashlib.sha256(g.a.tobytes()+partition(n)[0].tobytes()).hexdigest())
++   if sc is not None:m['sha']=scene_hash(sc)
++   rows.append((m,sc))
++  atomic(dest,pickle.dumps(rows,protocol=5))
++ return pickle.loads(dest.read_bytes())
++def freeze():
++ tasks=list(heldout())
++ assert len(tasks)==96
++ data=parallel(cache,tasks)
++ v=[m for p in data for m,_ in p]
++ assert len({x['uid']for x in v})==len(v)==1536
++ p=OUT/'unseen.csv'
++ if p.exists():assert {x.get('sha') for x in v if 'sha'in x}=={x['sha']for x in read(p)if x['sha']}
++ else:write(p,v)
++ files=[CONF,p]+[Path(__file__).with_name(x)for x in ('tiles11.cpp','tiles11.py','front11.hpp','front11.py')]
++ summary=dict(sha={str(x):sha(x) for x in files},jobs=tasks)
++ h=OUT/'unseen_lock.json'
++ if h.exists():assert json.loads(h.read_text())['sha']==summary['sha']
++ else:dump(h,summary)
++ print(sha(h),collections.Counter(r['front']for r in v))
++def scenes(which):
++ if which in ('original','dev'):
++  yield from iterator(which);return
++ assert which=='unseen'
++ expected={x['uid']:x for x in read(OUT/'unseen.csv')}
++ for idx,j in enumerate(heldout()):
++  g,t=load_new(j)
++  rows=[]
++  for (r,sc),task in zip(cache(j),t):
++   assert r['id']==task[0]
++   label=expected[r['uid']]
++   assert label['geom']==hashlib.sha256(g.a.tobytes()+partition(j[2])[0].tobytes()).hexdigest()
++   if sc is not None:assert label['sha']==scene_hash(sc)
++   rows.append((r,task))
++  yield idx,g,rows
++
++def execute(g,task,name,which='bracket',cap=500.,record=None):
++ start=now()
++ f=C['frontends'] if which=='bracket' else ['turn']
++ R=float(np.linalg.norm(partition(name)[0],axis=1).max())
++ seen={}
++ cost=collections.Counter()
++ for tag in f:
++  if tag!='turn':
++   p=C[tag]
++   if g.discs or R+0.090001>=g.r*(1-1/p['phase']):continue
++  left=cap-ms(start)
++  if left<=0:break
++  sol={}
++  if tag=='turn':r=replan(g,task,name,'turn',left,sol)
++  else:r=attempt(g,task,name,p['phase'],p['angles'],p['joint'],left,sol)
++  selected=tag
++  seen[tag+'_ms']=r['ms'];seen[tag+'_why']=r['reason']
++  for k in ['ms','queries','poses','audit_ms','expanded','area_checks','verify_ms','pairs','fit_ms','front_ms','graph_edges','stencils','templates','links','patterns','wrong','segments_checked','splits']:
++   cost[k]+=r.get(k,0)
++  if r['reason']!='front':break
++ if not seen:return dict(ms=ms(start),reason='timeout',success=0,wrong=0,audit_ms=0.)
++ why=r['reason']
++ if why=='ok':
++  # Analytical profiles in both front ends. Check continuous bounds again.
++  bound,detail=limits(sol['c'],sol['t'])
++  if not np.all(bound==1):why='bounds'
++  seen['derivative_upper']=float(detail[:,1].max())
++ elapsed=ms(start)-cost['audit_ms']
++ if elapsed>cap:why='timeout'
++ if why=='ok' and record is not None:record.update(sol)
++ r.update(cost)
++ r.update(**seen,ms=elapsed,reason=why,success=int(why=='ok'),selected=selected,over=max(0.,elapsed-cap))
++ return r
++
++def run(split):
++ check_lock()
++ if split=='unseen':
++  for p,h in json.loads((OUT/'unseen_lock.json').read_text())['sha'].items():assert sha(p)==h,(p,'frozen source changed')
++ tag='joint_'+split
++ cpu=pin()
++ cap=C['budget_ms'];methods=['bracket'] if split=='original' else ['turn','bracket']
++ settings=dict(cap=cap,methods=methods,split=split,cpu=cpu,definition=sha(CONF))
++ root=OUT/tag;cfgfile=root/'settings.json'
++ if cfgfile.exists():assert json.loads(cfgfile.read_text())==settings
++ dump(cfgfile,settings)
++ negatives=set()
++ # Never read a failure list or certificate during execution.
++ rows=[]
++ for i,g,examples in scenes(split):
++  dest=root/f'batch_{i}.csv'
++  arrays=root/f'accepted_{i}.npz'
++  if not dest.exists() or not arrays.exists():
++   part=[];rec={}
++   for m,task in examples:
++    for method in np.random.default_rng(113211+i*1000+int(m['id'])).permutation(methods):
++     r={k:m[k] for k in ('uid','name','dataset','map','front')};r['method']=str(method)
++     if m['front']=='endpoint':r.update(reason='endpoint',success=0)
++     else:
++      sol={}
++      r.update(execute(g,task,m['name'],method,cap,sol))
++      assert bool(sol)==bool(r['success'])
++      if sol:
++       label=f"{method}_{m['id']}"
++       assert r['ms']<=cap and not r['wrong'] and r['audit_ms']>0. and r['lower']>=SAFE
++       rec[label+'_c']=sol['c'];rec[label+'_t']=sol['t']
++       r.update(record=label,archive=arrays.name,coef_sha=hashlib.sha256(sol['c'].tobytes()+sol['t'].tobytes()).hexdigest())
++     part.append(r)
++   blob=io.BytesIO();np.savez_compressed(blob,**rec);atomic(arrays,blob.getvalue());write(dest,part)
++  rows.extend(read(dest))
++  if i%10==0 or i>=300:print(i,len(rows),flush=True)
++ write(OUT/(tag+'.csv'),rows)
++ summary([x for x in rows if x['front']!='endpoint'])
++if __name__=='__main__':
++ for split in sys.argv[1:]:
++  if split=='freeze':freeze()
++  else:run(split)
+--- /dev/null
++++ b/build_tiles.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/tiles11.cpp" -o "$O/tiles11.so.tmp"
++mv "$O/tiles11.so.tmp" "$O/tiles11.so"
+--- /dev/null
++++ b/close11.sh
+@@ -0,0 +1,8 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++cpu=${MF11_CPU:-8}
++for split in original unseen;do
++ printf '%s joint_%s\n' "$(date -u +%FT%TZ)" "$split"
++ taskset -c "$cpu" "$P" -u "$F/bracket11.py" "$split" >> "$O/logs/joint_$split.log" 2>&1
++done
+--- a/stats11.py
++++ b/stats11.py
+@@ -7,7 +7,7 @@
+ TABLES=OUT/'tables'
+ Q=['length','jerk','duration','speed','omega','acc','alpha','lateral','dynamic','join']
+ K=['queries','steps','area_checks','constraints','active','splits','poses','inserted','inner','expanded','refit_ms','ribbon_ms','features','feature_ms','inference','decoder_ms','qp_ms','model_ms','events','events_ms','area_ms','point_ms','dyn_ms','front_ms','fit_ms','verify_ms','windows','solved','attempts','turns']
+-K+=['dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
++K+=['patterns','tested','templates','links','tile4_ms','tile8_ms','turn_ms','derivative_upper','mixed_edges','second_try','dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
+ def value(r,k,empty=np.nan):
+  x=r.get(k)
+  return float(x) if x is not None and x!='' else empty
+@@ -113,7 +113,7 @@
+   if 'name' not in v[0]:
+    shapes={x['uid']:x['name'] for x in read(OUT/'frozen.csv')}
+    for x in v:x['name']=shapes[x['uid']]
+-  if 'front' in v[0]:v=[x for x in v if x['front'] in ('direct','repair')]
++  if 'front' in v[0]:v=[x for x in v if x['front']!='endpoint']
+   out.extend(v)
+  return out
+ def summaries(a,tag,detailed=True):
+--- /dev/null
++++ b/tiles11.cpp
+@@ -0,0 +1,212 @@
++// Constructive counterpart to atlas11.py. Union-find inside periodic heading
++// tiles; boundaries retain a witness edge. No positive graph result suffices
++// for release: the actual reconstructed polynomial is certified again.
++#include "solid11.cpp"
++#include <unordered_map>
++#include <numeric>
++namespace mf11 {
++struct Tiles {
++ static constexpr int dr[8]={-1,-1,-1,0,0,1,1,1};
++ static constexpr int dc[8]={-1,0,1,-1,1,-1,0,1};
++ static constexpr double tau=6.28318530717958647693;
++ struct Index { int y,x,k; };
++ struct Edge {int a,b,mask;};
++ struct Link {int src,dest,a,b;};
++ struct Visit {int pred=-2,from=-1,to=-1,cell=-1;};
++ Scene&s;
++ int f,k,N;
++ bool screw;
++ int priced=0,expanded=0,partitions=0,links=0;
++ std::vector<int> bad;
++ std::vector<Edge>inner;
++ std::array<std::vector<Edge>,8> exits;
++ std::vector<std::vector<std::pair<int,int>>> around;
++ struct Parts {int total=0;std::vector<int> cls;};
++ std::array<Parts,256> kinds;
++ std::unordered_map<int,std::vector<Link>> crossing;
++ int h,w;
++ std::vector<int> env,base;
++ Tiles(Scene&z,int scale,int a,bool spin):s(z),f(scale),k(a),N(f*f*k),screw(spin),bad(N),around(N),h(z.rows),w(z.cols),env(w*h,-1),base(w*h+1){}
++ int key(int y,int x,int a)const{return(y*f+x)*k+(a+k)%k;}
++ Index decode(int i)const{return {i/k/f,(i/k)%f,i%k};}
++ Pose pos(int y,int x,int a,int cell)const{
++  V p{s.r*(cell%w+double(x)/f),s.r*(cell/w+double(y)/f)};
++  return {s.origin.p+s.toWorld(p),s.origin.a+a*tau/k};
++ }
++ Pose pose(int j,int cell)const{auto p=decode(j);return pos(p.y,p.x,p.k,cell);}
++ // The origin stays between -1/f and 1 cell, so all possible contacts
++ // are within one tile whenever (radius + clearance) / res < 1 - 1/f.
++ // Center tile must be free. Out-of-map tiles are treated as occupied.
++ void compute(){
++  constexpr int side=11;
++  unsigned char grid[side*side]{};
++  Scene unit(s.body.data(),int(s.body.size()),s.origin,s.r,side,side,0,grid,nullptr,0);
++  auto sample=[&](int y,int x,int a){
++   V p{s.r*(5.+double(x)/f),s.r*(5.+double(y)/f)};
++   return Pose{s.origin.p+s.toWorld(p),s.origin.a+a*tau/k};
++  };
++  auto mask=[&](int y,int x,int a,int u,int v,int b,int known){
++   int result=known;
++   const double e=(s.radius+safe+1.e-6)/s.r;
++   for(int d=0;d<8;d++){
++    if((result>>d)&1)continue;
++    if(dc[d]>std::max(x,v)/double(f)+e||dc[d]+1<std::min(x,v)/double(f)-e||
++       dr[d]>std::max(y,u)/double(f)+e||dr[d]+1<std::min(y,u)/double(f)-e)continue;
++    int j=(5+dr[d])*side+5+dc[d];
++    grid[j]=1;
++    ++priced;
++    if(!Lattice::check(unit,sample(y,x,a),sample(u,v,b)))result|=1<<d;
++    grid[j]=0;
++   }
++   return result;
++  };
++  for(int i=0;i<N;i++){
++   auto [y,x,a]=decode(i);
++   bad[i]=mask(y,x,a,y,x,a,0);
++  }
++  for(int i=0;i<N;i++){
++   auto [y,x,a]=decode(i);
++   for(int d=0;d<=8;d++)for(int da=-1;da<=1;da++){
++    if(d==8&&da!=1)continue;
++    if(d<8&&!screw&&da)continue;
++    int u=y+(d==8?0:dr[d]),v=x+(d==8?0:dc[d]);
++    int ni=(u>=f)-(u<0),nj=(v>=f)-(v<0);
++    int j=key(u-ni*f,v-nj*f,a+da);
++    if(!ni&&!nj){
++     if(d!=8&&i>j)continue;
++     int b=mask(y,x,a,u,v,a+da,bad[i]|bad[j]);
++     inner.push_back({i,j,b});
++     around[i].emplace_back(j,b);around[j].emplace_back(i,b);
++    }else{
++     int t=0;
++     while(dr[t]!=ni||dc[t]!=nj)++t;
++     exits[t].push_back({i,j,mask(y,x,a,u,v,a+da,bad[i])});
++    }
++   }
++  }
++  s.count.pairs+=unit.count.pairs;s.count.poses+=unit.count.poses;
++  s.count.splits+=unit.count.splits;
++  s.count.depth=std::max(s.count.depth,unit.count.depth);
++ }
++ int split(int p){
++  auto& tile=kinds[p];
++  if(!tile.cls.empty())return tile.total;
++  partitions++;
++  std::vector<int> par(N,-1);
++  auto root=[&](int i){while(par[i]>=0)i=par[i];return i;};
++  for(auto e:inner)if(!(e.mask&p)){
++   int a=root(e.a),b=root(e.b);
++   if(a==b)continue;
++   if(par[a]>par[b])std::swap(a,b);
++   par[a]+=par[b];par[b]=a;
++  }
++  tile.cls.resize(N,-1);
++  for(int i=0;i<N;i++)if(!(bad[i]&p)){
++   auto j=root(i);
++   if(tile.cls[j]==-1)tile.cls[j]=tile.total++;
++   tile.cls[i]=tile.cls[j];
++  }
++  return tile.total;
++ }
++ const std::vector<Link>& connect(int p,int q,int d){
++  int id=(p*256+q)*8+d;
++  auto [ptr,fresh]=crossing.try_emplace(id);
++  auto &v=ptr->second;
++  if(!fresh)return v;
++  for(auto e:exits[d]){
++   if(e.mask&p)continue;
++   int a=kinds[p].cls[e.a],b=kinds[q].cls[e.b];
++   if(a<0||b<0)continue;
++   bool dup=false;
++   for(auto z:v)if(z.src==a&&z.dest==b){dup=true;break;}
++   if(!dup)v.push_back({a,b,e.a,e.b});
++  }
++  links+=v.size();
++  return v;
++ }
++ void setup(){
++  for(int i=0;i<h*w;i++){
++   base[i+1]=base[i];
++   if(s.grid[i])continue;
++   int mask=0;
++   for(int d=0;d<8;d++){
++    int y=i/w+dr[d],x=i%w+dc[d];
++    if(y<0||x<0||y>=h||x>=w||s.grid[y*w+x])mask|=1<<d;
++   }
++   env[i]=mask;
++   base[i+1]+=split(mask);
++  }
++ }
++ int reconstruct(int node,int b,const std::vector<Visit>&history,Pose*out,int capacity){
++  std::vector<int> fifo(N),parent(N);
++  int n=0;
++  while(node>=0){
++   int cell=history[node].cell,p=env[cell],a=history[node].to;
++   std::fill(parent.begin(),parent.end(),-1);
++   fifo[0]=a;parent[a]=a;
++   for(int j=0,z=1;j<z&&parent[b]<0;j++){
++    int i=fifo[j];
++    for(auto [to,mask]:around[i])if(!(p&mask)&&parent[to]<0){
++     fifo[z++]=to;parent[to]=i;
++    }
++   }
++   if(parent[b]<0)return -3;
++   while(true){
++    if(n>=capacity)return -2;
++    out[n++]=pose(b,cell);
++    if(b==a)break;
++    b=parent[b];
++   }
++   b=history[node].from;node=history[node].pred;
++  }
++  std::reverse(out,out+n);
++  return n;
++ }
++ int route(int src,int dst,Pose*out,int capacity,double seconds){
++  auto t0=std::chrono::steady_clock::now();
++  auto expired=[&](){return std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count()>seconds;};
++  compute();
++  if(expired())return -1;
++  setup();
++  if(expired())return -1;
++  int center=key(f/2,f/2,0);
++  auto at=[&](int z){
++   if(env[z]<0||kinds[env[z]].cls[center]<0)return -1;
++   return base[z]+kinds[env[z]].cls[center];
++  };
++  int i=at(src),goal=at(dst);
++  if(i<0||goal<0)return 0;
++  std::vector<Visit> seen(base.back());
++  seen[i]={-1,-1,center,src};
++  std::queue<int> fifo;fifo.push(i);
++  while(!fifo.empty()){
++   int j=fifo.front();fifo.pop();
++   if(j==goal)return reconstruct(j,center,seen,out,capacity);
++   if((expanded++%512)==0&&expired())return -1;
++   int cell=seen[j].cell,p=env[cell];
++   for(int d=0;d<8;d++){
++    int y=cell/w+dr[d],x=cell%w+dc[d];
++    if(y<0||x<0||y>=h||x>=w)continue;
++    int k1=y*w+x,q=env[k1];
++    if(q<0||base[k1]==base[k1+1])continue;
++    for(auto e:connect(p,q,d))if(e.src+base[cell]==j){
++     int dest=e.dest+base[k1];
++     if(seen[dest].pred==-2){
++      seen[dest]={j,e.a,e.b,k1};
++      fifo.push(dest);
++     }
++    }
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int tile11(Scene*s,int a,int b,int f,int k,int mixed,double seconds,Pose*out,int cap,double*info){
++ if(s->discs||s->rows<=0||s->cols<=0||a<0||b<0||a>=s->rows*s->cols||b>=s->rows*s->cols||
++    f<2||f%2||f>32||k<4||k>256||s->radius+safe+1e-6>=s->r*(1.-1./f))return -2;
++ Tiles graph(*s,f,k,mixed);
++ int n=graph.route(a,b,out,cap,seconds);
++ info[0]=graph.expanded;info[1]=graph.partitions;info[2]=graph.priced;info[3]=graph.links;
++ return n;
++}
+--- /dev/null
++++ b/tiles11.py
+@@ -0,0 +1,80 @@
++"""Continuous motion templates and per-neighborhood connectivity compression.
++All timed runs include stencil construction, route retrieval and revalidation.
++"""
++from front11 import *
++from flow11 import limits
++tiles=ct.CDLL(str(OUT/'tiles11.so')).tile11
++tiles.argtypes=[P]+[I]*5+[D,P,I,P]
++tiles.restype=I
++
++def attempt(g,task,name,f=4,k=16,together=False,cap=500.,record=None):
++ start=now()
++ ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
++ s=Solid(partition(name)[0],g,gate=2)
++ r=collections.Counter()
++ if s.query(ep,.1)[:,0].min()<SAFE:return finish(s,g,None,None,ep,r,'endpoint',start,cap)
++ z=np.empty((65536,3));info=np.zeros(4)
++ ids=[int(np.ravel_multi_index(q,g.a.shape)) for q in task[1:3]]
++ code=tiles(s.handle,*ids,f,k,int(together),max(0.,cap-ms(start))*.001,ptr(z),len(z),ptr(info))
++ r.update(expanded=int(info[0]),patterns=int(info[1]),templates=int(info[2]),links=int(info[3]),found=code,front_ms=ms(start))
++ if code==-3:raise ValueError('inconsistent internal component')
++ if code<=0:return finish(s,g,None,None,ep,r,{-1:'timeout',-2:'limit',0:'front'}[code],start,cap)
++ p=z[:code].copy();p[:,2]=np.unwrap(p[:,2])
++ assert np.allclose(p[[0,-1],:2],ep[:,:2],atol=1e-9,rtol=0.)
++ d=np.abs(np.diff(p,axis=0))
++ r['mixed_edges']=np.sum((d[:,2]>1.e-9)&((d[:,0]+d[:,1])>1.e-9)).item()
++ if not together:assert r['mixed_edges']==0
++ p=compact(p)
++ c,t=profile(p)
++ r.update(n=len(t),fit_ms=ms(start)-r['front_ms'])
++ if np.any(limits(c,t)[0]!=1):return finish(s,g,None,None,ep,r,'bounds',start,cap)
++ return finish(s,g,c,t,ep,r,'ok',start,cap,record)
++
++def test():
++ import steer11
++ rng=np.random.default_rng(1131001);rows=[]
++ # Uncompressed graph has exactly the same phase nodes in the interior.
++ # Seal the outside with a ring. Do not compare free cells containing an
++ # origin outside the solid to an unrestricted centre graph in penetration.
++ for i in range(36):
++  a=rng.uniform(size=(10,11))<rng.uniform(.15,.43)
++  a[[0,-1]]=True;a[:,[0,-1]]=True
++  a[1:4,1:4]=False;a[-4:-1,-4:-1]=False
++  task=(i,[2,2],[7,8],0.)
++  name=['rect','U','long'][i%3]
++  g=Grid(a,1.,[-1.3,1.8,2*np.pi*rng.random()]).setup()
++  for together in [False,True]:
++   t0=attempt(g,task,name,4,8,together,5000.)
++   t1=steer11.attempt(g,task,name,4,8,together,5000.)
++   assert t0['reason']in ('ok','front') and t1['reason']in ('ok','front'),(t0,t1)
++   assert t0['success']==t1['success'],(name,i,t0,t1)
++   rows.append(dict(name=name,map=i,together=int(together),matched=t1['success'],**t0))
++ print('small graphs',len(rows),sum(r['success'] for r in rows),'mixed',sum(r.get('mixed_edges',0) for r in rows))
++ write(OUT/'tile_random.csv',rows)
++
++def difficult(f,k,cap,scope):
++ pin()
++ neg={r['uid'] for tag in ('route_topology','atlas_24_128','atlas_48_256','atlas_96_512') for r in read(OUT/(tag+'.csv')) if r['blocked']=='1'}
++ todo={r['uid'] for r in read(OUT/'route_front.csv') if r['method']=='turn' and r['reason']=='front' and r['uid']not in neg}
++ if scope!='all':todo={x for x in todo if scope in x}
++ print('diagnostic',len(todo),flush=True)
++ rows=[]
++ for j in old.spec():
++  if not any(uid.startswith(f'{j[0]}.{j[1]}.') for uid in todo):continue
++  g,tasks=prepare(j)
++  for (m,_),task in zip(original(j),tasks):
++   if key(m) not in todo:continue
++   for together in np.random.default_rng(11+int(m['id'])).permutation([True,False]):
++    rec={}
++    r=attempt(g,task,m['name'],f,k,together,float(cap),rec)
++    rows.append(dict(uid=key(m),name=m['name'],dataset=j[0],map=j[1],method='mixed' if together else 'separate',phase=f,angles=k,cap=cap,**r))
++    print(m['id'],together,r['reason'],round(r['ms'],2),r['expanded'],flush=True)
++    if r['success']:
++     out=io.BytesIO();np.savez_compressed(out,**rec)
++     atomic(OUT/'positive_routes'/f'tile{key(m)}_{f}_{k}_{cap}_{int(together)}.npz',out.getvalue())
++ assert len(rows)==len(todo)*2
++ write(OUT/f'tile_{f}_{k}_{cap}_{scope}.csv',rows)
++ print(collections.Counter((x['name'],x['method'],x['reason'])for x in rows))
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ else:difficult(*map(int,sys.argv[1:4]),sys.argv[4] if len(sys.argv)>4 else 'all')

@@ -1,0 +1,223 @@
+--- /dev/null
++++ b/boxtiming11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.97",
++ "scope":"Preserve original comparisons. Dedicated MF10 regression, online swept boxes vs shared predicates. Analytical sufficiency proof first, no label-based decisions. Secondary endpoint time including failures.",
++ "tag":"uniform_boxes",
++ "seed":119701,
++ "population":3050,
++ "cap":35,
++ "methods":["B2","B3","B5","C0","C5","C6","base","gate","base_shared","gate_shared"],
++ "contrasts":[["gate","gate_shared"],["base","base_shared"],["gate","B2"],["gate","C6"],["gate","B5"],["base","B2"],["gate","base"]],
++ "hypotheses":"Early removal of geometrically separated intervals may save time on thin margins. Do not replace a prior success count with a maximum over runs. Both control groups have the same pointwise checks, deadline and independent archival veto."
++}
+--- /dev/null
++++ b/boxtiming11.py
+@@ -0,0 +1,46 @@
++"""Paired end-to-end cost of box exclusion. Secondary MF10 regression study."""
++from pathlib import Path
++import json,sys
++from oneclock11 import startup, execute, paired11, control
++from protocol import OUT, read, write, group
++from sweepbox11 import boxes
++
++test=json.loads(Path(__file__).with_suffix('.json').read_text())
++tag=test['tag']
++def timed(g,sc,name,m,cap):
++    return execute(g,sc,name,m.removesuffix('_shared'),cap,
++                     verification='shared' if m.endswith('_shared') else 'boxes')
++def run():
++    methods=test['methods']
++    startup([k.removesuffix('_shared') for k in methods])
++    paired11.compare(tag,'original',False,methods,test['cap'],test['seed'],timed,
++           control,stamp=test,population=test['population'])
++def report():
++    from late_report11 import record
++    import inference11
++    record(tag,test['contrasts'])
++    checks=inference11.compute(tag,test['contrasts'])
++    largest=0.
++    for i,r in enumerate(sorted(checks,key=lambda x:x['cluster_p'])):
++        largest=max(largest,r['cluster_p']*(len(checks)-i))
++        r['cluster_holm']=min(1.,largest)
++    write(OUT/'tables'/tag/'map_signs.csv',checks)
++    data=read(OUT/(tag+'.csv'))
++    records=[]
++    for (u,),part in group(data,'uid').items():
++        ref={v['method']:v for v in part}
++        for alt in test['methods']:
++            if not alt.endswith('_shared'):continue
++            src=alt.removesuffix('_shared')
++            a=ref[src];b=ref[alt]
++            common=int(a['success'])*int(b['success'])
++            same=common*int(a['coef_sha']==b['coef_sha'])
++            records.append(dict(uid=u,dataset=a['dataset'],map=a['map'],method=src,
++               common=common,same=same,box_reason=a['reason'],original_reason=b['reason'],
++               delta=int(a['success'])-int(b['success']),delta_ms=float(a['ms'])-float(b['ms']),
++               polygons=a.get('veto_polygons'),previous=b.get('veto_polygons'),
++               excluded=a.get('veto_box_excluded'),checked=a.get('veto_box_count')))
++    write(OUT/'tables'/tag/'pair_cost.csv',records)
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'run':run,'report':report}[op]()
+--- a/late11.sh
++++ b/late11.sh
+@@ -63,15 +63,20 @@
+  pinned junction_inputs "$F/junction11.py" freeze
+  pinned junction "$F/junction11.py" run report
+  pinned junction_post "$F/junction_capacity11.py" run report
++ pinned boxes_check "$F/test_sweepbox11.py" test dev junction
++ pinned turn_boxes "$F/boxtrial11.py" run report
++ pinned turn_transfer "$F/transferturn11.py" freeze run report
+  pinned uniform "$F/uniform11.py" run report
++ pinned uniform_broadphase "$F/boxtiming11.py" run report
+  pinned resource_check "$F/resource11.py" check
+  pinned point9_inputs "$F/historical_points11.py" freeze
+  pinned point9_work "$F/historical_points11.py" run report
+  pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
+-  'original uniform_original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
++  'original uniform_original uniform_boxes resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
+-  'junction junction_window junction_capacity' \
++  'junction junction_window junction_capacity junction_boxes' \
++  'junction3 junction_fresh' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
+   'ros2 raster_dev raster_yaw raster_full raster_short' \
+   'dev veto_dev together_dev oneclock_dev' \
+--- a/pack11.py
++++ b/pack11.py
+@@ -43,7 +43,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for key in ("oneclock_original","uniform_original","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity",
++    for key in ("oneclock_original","uniform_original","uniform_boxes","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+@@ -57,7 +57,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs"):
+         files.extend((o/folder).rglob("*.*"))
+-    for folder in ("maps2","maps2_late","junction","sealed","solids","city","transfer","risk_data","late","progress",
++    for folder in ("maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","sealed","solids","city","transfer","risk_data","late","progress",
+                    "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
+         files.extend((o/folder).glob("*.*"))
+     if (o/"models").exists():
+--- a/paper11.py
++++ b/paper11.py
+@@ -24,7 +24,7 @@
+ M=43
+ X=W-M
+ D=X-M
+-PAGES=17
++PAGES=19
+ INK="#122E3B"
+ DARK="#234557"
+ SEA="#006C66"
+@@ -499,8 +499,34 @@
+     end()
+ 
+ 
++def recovery():
++    head("15     /     验证与补救","转弯的瓶颈出在验证阶段吗",
++        "对相同输入去掉截止时间，检查仍失败的原因。然后恢复 35 ms 截止，以相同几何标准检验更紧的扫掠外包络。两次实测各自配对，不能互相回填。",
++        "junction_capacity   /   sweepbox_tests   /   junction_boxes   /   junction_fresh")
++    h2(163,"保留展开上限，去掉 35 ms 截止")
++    a=summary("junction_capacity")
++    metrics(181,[(v,count(a[k]),fmt(a[k],"ms")+" ms 平均时间") for k,v in
++                [("原几何方法","gate"),("格心转向","centred"),("允许偏移","swing")]])
++    para(279,"偏移转向在原方法未通过的 41 条任务上构造出合格轨迹。其中 39 条在先前的 35 ms 测量中超时。对这 41 条轨迹单独重放，附加几何检查平均用时由 19.32 降至 8.05 ms。")
++    h2(350,"恢复共同截止 · 新旧端点实测")
++    v=[]
++    for key,label in [("junction_boxes","复测"),("junction_fresh","新端点")]:
++        g=summary(key)
++        for k,name in [("swing","偏移，原检查"),("gate_box","原方法，外框"),
++                       ("centred_box","格心，外框"),("swing_box","偏移，外框")]:
++            x=g[k]
++            v.append([label+" · "+name,count(x),pct(x["rate"]),fmt(x,"ms"),fmt(x,"p95"),x["timeout"]])
++    table(370,["组别与方法","严格成功","比例","均时 ms","P95 ms","超时"],
++        v,[163,86,67,63,62,47],(3,7),rh=21,fs=10.1)
++    p=pair('junction_fresh','swing_box','centred_box')
++    q=pair('junction_fresh','swing_box','swing')
++    para(586,f"第三份任务表排除前两组使用过的双向端点对。偏移加外框相对原偏移算法挽救 {q['win']} 条、损失 {q['loss']} 条。使用相同外框时，偏移相对格心的差值为 {100*float(p['gain']):+.2f} 个百分点，地图聚类 95% 区间 {spread(p)}。")
++    note(676,"只有 9 幅地图。同一幅图可能贡献多个相似的交叉口和轨迹，不能将这些重复现象视为许多次独立的跨地图验证。",h=63)
++    end()
++
++
+ def extra():
+-    head("15     /     补充复测","同一验证器与更早的合成任务",
++    head("16     /     补充复测","同一验证器与更早的合成任务",
+          "两个问题分别使用原始定义。公开窗口全部使用相同的共享时间覆盖树。合成任务只有原始点障碍物，不能作为完整占据区域的证据。",
+          "tables/uniform_original    /    tables/historic_6100    /    mf9_replay_manifest.csv")
+     h2(162,"所有基线使用共享时间覆盖 · 3,050 个首窗")
+@@ -523,8 +549,29 @@
+     end()
+ 
+ 
++def boxes():
++    head("17     /     连续外包络","何时可以跳过整段的中点查询",
++        "外包络只能提前排除已证安全区间。其余区间仍按原标准细分。下面只用同一轮实验检验增加包围盒的实际代价，保留所有失败。",
++        "tables/uniform_boxes   /   sweepbox11.py   /   mf11_paper_contributions.md")
++    h2(164,"位姿控制量如何约束旋转扫掠")
++    para(191,"取五次 Bernstein 控制位姿，分别变换所有轮廓顶点。平移是控制点的凸组合。对旋转在当前角度展开，角度的一次项加权后抵消，二阶余项由车体包络半径和连续航向角的方差控制。")
++    note(253,"每侧扩张半径乘以角度跨度平方的八分之一，再加净空、数值保护和两套检查末层所需的最大运动余量。地图外墙单独检查，圆柱额外计入半径。",True,h=61)
++    para(341,"720 个带旋转、平移、轮廓缩放、圆柱或栅格的随机样本中，三种实现都判定 286 个通过、434 个有违反见证。另测两个端点都安全但中间碰撞、距墙及障碍物仅差 0.1 微米的阈值样例。")
++    h2(416,"原有 3,050 个窗口 · 35 ms 同轮比较")
++    g=summary("uniform_boxes")
++    table(437,["方法","严格成功","比例","均时 ms","P95 ms","超时"],
++          [[name,g[k]["ok"],pct(g[k]["rate"]),fmt(g[k],"ms"),fmt(g[k],"p95"),g[k]["timeout"]]
++           for k,name in [("B2","Row8 + 外框"),("C6","C6 + 外框"),("base_shared","固定支撑"),
++                          ("base","固定支撑 + 外框"),("gate_shared","窗内重构"),("gate","窗内重构 + 外框")]],
++          [144,76,69,76,73,55],(3,5),rh=21,fs=10.4)
++    p=pair("uniform_boxes","gate","gate_shared")
++    para(612,f"窗内重构加外框后，时延变化为 {float(p['delta_ms']):+.2f} ms，配对区间 [{float(p['delta_ms_lo']):+.2f}, {float(p['delta_ms_hi']):+.2f}]。多通过 {p['win']} 条，失去 {p['loss']} 条。")
++    para(677,"长直窄道可以一次排除许多区间，旋转或斜行时外框可能覆盖相邻障碍，产生额外计算。不能由专门选择的 41 条轨迹推断全部任务按相同比例加速。")
++    end()
++
++
+ def boundary():
+-    head("16     /     结果边界","固定条件下还有多少改进空间",
++    head("18     /     结果边界","固定条件下还有多少改进空间",
+          "区分能否找到可行解、能否按时找到以及它在真实机器人上是否可执行。下表中的可行性仅讨论静态几何与本研究的速度和加速度约束。","closure.csv    /    bracket_audit.csv    /    isometry*.csv    /    barn*.csv")
+     a=summary("oneclock_original")["gate"]
+     m=summary("wave_original")["bucket"]
+@@ -543,7 +590,7 @@
+ 
+ 
+ def conclusion():
+-    head("17     /     科研判断","可以开始写哪些结论",
++    head("19     /     科研判断","可以开始写哪些结论",
+         "最有依据的主线是闭实体接触、违反见证反馈与可审查的可行性边界。在这个主线上，学习实验提供了有价值的限制条件。","docs/mf11_paper_contributions.md    /    docs/mf11_reproduction.md")
+     h2(164,"保留的实现与证据")
+     para(191,"需要保持原始支撑点时优先用实体约束和有限次校正。固定首尾状态及总时长但允许换内部结点时，可增加窗内几何重构。遇到切块端点阻塞时，把支撑域移到可行位置或单列整路重搜。对每个输出保留系数、时长、验证和复核记录。")
+@@ -584,7 +631,7 @@
+         raise ValueError("This text refers to the original run. Use your own tables in a replica.")
+     data=io.BytesIO()
+     c=canvas.Canvas(data,pagesize=A4,pageCompression=1,invariant=1)
+-    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,extra,boundary,conclusion):
++    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,recovery,extra,boxes,boundary,conclusion):
+         render()
+     c.save()
+     writer=PdfWriter()
+--- a/reader11.py
++++ b/reader11.py
+@@ -162,6 +162,16 @@
+                            GATE+" · 旧地图，新查询 · swing 允许转向时偏移"))
+             if (out/"junction_capacity.csv").is_file():
+                 blocks.append(("junction_capacity","诊断  ·  转弯补救，无截止","swing centred",n,"同一新端点组 · 不受 35 ms 限制 · 原展开量上限 · 不回填在线结果"))
++            if (out/"junction_boxes.csv").is_file():
++                blocks.append(("junction_boxes","诊断  ·  整段包围盒","swing_box swing",n,
++                               GATE+" · even-2 · 相同偏移候选 · 使用包围盒的分支带 _box 后缀"))
++            if (out/"junction_fresh.csv").is_file():
++                fresh=sum(r["front"]=="repair" for r in rows(out/"junction3/tasks.csv"))
++                blocks.append(("junction_fresh","复验  ·  转弯与包围盒","swing_box centred_box",fresh,
++                               GATE+" · even-3 · 同图独立起终点，四种轮廓交叉"))
++        if (out/"uniform_boxes.csv").is_file():
++            blocks.append(("uniform_boxes","复测  ·  共享树与包围盒","gate gate_shared",3050,
++                           GATE+" · _shared 表示原共享树，其余增加整段包围盒。保留上两次完整测量"))
+         for key,title in [("k4","4 步"),("k8","8 步"),("k16","16 步"),
+                           ("q300","300 次"),("q1000","1,000 次"),("timed","35 ms")]:
+             tag="resource_"+key

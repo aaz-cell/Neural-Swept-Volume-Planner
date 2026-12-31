@@ -1,0 +1,405 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "base",
+    "base_joint",
+    "gate",
+    "gate_joint",
+    "refine_wide",
+    "refine_wide_joint"
+  ],
+  "route": false,
+  "seed": 121120,
+  "spec": {
+    "control": {
+      "arms": [
+        "base",
+        "wide",
+        "draw",
+        "refine_base",
+        "refine_wide",
+        "refine_draw",
+        "gate"
+      ],
+      "budget_ms": 35,
+      "contrasts": [
+        [
+          "refine_base",
+          "base"
+        ],
+        [
+          "refine_wide",
+          "wide"
+        ],
+        [
+          "refine_draw",
+          "draw"
+        ],
+        [
+          "refine_base",
+          "refine_wide"
+        ],
+        [
+          "refine_base",
+          "refine_draw"
+        ],
+        [
+          "gate",
+          "refine_base"
+        ],
+        [
+          "gate",
+          "refine_wide"
+        ],
+        [
+          "gate",
+          "refine_draw"
+        ]
+      ],
+      "controls": "First three arms use only the same fixed support. Refine variants also apply an optimistic corridor screen and allow identical reconstruction. Gate retains the original bridge rule and posture support changes. All methods use the same integer, GEOS, chord hull, dynamics, outer timer and archival veto.",
+      "hypothesis": "If local geometric search supplies the improvement, substituting STOMP or L-BFGS for fixed-support exchange but retaining the same screen and reconstruction can preserve most strict coverage. Reuse no previous answer and charge every call on one clock.",
+      "scope": "Use the diagnostic split for implementation verification, the original population for regression and the even-4 crossover for endpoint transfer. Do not claim a full route or original STOMP capability.",
+      "seed": 120101,
+      "version": "11.101"
+    },
+    "even4": {
+      "bay11": [
+        [
+          -0.4,
+          -0.3
+        ],
+        [
+          0.4,
+          -0.3
+        ],
+        [
+          0.4,
+          -0.14
+        ],
+        [
+          0.06,
+          -0.14
+        ],
+        [
+          0.06,
+          0.12
+        ],
+        [
+          0.4,
+          0.12
+        ],
+        [
+          0.4,
+          0.3
+        ],
+        [
+          -0.4,
+          0.3
+        ]
+      ],
+      "bodies": [
+        "rect",
+        "bay11"
+      ],
+      "caveats": "Physical resolution is an assumption. Safety margin and robot metres fixed, timing as in MF10, thus speed, desired path length and geometric room change jointly.",
+      "cell_m": [
+        1.0,
+        0.8
+      ],
+      "nfiles": 30,
+      "pairing": "Same endpoint indices and input shape heading for both bodies and resolutions. Identical hull, concave front notch in bay11. Metrics by scale and matched first failure block. A match of endpoint indices alone is not a match of the local support problem.",
+      "population": "Thirty previously used MAPF bitmaps that were new in 11.84. This is a new query crossover on known maps, not a new-map claim. Never used for neural fitting.",
+      "rows": 20,
+      "scenario": "even-4",
+      "selection": "Take evenly spaced indices after dropping duplicate unordered endpoint pairs for each bitmap in 11.84 and, where used, in 11.91 and 11.96. Keep all selected rows including invalid endpoints or a safe route.",
+      "version": "11.100"
+    },
+    "experiment": {
+      "cap": 35,
+      "cohorts": {
+        "even4": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "refine_wide_joint",
+              "refine_wide"
+            ],
+            [
+              "gate_joint",
+              "base_joint"
+            ],
+            [
+              "gate_joint",
+              "refine_wide_joint"
+            ]
+          ],
+          "methods": [
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "refine_wide",
+            "refine_wide_joint"
+          ],
+          "n": 1496
+        },
+        "original": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "refine_wide_joint",
+              "refine_wide"
+            ],
+            [
+              "gate_joint",
+              "B2_joint"
+            ],
+            [
+              "gate_joint",
+              "C6_joint"
+            ],
+            [
+              "gate_joint",
+              "B5_joint"
+            ],
+            [
+              "gate_joint",
+              "base_joint"
+            ],
+            [
+              "gate_joint",
+              "refine_wide_joint"
+            ],
+            [
+              "base_joint",
+              "B2_joint"
+            ]
+          ],
+          "methods": [
+            "B2_joint",
+            "B3_joint",
+            "B5_joint",
+            "C0_joint",
+            "C5_joint",
+            "C6_joint",
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "refine_wide",
+            "refine_wide_joint"
+          ],
+          "n": 3050
+        },
+        "ros2": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "detour_joint",
+              "detour"
+            ],
+            [
+              "detour_joint",
+              "gate_joint"
+            ]
+          ],
+          "methods": [
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "detour",
+            "detour_joint"
+          ],
+          "n": 169
+        }
+      },
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ],
+        [
+          "refine_wide_joint",
+          "refine_wide"
+        ],
+        [
+          "gate_joint",
+          "base_joint"
+        ],
+        [
+          "gate_joint",
+          "refine_wide_joint"
+        ]
+      ],
+      "history": "Do not add these cases to the earlier test denominators. Repeated transfer and timing on frozen inputs. One deadline per attempt. No early prediction. All geometric checks charged except the extra veto-only archival replays.",
+      "methods": [
+        "base",
+        "base_joint",
+        "gate",
+        "gate_joint",
+        "refine_wide",
+        "refine_wide_joint"
+      ],
+      "n": 1496,
+      "scope": "Second clock study after positive development pilot. Gate, base and the independent L-BFGS proposal with the same reconstruction fallback are tested against their paired two-traversal veto. Each MF9/MF10 method in original has the new veto. No other online work or budget is removed. Record all failures, independent unaccelerated replay, and additional replay with both separate GEOS predicates.",
+      "seed": 121120,
+      "version": "11.112",
+      "watch": "If both arms succeed they should have identical support times and coefficients. Report every discrepancy even when time-dependent. Do not report query savings based only on fewer GEOS polygons."
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    },
+    "reference": {
+      "arms": {
+        "dense": [
+          -1,
+          8,
+          0.114,
+          0,
+          0.001,
+          0.0002,
+          80,
+          4,
+          10
+        ],
+        "draw": [
+          2,
+          6,
+          0.116,
+          0.22,
+          0.0004,
+          0.0001,
+          40,
+          12,
+          14
+        ],
+        "fine": [
+          -1,
+          16,
+          0.105,
+          0,
+          0.0003,
+          3e-05,
+          80,
+          4,
+          10
+        ],
+        "smooth": [
+          1,
+          6,
+          0.116,
+          0.22,
+          0.0004,
+          0.0001,
+          40,
+          12,
+          14
+        ],
+        "tutorial": [
+          0,
+          6,
+          0.116,
+          0.3,
+          0.0004,
+          0.0001,
+          40,
+          20,
+          10
+        ],
+        "wide": [
+          -1,
+          10,
+          0.138,
+          0,
+          0.0006,
+          0.0001,
+          80,
+          4,
+          10
+        ]
+      },
+      "budget_ms": 35,
+      "columns": [
+        "proposal",
+        "samples_per_segment",
+        "target_m",
+        "noise_m",
+        "anchor",
+        "bending",
+        "max_iter",
+        "rollouts",
+        "heat"
+      ],
+      "dev": [
+        "base",
+        "tutorial",
+        "smooth",
+        "draw",
+        "dense",
+        "fine",
+        "wide"
+      ],
+      "draw_seeds": [
+        94061,
+        94062,
+        94063
+      ],
+      "external": "https://github.com/ros-industrial/stomp/tree/b1a87c80f7338caae25a5c689b876da15492aa75",
+      "scope": "Phased additional test. MF10-dev subset for preliminary cost tuning, outside-dev results required. Same frozen knots, area, full end-to-end deadline, archive recheck, integer proof and dynamic bounds. Random seed comparisons repeated on the same UIDs are correlated.",
+      "seed": 119901,
+      "selection": "Development 327 only. Include unmodified update and task-tuned STOMP, and best clearance and density scheme for analytic L-BFGS. Maximize verified successes then minimize average latency. Do not pick a seed. Hold fixed for every other dataset.",
+      "upstream_archive": "c7f547db27319458c467585afcdef934d000de618e0897e6a16f4f7d8ce517ca",
+      "version": "11.99"
+    }
+  },
+  "split": "even4"
+}

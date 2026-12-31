@@ -1,0 +1,150 @@
+{
+  "cap": 120000,
+  "cpu": 8,
+  "methods": [
+    "B2",
+    "B5",
+    "C6",
+    "base",
+    "fast_bandcoarse-2",
+    "fast_policy1-1101"
+  ],
+  "route": false,
+  "seed": 118701,
+  "spec": {
+    "arms": {
+      "k16": [
+        16,
+        null,
+        120000,
+        "core"
+      ],
+      "k4": [
+        4,
+        null,
+        120000,
+        "core"
+      ],
+      "k8": [
+        8,
+        null,
+        120000,
+        "full"
+      ],
+      "q1000": [
+        8,
+        1000,
+        120000,
+        "core"
+      ],
+      "q300": [
+        8,
+        300,
+        120000,
+        "core"
+      ],
+      "timed": [
+        8,
+        null,
+        35,
+        "placements"
+      ]
+    },
+    "censor": "For iteration and work controls a defensive 120 seconds per call must never trigger. Require no timeouts in these arms. A query overrun in a non-preemptible native call rejects the attempt. Report both spent and authorized work.",
+    "clock": "Copy inputs, make the initial choice, run the solver, true area verification, dyadic tube, independent GEOS predicates. Legacy dense archive replay remains a separate veto.",
+    "comparisons": [
+      [
+        "base",
+        "B2"
+      ],
+      [
+        "base",
+        "B5"
+      ],
+      [
+        "base",
+        "C6"
+      ],
+      [
+        "gate",
+        "base"
+      ],
+      [
+        "gate",
+        "B2"
+      ],
+      [
+        "gate",
+        "C6"
+      ],
+      [
+        "fast_bandcoarse-2",
+        "base"
+      ],
+      [
+        "fast_policy1-1101",
+        "base"
+      ],
+      [
+        "fast_policy1-1101",
+        "fast_bandcoarse-2"
+      ],
+      [
+        "fast_policy1-1101",
+        "fast_bandrand-2"
+      ],
+      [
+        "fast_policy1-1101",
+        "fast_bandhand-2"
+      ],
+      [
+        "fast_policy1-1102",
+        "base"
+      ],
+      [
+        "fast_policy1-1103",
+        "base"
+      ]
+    ],
+    "hypothesis": "The advantage from correcting complete regions persists without the 35 ms clock, at matched update counts and at the previous two finite query allowances. Learned band placement must outperform analytic placement under the same solver and the same verifier.",
+    "iteration": "A nonzero change of the predicted band costs one update. All successful fixed-support outputs must have exactly the original segment durations. Gate permits reconstruction and is included only as a separate upper-capability diagnostic.",
+    "methods": {
+      "core": [
+        "B2",
+        "B5",
+        "C6",
+        "base",
+        "fast_bandcoarse-2",
+        "fast_policy1-1101"
+      ],
+      "full": [
+        "B2",
+        "B3",
+        "B5",
+        "C0",
+        "C5",
+        "C6",
+        "base",
+        "fast_bandhand-2",
+        "fast_bandrand-2",
+        "fast_bandcoarse-2",
+        "fast_policy1-1101",
+        "gate"
+      ],
+      "placements": [
+        "base",
+        "fast_bandhand-2",
+        "fast_bandrand-2",
+        "fast_bandcoarse-2",
+        "fast_policy1-1101",
+        "fast_policy1-1102",
+        "fast_policy1-1103"
+      ]
+    },
+    "problem": "Frozen historical 3050 first failing windows, already inspected. Additional diagnostic. Never used to select a network.",
+    "seed": 118701,
+    "unit": "Solver native distance tests: MF10 sdf+extra+calls; MF11 full body and entity pairs. Additional validation after the solver is mandatory in every group and accounted independently. These two units have unequal FLOPs.",
+    "version": "11.87"
+  },
+  "split": "original"
+}

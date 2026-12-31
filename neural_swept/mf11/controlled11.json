@@ -1,0 +1,10 @@
+{
+ "version":"11.101",
+ "hypothesis":"If local geometric search supplies the improvement, substituting STOMP or L-BFGS for fixed-support exchange but retaining the same screen and reconstruction can preserve most strict coverage. Reuse no previous answer and charge every call on one clock.",
+ "arms":["base","wide","draw","refine_base","refine_wide","refine_draw","gate"],
+ "seed":120101,
+ "budget_ms":35,
+ "contrasts":[["refine_base","base"],["refine_wide","wide"],["refine_draw","draw"],["refine_base","refine_wide"],["refine_base","refine_draw"],["gate","refine_base"],["gate","refine_wide"],["gate","refine_draw"]],
+ "controls":"First three arms use only the same fixed support. Refine variants also apply an optimistic corridor screen and allow identical reconstruction. Gate retains the original bridge rule and posture support changes. All methods use the same integer, GEOS, chord hull, dynamics, outer timer and archival veto.",
+ "scope":"Use the diagnostic split for implementation verification, the original population for regression and the even-4 crossover for endpoint transfer. Do not claim a full route or original STOMP capability."
+}

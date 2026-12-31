@@ -1,0 +1,9 @@
+{
+  "version":"11.171",
+  "hypothesis":"The high C6 point-to-area rejection rate can arise without any physical overlap. Separate safety-margin violations from strict solid overlap, using all 1659 historical witnesses and an off-line audit of their full time spans.",
+  "seed":121710,
+  "cuts_um":[0,10000,50000,60000,70000,80000,85000,89000,89900,90000],
+  "depth":23,
+  "use":"Post-hoc severity stratification only. Reject all candidates in this table. This program never accepts an online trajectory or adjusts the safety condition.",
+  "control":"An occurrence outside the map or strictly intersecting the interior of an occupied region is a solid crossing. Boundary-only contact at zero is left undecided. Any unknown band that could change classification must be reported."
+}

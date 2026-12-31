@@ -1,0 +1,245 @@
+--- /dev/null
++++ b/capacity11.json
+@@ -0,0 +1,13 @@
++{
++ "version":"11.102",
++ "intent":"Measure fixed-compute susceptibility to wall-clock refusal with the same independently verified geometry. Freeze the six proposal/reconstruction cells, smooth native STOMP update and incumbent gate. Do not select an optimizer or seed from these outcomes.",
++ "population":{"original":3050,"even4":1496},
++ "watchdog_ms":120000,
++ "treatment":"Abort the diagnostic rather than silently censor a trajectory on watchdog expiry. Original method-specific iteration and rollout limits unchanged. Not a matched step-count claim across algorithms.",
++ "arms":["base","wide","smooth","draw","refine_base","refine_wide","refine_draw","gate"],
++ "fixed":["base","wide","smooth","draw"],
++ "contrasts":[["base","wide"],["base","smooth"],["base","draw"],["refine_base","base"],["refine_wide","wide"],["refine_draw","draw"],["refine_base","refine_wide"],["refine_base","refine_draw"],["gate","refine_base"],["gate","refine_wide"],["gate","refine_draw"]],
++ "trial_seed":120102,
++ "input":"Archived MF10 tasks and all even-4 first failing windows. Restore original coefficient and duration arrays before each method. Every proposal still needs all safety checks.",
++ "timing":"35 ms paired measurements remain the primary external control. Compare elapsed times only within a clock. Same method and UID across runs is a repeated measure, never a second task."
++}
+--- /dev/null
++++ b/capacity11.py
+@@ -0,0 +1,118 @@
++"""No-censor repeat of each controlled optimizer. Release criteria are unchanged."""
++from collections import Counter
++import json
++from pathlib import Path
++import sys
++
++import numpy as np
++
++from controlled11 import DESIGN, SPEC, measure, paired11, recheck, report, startup
++from protocol import OUT, group, read, write
++
++PLATE = json.loads(Path(__file__).with_suffix(".json").read_text())
++TAGS = ["capacity_" + a for a in PLATE["population"]]
++
++
++def measured(g, sc, name, method, cap):
++    r, plan = measure(g, sc, name, method, cap)
++    if r["reason"] == "timeout" or r.get("initial") == "timeout" or r["ms"] >= cap:
++        raise RuntimeError((method, "measurement censored by diagnostic watchdog"))
++    if plan is not None:
++        if method in PLATE["fixed"] and not np.array_equal(plan.durations, sc[2]):
++            raise ValueError((method, "support time changed"))
++        if not (r["integer_code"] == 1 and r["veto_code"] == "ok"):
++            raise ValueError((method, "independent gate"))
++    return r, plan
++
++
++def study(split):
++    n = PLATE["population"][split]
++    tag = "capacity_" + split
++    spec = dict(setup=PLATE, controls=DESIGN, solver=SPEC)
++    if split == "even4":
++        from even4 import design
++
++        spec["scale_design"] = design
++    startup(PLATE["arms"])
++    paired11.compare(tag, split, False, PLATE["arms"], PLATE["watchdog_ms"],
++                     PLATE["trial_seed"], measured, recheck, stamp=spec, population=n)
++    report(tag, PLATE["contrasts"])
++
++
++def analyse(split):
++    name = "capacity_" + split
++    runs = read(OUT / (name + ".csv"))
++    summary, details = [], []
++    for control in ("controlled_", "reference_"):
++        saved = {(v["uid"], v["method"]): v for v in read(OUT / (control + split + ".csv"))}
++        for (kind,), rows in sorted(group(runs, "method").items()):
++            if (rows[0]["uid"], kind) not in saved:
++                continue
++            counts = Counter()
++            for x in rows:
++                uid = x["uid"]
++                y = saved[uid, kind]
++                assert all(x[k] == y[k] for k in ("uid", "map", "dataset", "name"))
++                a, b = int(x["success"]), int(y["success"])
++                if x["reason"] == "timeout":
++                    raise ValueError((name, uid, kind))
++                if a * b and x["coef_sha"] != y["coef_sha"]:
++                    counts["different"] += 1
++                counts["joint"] += a * b
++                counts["uncapped"] += a
++                counts["online"] += b
++                counts["gain"] += (a > b)
++                counts["loss"] += (a < b)
++                counts["timeout"] += y["reason"] == "timeout"
++                counts["non_time"] += (a != b and y["reason"] != "timeout")
++                if a != b or a * b and x["coef_sha"] != y["coef_sha"]:
++                    details.append(dict(source=control+split, method=kind, uid=uid,
++                         dataset=x["dataset"], name=x["name"], map=x["map"],
++                         online=b, uncapped=a, online_reason=y["reason"], reason=x["reason"],
++                         online_ms=y["ms"], diag_ms=x["ms"], online_record=y["coef_sha"],
++                         uncapped_record=x["coef_sha"]))
++            summary.append(dict(source=control+split, method=kind, n=len(rows), **counts))
++    write(OUT/"tables"/name/"clock_changes.csv", details)
++    write(OUT/"tables"/name/"clock_counts.csv", summary)
++    print(split, "clock comparison", len(summary), len(details), flush=True)
++
++
++def test():
++    from clock11 import dataset
++    from resource11 import identity
++
++    startup(PLATE["arms"])
++    freq=Counter()
++    for _,g,items in dataset("dev"):
++        for meta,sc in items:
++            if sc is None or freq[meta["dataset"]]:
++                continue
++            h=identity(sc)
++            for m in PLATE["arms"]:
++                r,p=measured(g,sc,meta["name"],m,PLATE["watchdog_ms"])
++                assert identity(sc)==h and bool(r["success"])==(p is not None)
++                if p is not None:
++                    recheck(g,sc,meta["name"],m,r,p)
++                    assert r["success"]
++                try:
++                    measured(g,sc,meta["name"],m,1.e-10)
++                except RuntimeError as exc:
++                    if "watchdog" not in str(exc):
++                        raise
++                else:
++                    raise ValueError("watchdog did not invalidate a censored decision")
++                freq[meta["dataset"]]+=1
++        if len(freq)==6:
++            break
++    if len(freq)!=6 or min(freq.values())!=len(PLATE["arms"]):
++        raise ValueError(freq)
++    print("paired arms, immutable inputs, deliberately expired watchdog",freq)
++
++
++if __name__=="__main__":
++    for arg in sys.argv[1:]:
++        if arg=="test":
++            test()
++        else:
++            study(arg)
++            analyse(arg)
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -58,10 +58,10 @@
+     expected=manifests(OUT)
+     if frozen_v5:
+         # Frozen 11.97 job predates the optional seven-tag reference campaign.
+-        from reference_report11 import TAGS
+-        if not set(TAGS)<=expected or len(expected)!=119:
++        frozen = {row['tag'] for row in table(OUT/'replication/v97/book.csv')}
++        if not frozen<=expected or len(frozen)!=112:
+             raise ValueError('wrong original run for the 11.97 check')
+-        expected-=set(TAGS)
++        expected=frozen
+     if expected!=manifests(w):
+         raise RuntimeError(('different coverage of integer audits',expected^manifests(w)))
+     tags=sorted(expected)
+--- a/late11.sh
++++ b/late11.sh
+@@ -131,3 +131,15 @@
+   pinned extended_targets "$F/targets11.py"
+  fi
+ }
++stage_capacity(){
++ pinned watchdog "$F/capacity11.py" test
++ pinned capacity "$F/capacity11.py" original even4
++ certify_file_groups axial 'original capacity_original' 'even4 capacity_even4'
++ pinned capability_audit "$F/dyadic11.py" summary
++ pinned expense_check "$F/adviser11.py" test
++ pinned expense_oracle "$F/adviser11.py" report
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned all_book "$F/verify_book11.py"
++  pinned all_targets "$F/targets11.py"
++ fi
++}
+--- a/pack11.py
++++ b/pack11.py
+@@ -44,7 +44,7 @@
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+-                "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev",
++                "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -134,5 +134,6 @@
+  math) stage_math;;
+  late) stage_latest;;
+  references) stage_data;stage_train;stage_references;;
++ capacity) stage_data;stage_train;stage_references;stage_capacity;;
+  full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest;;
+ esac
+--- a/reader11.py
++++ b/reader11.py
+@@ -72,7 +72,7 @@
+ 
+ def series(out, block, closure):
+     tag, title, pair, size, note = block
+-    which = tag.removesuffix("_fresh")
++    which = tag.removesuffix("_fresh") if tag.startswith("maps2_") else tag
+     path = out / (which + ".csv")
+     maps = None
+     if which != tag:
+@@ -172,6 +172,18 @@
+         if (out/"uniform_boxes.csv").is_file():
+             blocks.append(("uniform_boxes","复测  ·  共享树与包围盒","gate gate_shared",3050,
+                            GATE+" · _shared 表示原共享树，其余增加整段包围盒。保留上两次完整测量"))
++        if (out/"uniform_chords.csv").is_file():
++            blocks.append(("uniform_chords","复测  ·  减少凸包分配","gate B2",3050,
++                           GATE+" · 后缀 _points 是多点凸包对照，所有方法都验证整块区域"))
++        for ending,label,n in (("original","原始窗口",3050),("even4","新查询与分辨率",1496)):
++            for prefix,title,pair in (("reference","固定支撑的求解器","base wide"),
++                                    ("controlled","同一重构，替换求解器","refine_base refine_wide"),
++                                    ("capacity","求解能力与截止","refine_base refine_wide")):
++                tag=prefix+"_"+ending
++                if (out/(tag+".csv")).is_file():
++                    clock=GATE if prefix!="capacity" else "诊断 · 无 35 ms 限制，原迭代量 · 额外复核另列"
++                    blocks.append((tag,label+"  ·  "+title,pair,n,
++                                   clock+" · gate 以及 refine 允许重构，原始固定支撑组另列"))
+         for key,title in [("k4","4 步"),("k8","8 步"),("k16","16 步"),
+                           ("q300","300 次"),("q1000","1,000 次"),("timed","35 ms")]:
+             tag="resource_"+key
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

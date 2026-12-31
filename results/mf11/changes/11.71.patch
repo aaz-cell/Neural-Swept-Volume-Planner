@@ -1,0 +1,181 @@
+--- /dev/null
++++ b/build_traverse.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/traverse11.cpp" -o "$O/traverse11.so.tmp"
++mv "$O/traverse11.so.tmp" "$O/traverse11.so"
+--- a/raster11.cpp
++++ b/raster11.cpp
+@@ -84,7 +84,12 @@
+   }
+   return true;
+  }
++#ifdef MF11_CELL_ROUTE
++ template<class Check>
++ int by_stencil(Check& predicate,int sy,int sx,int gy,int gx,Pose*out,int limit,double sec){
++#else
+  int plan(int sy,int sx,int gy,int gx,Pose*out,int limit,double sec){
++#endif
+   auto tic=std::chrono::steady_clock::now();
+   int start=sy*nc+sx,goal=gy*nc+gx;
+   if(start<0||goal<0||start>=area||goal>=area||start==goal)return 0;
+@@ -116,7 +121,11 @@
+     if(closed[k])continue;
+     double g=dist[i]+(j>=8?turn:h*(j>=4?std::sqrt(2.):1.));
+     if(g>=dist[k]-1.e-12)continue;
++#ifdef MF11_CELL_ROUTE
++    if(!predicate.edge(r,c,a,j))continue;
++#else
+     if(!allow(r,c,a,j))continue;
++#endif
+     dist[k]=g;prev[k]=i;
+     double estimate=h*std::hypot(double(gy-y),double(gx-x))+turn*std::min(b,angles-b);
+     queue.emplace(-(g+estimate),k);
+@@ -126,6 +135,7 @@
+  }
+ };
+ }
++#ifndef MF11_CELL_ROUTE
+ extern "C" int raster11(Scene*s,int sy,int sx,int gy,int gx,int angles,double yaw,int skip,Pose*out,int limit,double sec,double*info){
+  if(s->rows<=0||s->cols<=0||s->discs||angles<1||angles>64||s->rows*double(s->cols)*angles>5e7||skip<0)return -2;
+  Raster g(*s,angles,yaw,skip);
+@@ -145,3 +155,5 @@
+  }
+  return 0;
+ }
++
++#endif
+--- a/raster11.py
++++ b/raster11.py
+@@ -46,7 +46,7 @@
+   rows.append(dict(test=j,shape=shape,n=len(a),open=int(ix.sum()),different=int(np.sum(result[:,0]!=result[:,1]))))
+  print('edges',sum(r['n'] for r in rows),'open',sum(r['open'] for r in rows),'different',sum(r['different'] for r in rows))
+  write(OUT/'raster_tests.csv',rows)
+-def plan(g,task,name,kind,cap=500.,record=None):
++def plan(g,task,name,kind,cap=500.,record=None,*,searcher=search):
+  if kind=='turn':return replan(g,task,name,kind,cap,record)
+  start=now();s=Solid(partition(name)[0],g,gate=2);r=collections.Counter()
+  ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
+@@ -62,7 +62,7 @@
+   skip=0 if kind in ('raster','port','fine16','fine24') else 32
+   left=cap-ms(start)
+   if left<=0:return finish(s,g,None,None,ep,r,'timeout',start,cap)
+-  code=search(s.handle,*task[1],*task[2],k,ep[0,2],skip,ptr(z),len(z),left/1000.,ptr(info))
++  code=searcher(s.handle,*task[1],*task[2],k,ep[0,2],skip,ptr(z),len(z),left/1000.,ptr(info))
+   r.update(dict(zip(('expanded','graph_edges','stencils','cells_tested','words'),map(int,info))))
+   if code!=0:break
+  if code<2:return finish(s,g,None,None,ep,r,{-1:'timeout',-2:'limit',0:'front'}[code],start,cap)
+--- /dev/null
++++ b/traverse11.cpp
+@@ -0,0 +1,31 @@
++#define MF11_CELL_ROUTE
++#include "cell11.cpp"
++namespace mf11{
++struct SolidGraph : CellArc {
++    using CellArc::CellArc;
++    bool edge(int r,int c,int a,int j) {
++        // Same search distances, tie order and heading convention as Raster.
++        // Reversing a pure rotation visits the same orientations.
++        ++tested;
++        return allow_step(r,c,a,r+dy[j],c+dx[j],a+(j==8)-(j==9),{},{}); 
++    }
++};
++}
++extern "C" int traverse11(Scene*s,int sy,int sx,int gy,int gx,int k,double yaw,int mode,
++                           Pose*out,int cap,double sec,double*info){
++    if(s->rows<=0||s->cols<=0||s->discs||s->origin.a!=yaw||mode<0||mode>2||
++       k<1||k>64||s->rows*double(s->cols)*k>5e7||
++       unsigned(sy)>=unsigned(s->rows)||unsigned(sx)>=unsigned(s->cols)||
++       unsigned(gy)>=unsigned(s->rows)||unsigned(gx)>=unsigned(s->cols))return -2;
++    try{
++        mf11::SolidGraph graph(*s,k,mode);
++        if(graph.radius>31)return -2;
++        int n=graph.by_stencil(graph,sy,sx,gy,gx,out,cap,sec);
++        info[0]=graph.expanded;
++        info[1]=graph.tested;
++        info[2]=graph.prepriced;
++        info[3]=graph.trials;
++        info[4]=graph.wordcount;
++        return n;
++    }catch(...){return -2;}
++}
+--- /dev/null
++++ b/traverse11.py
+@@ -0,0 +1,55 @@
++"""11.71. Test the corner criterion on complete paths. No MF10 window changes."""
++from wave11 import evaluate,iterator,paired11,audit_route,raster11
++from cell11 import fine,ct,I,P,D,ptr,Solid,partition,OUT,arr,pin,np,sys,write,sh,collections
++travel=ct.CDLL(str(OUT/'traverse11.so')).traverse11
++travel.argtypes=raster11.search.argtypes
++travel.restype=I
++
++def choose(mode):
++    def query(s,a,b,c,d,k,yaw,skip,p,n,cap,info):
++        return travel(s,a,b,c,d,k,yaw,mode,p,n,cap,info)
++    return query
++
++METHODS={'raster':raster11.search,'symmetry':choose(0),'corners':choose(1),'hybrid':choose(2)}
++
++def measure(g,task,name,kind,cap):
++    return evaluate(g,task,name,'hybrid',cap,fine_search=METHODS[kind])
++def test():
++    pin()
++    from maps10 import rot
++    counts=collections.Counter()
++    rows=[]
++    for i,g,items in fine():
++        for meta,sc in items:
++            name,q,t,_=sc
++            body=partition(name)[0]
++            s=Solid(body,g,gate=2)
++            start,end=g.index(q[[0,-1],:2])
++            for k in (1,8):
++                paths=[]
++                for m,fn in METHODS.items():
++                    mem=np.empty((8192,3));info=np.zeros(5)
++                    code=fn(s.handle,*start,*end,k,g.origin[-1],0,ptr(mem),len(mem),4.,ptr(info))
++                    assert code>=0
++                    p=mem[:code][::-1]
++                    if code>0:
++                        assert np.max(abs(p[[0,-1],:2]-g.world([start,end])))<1.e-8
++                        # Independent GEOS spot checks supplement final continuous checks.
++                        assert g.distances(body,p).min()>=.09-1.e-10
++                    paths.append(p.copy())
++                    counts[m]+=int(code>0)
++                    rows.append(dict(uid=meta['uid'],k=k,method=m,n=code,expanded=int(info[0]),cells=int(info[3])))
++                assert np.array_equal(paths[0],paths[1])
++                assert len(paths[2])==0 or len(paths[3])>0
++                assert len(paths[3])==0 or len(paths[0])>0
++    write(OUT/'traverse_tests.csv',rows)
++    print(len(rows),'full searches on generated doors',counts)
++def run():
++    paired11.compare('traverse_ros2','ros2',True,list(METHODS),500.,117101,measure,audit_route,
++                     stamp=dict(gate=.09,angles=[1,16],corner_mode='axial and square'),
++                     source=lambda:iterator('ros2'),population=339)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        elif k=='ros2':run()
++        else:raise ValueError(k)
+--- a/wave11.py
++++ b/wave11.py
+@@ -8,7 +8,7 @@
+ from portfolio11 import iterator
+ SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
+ 
+-def evaluate(g,task,name,kind,cap):
++def evaluate(g,task,name,kind,cap,*,fine_search=raster11.search):
+     if kind!='hybrid' or g.r>=.4 or g.discs:
+         return measure(g,task,name,kind if kind!='hybrid' else 'bucket',cap)
+     start=now()
+@@ -16,7 +16,7 @@
+     if np.array_equal(task[1],task[2]):
+         return dict(success=0,reason='zero_length',ms=ms(start),queries=0,audit_ms=0.,wrong=0),None
+     sol={}
+-    r=raster11.plan(AxialMap(g),task,name,'fine16',cap,sol)
++    r=raster11.plan(AxialMap(g),task,name,'fine16',cap,sol,searcher=fine_search)
+     r.update(integer_ms=r['audit_ms'],independent_inside=r['audit_ms'],audit_ms=0.,selected='fine16',eligible=0)
+     plan=None
+     if r['success']:

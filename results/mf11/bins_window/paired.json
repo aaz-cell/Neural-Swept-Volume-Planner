@@ -1,0 +1,175 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "B2_joint",
+    "B5_joint",
+    "C6_joint",
+    "gate_joint",
+    "detour_joint",
+    "pin_joint",
+    "defer_joint",
+    "crop_joint"
+  ],
+  "route": false,
+  "seed": 121830,
+  "spec": {
+    "experiment": {
+      "bodies": [
+        "rect",
+        "lip183"
+      ],
+      "cap": 35,
+      "contrasts": [
+        [
+          "crop_joint",
+          "detour_joint"
+        ],
+        [
+          "defer_joint",
+          "detour_joint"
+        ],
+        [
+          "pin_joint",
+          "detour_joint"
+        ],
+        [
+          "crop_joint",
+          "pin_joint"
+        ],
+        [
+          "crop_joint",
+          "defer_joint"
+        ],
+        [
+          "crop_joint",
+          "gate_joint"
+        ],
+        [
+          "crop_joint",
+          "B2_joint"
+        ],
+        [
+          "crop_joint",
+          "B5_joint"
+        ],
+        [
+          "crop_joint",
+          "C6_joint"
+        ]
+      ],
+      "distance_m": [
+        1.2,
+        20
+      ],
+      "fields": [
+        "plain",
+        "bins"
+      ],
+      "inputs": {
+        "archive": "63280bd7534eb53eb8bc96ad80961297d31cdd33a5817e60f43c0f67f90cdab1",
+        "cases": {
+          "direct": 106,
+          "endpoint": 1408,
+          "no_path": 4,
+          "repair": 1042
+        },
+        "design": "18cec913b1e4185b9996bd8107d3389a9dc97ab970f3f05b0a28122340876a79",
+        "grids": "fa451b4d41552e70788a410cf71d1add0dc796f2c9a2677380c43ea8abcbe997",
+        "n": 2560,
+        "prior": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+        "profiles": {
+          "lip183": "8dd9ed8a95802e630b0a217a7f8cd9edb6a8164ac8ad2712cf2115f893b51a43",
+          "rect": "1d7cd3d6cae15c264862bc84eca9a9df0b582f6f08e89aaabe407f77cc30a999"
+        },
+        "tasks": "3e63a80124e28400bda0ba887f20af9f51576d085490f086e65c0d3a5d49ba6a"
+      },
+      "methods": [
+        "B2_joint",
+        "B5_joint",
+        "C6_joint",
+        "gate_joint",
+        "detour_joint",
+        "pin_joint",
+        "defer_joint",
+        "crop_joint"
+      ],
+      "new": [
+        [
+          -0.43,
+          -0.25
+        ],
+        [
+          0.405,
+          -0.25
+        ],
+        [
+          0.405,
+          -0.11
+        ],
+        [
+          0.14,
+          -0.11
+        ],
+        [
+          0.14,
+          0.08
+        ],
+        [
+          0.37,
+          0.08
+        ],
+        [
+          0.37,
+          0.23
+        ],
+        [
+          -0.19,
+          0.29
+        ],
+        [
+          -0.43,
+          0.18
+        ]
+      ],
+      "origin": "integer pixel centres at half-cell offsets in the same frame as IPA, 5 cm pitch",
+      "pairs": 32,
+      "primary": "crop_joint vs detour_joint on all windows of _trashbins. Noninferiority threshold -1 pp; target 15% mean time saving including failures. Resample whole floor clusters 10000 times. Secondary plain view, arm vs pin, paired failure and fixed endpoint decomposition, exposure to clutter and body. Report views separately even if masks match.",
+      "prior": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+      "protocol": "All 20 layouts and fixed clusters of ipa11.json, both the plain and _trashbins views. No earlier input endpoint in either view on the same layout is reused. Both bodies and views share endpoints, +x heading, MF10 prep and 35 ms. Static raster transfer only. Do not interpret variants as new buildings. No training or retuning.",
+      "question": "Does an endpoint probe and a connectivity crop still reduce cost in held-out static views, including windows without an immediate fixed-end violation? Secondary measured cost of skipping connectivity on a solver that already screens endpoints.",
+      "seed": 121830,
+      "variants": {
+        "bins": "_trashbins",
+        "plain": ""
+      },
+      "version": "11.183"
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    }
+  },
+  "split": "bins"
+}

@@ -1,0 +1,202 @@
+{
+  "baseline_synthetic": {
+    "count": 500,
+    "split": "test",
+    "arguments": {},
+    "methods": [
+      "B2",
+      "B3",
+      "B5",
+      "C0",
+      "C5",
+      "C6"
+    ]
+  },
+  "dev_solid": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "solid",
+      "exchange",
+      "cut"
+    ]
+  },
+  "dev_regular": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "pending",
+      "regular",
+      "balanced",
+      "paired"
+    ]
+  },
+  "dev_ribbon": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "ribbon",
+      "escape"
+    ]
+  },
+  "dev_planes": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "pending",
+      "prune",
+      "planes"
+    ]
+  },
+  "syn_solid": {
+    "count": 240,
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "B5",
+      "solid",
+      "cut"
+    ]
+  },
+  "syn_regular": {
+    "count": 240,
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "pending",
+      "regular",
+      "balanced",
+      "paired"
+    ]
+  },
+  "syn_ribbon": {
+    "count": 240,
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "ribbon",
+      "side",
+      "escape",
+      "soft"
+    ]
+  },
+  "syn_planes": {
+    "count": 240,
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "pending",
+      "planes",
+      "side",
+      "plane_side"
+    ]
+  },
+  "masks": {
+    "count": 480,
+    "split": "oracle",
+    "arguments": {},
+    "methods": [
+      "active_all",
+      "active_binding",
+      "active_dual",
+      "active_random",
+      "active_first",
+      "active_depth",
+      "active_viol"
+    ]
+  },
+  "strips": {
+    "count": 480,
+    "split": "oracle",
+    "arguments": {},
+    "methods": [
+      "strip_full",
+      "strip_risk",
+      "strip_near",
+      "strip_wide",
+      "strip_lazy",
+      "strip_sparse",
+      "strip_random",
+      "strip_hindsight"
+    ]
+  },
+  "bands": {
+    "count": 480,
+    "split": "oracle",
+    "arguments": {},
+    "methods": [
+      "strip_full",
+      "strip_near",
+      "strip_bandoracle-1",
+      "strip_bandoracle-2",
+      "strip_bandzero-1",
+      "strip_bandzero-2",
+      "strip_bandhand-2",
+      "strip_bandrand-2",
+      "strip_bandcoarse-3",
+      "strip_bandcoarse-5"
+    ]
+  },
+  "fast_oracle": {
+    "count": 480,
+    "split": "oracle",
+    "arguments": {},
+    "methods": [
+      "fast_base",
+      "fast_near",
+      "fast_full",
+      "fast_bandcoarse-2",
+      "fast_bandcoarse-3",
+      "fast_bandcoarse-5",
+      "fast_bandoracle-1",
+      "fast_bandzero-1"
+    ]
+  },
+  "dev_fast": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "fast_base",
+      "fast_bandcoarse-2",
+      "fast_full"
+    ]
+  },
+  "dev_face": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "fast_face",
+      "fast_reserve",
+      "fast_corridor"
+    ]
+  },
+  "dev_pose": {
+    "split": "dev",
+    "arguments": {
+      "seed_at": 4
+    },
+    "methods": [
+      "fast_posepivot",
+      "fast_posecross",
+      "fast_posepath"
+    ]
+  },
+  "dev_insert": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "fast_insert",
+      "fast_split",
+      "fast_tight"
+    ]
+  },
+  "dev_refine": {
+    "split": "dev",
+    "arguments": {},
+    "methods": [
+      "fast_adapt",
+      "fast_bridge",
+      "fast_critical"
+    ]
+  }
+}

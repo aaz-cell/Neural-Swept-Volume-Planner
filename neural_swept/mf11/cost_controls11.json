@@ -1,0 +1,10 @@
+{
+ "methods":["full","four","depth","rule","random","net1101","net1102","net1103"],
+ "key_pair":["net1101","full"],
+ "efficiency_control":"four",
+ "extra_policy":"four is an independently run fixed four-step bridge. In the preresearch oracle 3/841 required more than four steps. Loss compared with full is reported for every method.",
+ "margins":"Validation may forgo 0.3 percent of all tasks. Compare with full at the 1 percentage point paired lower bound. Also compare to the rule and four-step runtime. Full online means single-window backend time. Report extra audit separately.",
+ "thresholds":"For each score maximize omitted continuations at <= floor(0.003*n_val) lost cases. Select rules on validation from the same fixed set of individual scores. Deployment sees only its own trajectory.",
+ "confirm":"Do not fit on public labels. Paired procedural and new city/maze/room/random map ids, then retrospective MF10 comparison, including all endpoint failures.",
+ "train":[1163,4800],"val":[1164,1800],"holdout":[1165,2400],"transfer":[1166,1200]
+}

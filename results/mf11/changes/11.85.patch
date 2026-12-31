@@ -1,0 +1,147 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -2,12 +2,11 @@
+ No model, cache or graph node can authorize motion. All code runs synchronously.
+ """
+ from __future__ import annotations
+-import hashlib
+ import time
+ from dataclasses import dataclass
+ import numpy as np
+ import shapely as sh
+-from protocol import Grid, partition, legacy, SAFE
++from protocol import Grid, _register_outline, SAFE
+ from integer11 import audit_window, audit_route, exact, Plan
+ from common11 import common
+ from flat11 import trial_flat
+@@ -24,19 +23,17 @@
+ def footprint(vertices):
+     """Register a simple polygon without geometric rounding or convexification."""
+     b=np.array(vertices,dtype=np.float64,order='C',copy=True)
+-    if b.ndim!=2 or b.shape[1]!=2 or not 3<=len(b)<=2048 or not np.isfinite(b).all():
++    if b.ndim!=2 or b.shape[1]!=2 or not 3<=len(b)<=2049 or not np.isfinite(b).all():
+         raise ValueError('finite open vertex list required')
+     if np.array_equal(b[0],b[-1]):b=b[:-1].copy()
++    if not 3<=len(b)<=2048 or abs(b).max()>20:
++        raise ValueError('expected 3-2048 distinct vertices in range')
+     poly=sh.Polygon(b)
+     if (not poly.is_valid or poly.area<=1.e-4 or poly.interiors or
+-        np.linalg.norm(np.diff(b,axis=0),axis=1).min()<=1.e-10 or abs(b).max()>20):
++        np.linalg.norm(b-np.roll(b,1,axis=0),axis=1).min()<=1.e-10):
+         raise ValueError('expected a simple polygon in metres')
+     if not poly.exterior.is_ccw:b=b[::-1].copy()
+-    name='body11_'+hashlib.sha256(b.tobytes()).hexdigest()
+-    legacy.register(name,b)
+-    if not np.array_equal(partition(name)[0],b):
+-        raise ValueError('footprint registration mismatch')
+-    return name
++    return _register_outline(b)
+ 
+ 
+ def _cap(value):
+--- a/protocol.py
++++ b/protocol.py
+@@ -8,7 +8,7 @@
+ os.environ['MF9_OUT']=str(OUT/'compat')
+ import public10 as old
+ import net10 as legacy
+-from public10 import geometry,partition,basis
++from public10 import geometry,partition as _legacy_partition,basis
+ from maps10 import Grid,certify,raw
+ from block import stats4,bc0
+ from repair import response
+@@ -17,6 +17,30 @@
+ HIST=Path(os.getenv('MF11_INDEX','results/mf10'))
+ BASES=('B2','B3','B5','C0','C5','C6')
+ SAFE=.09
++_outlines = {}
++
++def _register_outline(body):
++    """Keep the exact validated polygon for geometry-only API requests.
++
++    The MF2 network needs eight Voronoi descriptors.  A complete body query
++    needs only the exterior.  Generating the descriptors here could reject
++    valid symmetric or subdivided polygons before the first geometry call.
++    """
++    data = body.tobytes(order="C")
++    name = "body11_" + hashlib.sha256(data).hexdigest()
++    # Bytes-backed gives stronger protection than toggling a writable view.
++    vertices = np.frombuffer(data, dtype=np.float64).reshape(-1, 2)
++    stored = _outlines.setdefault(name, (vertices,))[0]
++    if not np.array_equal(stored, body):
++        raise ValueError("footprint registration mismatch")
++    return name
++
++def partition(name):
++    """MF11 uses only item zero (the full outline). Keep all historical entries unchanged."""
++    if name in _outlines:
++        return _outlines[name]
++    return _legacy_partition(name)
++
+ def read(file):
+  with Path(file).open() as f:return list(csv.DictReader(f))
+ def atomic(file,data):
+--- /dev/null
++++ b/test_outline11.py
+@@ -0,0 +1,61 @@
++"""Verify input polygon integrity separately from legacy eight-region Voronoi coding."""
++import sys
++from collections import Counter
++
++import numpy as np
++
++from entry11 import footprint
++from protocol import OUT, write, partition
++from solid_data11 import SHAPES_TRAIN, shapes
++
++
++def catalog(prefix):
++    shapes()
++    rows = []
++    for name in SHAPES_TRAIN:
++        vertices = partition(name)[0]
++        for k in range(len(vertices)):
++            for mode in ("cycle", "subdivide"):
++                q = np.roll(vertices, k, axis=0)
++                if mode == "subdivide":
++                    v = np.repeat(q, 2, axis=0)
++                    v[1::2] = .5*(q + np.roll(q, -1, axis=0))
++                    q = v
++                a = q.copy()
++                r = dict(shape=name, offset=k, mode=mode, n=len(a))
++                try:
++                    label = footprint(a)
++                    a.fill(np.nan)
++                    r.update(ok=int(np.array_equal(partition(label)[0], q)), status="ok")
++                except (ValueError, AssertionError) as e:
++                    r.update(ok=0, status=repr(e))
++                rows.append(r)
++    write(OUT / f"outlines_{prefix}.csv", rows)
++    print(prefix, Counter((r["mode"], r["ok"]) for r in rows))
++    if prefix == "before":
++        return
++    assert all(r["ok"] for r in rows)
++    b = np.array([[-.3, -.2], [.3, -.2], [.3, .2], [-.3, .2]])
++    label = footprint(b)
++    assert label == footprint(np.vstack((b,b[0])))
++    assert label == footprint(b[::-1])
++    v = partition(label)[0]
++    assert not v.flags.writeable
++    try:
++        v.setflags(write=True)
++    except ValueError:
++        pass
++    else:
++        raise AssertionError("Can mutate a checked polygon")
++    for bad in (b[:2], b[[0,1,3,2]], b[[0,1,1,2,3]], np.vstack([b,b[0]+1.e-12]),
++                b*np.nan, b*1.e-4, np.zeros((4,3)), b[[0,1,0]]):
++        try:
++            footprint(bad)
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("Rejected geometry passed validation")
++
++
++if __name__ == "__main__":
++    catalog(sys.argv[1] if len(sys.argv)>1 else "after")

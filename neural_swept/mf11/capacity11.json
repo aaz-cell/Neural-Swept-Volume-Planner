@@ -1,0 +1,13 @@
+{
+ "version":"11.102",
+ "intent":"Measure fixed-compute susceptibility to wall-clock refusal with the same independently verified geometry. Freeze the six proposal/reconstruction cells, smooth native STOMP update and incumbent gate. Do not select an optimizer or seed from these outcomes.",
+ "population":{"original":3050,"even4":1496},
+ "watchdog_ms":120000,
+ "treatment":"Abort the diagnostic rather than silently censor a trajectory on watchdog expiry. Original method-specific iteration and rollout limits unchanged. Not a matched step-count claim across algorithms.",
+ "arms":["base","wide","smooth","draw","refine_base","refine_wide","refine_draw","gate"],
+ "fixed":["base","wide","smooth","draw"],
+ "contrasts":[["base","wide"],["base","smooth"],["base","draw"],["refine_base","base"],["refine_wide","wide"],["refine_draw","draw"],["refine_base","refine_wide"],["refine_base","refine_draw"],["gate","refine_base"],["gate","refine_wide"],["gate","refine_draw"]],
+ "trial_seed":120102,
+ "input":"Archived MF10 tasks and all even-4 first failing windows. Restore original coefficient and duration arrays before each method. Every proposal still needs all safety checks.",
+ "timing":"35 ms paired measurements remain the primary external control. Compare elapsed times only within a clock. Same method and UID across runs is a repeated measure, never a second task."
+}

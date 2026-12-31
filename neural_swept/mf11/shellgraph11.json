@@ -1,0 +1,8 @@
+{
+ "version":"11.145","seed":121450,
+ "question":"Holding graph and all trajectory checks fixed, does subtracting endpoint masks before a turn and clipping by their free-row intersection make full planning faster?",
+ "wall_ms":500,"control":["compact_demand16","compact_shell16","compact_demand32","compact_shell32"],
+ "case_counts":{"ros2":339,"bonn":469,"laserhold":589,"ipa":2059},
+ "hypotheses":[["compact_shell16","compact_demand16"],["compact_shell32","compact_demand32"],["compact_shell32","compact_shell16"]],
+ "scope":"Posterior diagnostic. All initial states retained. No claimed new unseen cohorts. The complete study uses two additional implementations of the same geometric predicates and strict release gates. No changed policy based on an IPA result."
+}

@@ -1,0 +1,19 @@
+{
+  "version":"11.84",
+  "source":"https://www.movingai.com/benchmarks/mapf/",
+  "archives":{
+    "mapf-map.zip":"9da2e4c5ce03aa4e063b3a283ce874590b36cc4f31a297fe7ecb00d105abf288",
+    "mapf-scen-even.zip":"249896aaf15ef2d9beb378f954f0b7ca17189c6dec1b76a78965bbdbe714ad75"
+  },
+  "sample":"Take even-1 only. Integer linspace of all rows, same row across shapes. Every selected row is kept, including duplicates and failed endpoints. Only unmodified single-agent static problems, no MAPF score.",
+  "files":33,"new_files":30,"rows_per_map":32,"metres_per_cell":1.0,
+  "names":["rect","U","hook11"],
+  "hook11":[[-0.46,-0.32],[0.49,-0.32],[0.58,-0.18],[0.58,-0.015],[-0.08,-0.015],[-0.08,0.21],[0.125,0.21],[0.125,0.35],[-0.46,0.35]],
+  "populations":"Primary 30 files with no bitmap identical to the older 260 under D4. Report the three repeated Street maps and pooled results separately. Keep empty maps. No model or threshold selection.",
+  "window":{"methods":["B2","B3","B5","C0","C5","C6","base","levels","gate"],"ms":35,"seed":118401,
+    "primary":[["gate","B2"],["gate","B5"],["gate","C6"],["gate","base"],["gate","levels"],["base","B2"],["C6","C0"],["C5","C0"]]},
+  "window_clock":"Identical full clock with shared GEOS predicate tree except for levels which uses the same gate algorithm with separate level predicates. Separate slower archival veto. Only the first failure window counts, even if its endpoints are invalid.",
+  "route":{"methods":["axial","heap","bucket"],"ms":500,"seed":118402,
+    "primary":[["bucket","heap"],["bucket","axial"]]},
+  "route_clock":"Whole free SE(2) heading search from the pair and occupancy, integer continuous gate inside, separate archival veto. Every valid pair."
+}

@@ -1,0 +1,9 @@
+{
+ "version":"11.56","steps":8,"seed":115601,
+ "hypothesis":"Improving the convex subproblem tolerance alone does not close the remaining failures of fixed supports.",
+ "protocol":"Identical current trajectory, contacts, Jacobian, current support, zero prior, physical trust box, 106 mm optimizer target, 90 mm final. Same timed area checks, full continuous dynamics and full MF10 distance loops. Independent GEOS plus interval post-check is mandatory for each proposed release.",
+ "methods":["cycle24","cycle4096","osqp","lbfgs"],
+ "budgets":{"timed":35.0,"diagnostic":1000000.0},
+ "primary":[["cycle4096","cycle24"],["osqp","cycle24"],["lbfgs","cycle24"]],
+ "bounds":{"osqp":{"max_iter":10000,"adaptive_rho_interval":25,"eps_abs":2e-7,"eps_rel":2e-7},"lbfgs":{"maxiter":250,"maxls":40,"gtol":2e-8,"ftol":1e-13}}
+}

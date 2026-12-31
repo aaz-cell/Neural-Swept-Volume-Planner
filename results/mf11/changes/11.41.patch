@@ -1,0 +1,294 @@
+--- a/ceiling11.py
++++ b/ceiling11.py
+@@ -37,7 +37,7 @@
+  for fam in ['original','barnshape']:
+   if fam=='original':
+    manifest=read(OUT/'frozen.csv')
+-   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original','memo_original']
++   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original','memo_original','cert_original']
+    routes_=['route_original','route_front','flow_public','route_recovery','joint_original']
+   else:
+    for name in ('chisel11','recess11','jackal'):
+--- /dev/null
++++ b/certified11.py
+@@ -0,0 +1,102 @@
++"""Jointly timed closed-solid release, independent threshold proof and dynamics.
++One budget. The original MF10 replay is retained as an additional offline veto.
++The two jobs are counted irrespective of actual invocation order.
++"""
++from quick11 import *
++from hull11 import audit_hulls
++from threshold11 import threshold
++from ledger11 import replay
++from block import joints
++
++def protect(grid,sc,method='dual_memo',cap=35.,record=None):
++ start=now()
++ if not np.isfinite(cap) or cap<=0:raise ValueError('need a positive budget')
++ mode,proposal=method.split('_',1)
++ if mode not in ('dual','hull','triple'):raise ValueError('unknown safety check')
++ if proposal not in ('base','bridge','screen','memo','walls'):raise ValueError(proposal)
++ name,q,t,obs=sc
++ x={}
++ if proposal in ('base','bridge'):
++  r,c=plan(grid,sc,cfg('fast_'+proposal,cap=cap),solution=x)
++ elif proposal in ('screen','memo'):
++  r,c=stacked(grid,sc,proposal,cap,record=x)
++ else:r,c=pipeline(grid,sc,proposal,cap,record=x)
++ extra=r['audit_ms']
++ r['raw_reason']=r['reason']
++ r['inner_ms']=r['ms']
++ if mode=='triple':
++  r['third_inside']=extra;extra=0.
++  r['audit_ms']=0.
++ if c is not None:
++  tic=now()
++  body=partition(name)[0];t1=x['durations']
++  ep=joints(c,t1)
++  status='ok'
++  if (abs(t1.sum()-t.sum())>1.e-7 or np.max(abs(ep[0,-1]-bc0(q)[3:]))>1.e-7 or
++   np.max(abs(ep[1,0]-bc0(q)[:3]))>1.e-7 or np.max(abs(ep[0,:-1]-ep[1,1:]),initial=0.)>1.e-7):
++   status='pva'
++  else:
++   code,info=limits(c,t1)
++   if not (code==1).all():status='continuous_limits'
++   else:
++    r['derivative_upper']=info[:,1].max()
++    if mode=='hull':
++     status,lo,_,calls,peak=audit_hulls(grid,body,c,t1)
++    else:
++     status,lo,_,calls,peak=threshold(grid,body,c,t1)
++    if status=='ok' and (not np.isfinite(lo) or lo<SAFE):status='unresolved'
++    r.update(dual_queries=calls,dual_refined=peak)
++    if status=='witness':r['wrong']=1
++  r['dual_ms']=ms(tic)
++  if status!='ok':r.update(success=0,reason='second_'+status)
++ elapsed=ms(start)-extra
++ if elapsed>cap:r.update(success=0,reason='timeout')
++ r.update(ms=elapsed,over=max(elapsed-cap,0.))
++ if r['success']:
++  if record is not None:record.update(x)
++  return r,c
++ return r,None
++
++def experiments(tag,split,methods,cap=35.):
++ from run11 import summary
++ check_lock();cpu=pin()
++ root=OUT/tag
++ config=dict(cpu=cpu,methods=list(methods),split=split,cap=cap,release='full coverage and derivative limits',seed=114102)
++ p=root/'config.json'
++ if p.exists():assert json.loads(p.read_text())==config
++ else:dump(p,config)
++ if split=='ros2':
++  from slam11 import real_jobs,real_map,prepare_real
++  jobs_=[(i,job)for i,job in enumerate(real_jobs())]
++  data=((i,real_map(job[1])[0],prepare_real(job))for i,job in jobs_)
++ else:data=inputs(split)
++ out=[];warmed=False
++ for i,g,tasks in data:
++  path=root/f'job_{i}.csv';arrays=root/f'accepted_{i}.npz'
++  if not path.exists()or not arrays.exists():
++   rows=[];values={}
++   for m,sc in tasks:
++    if sc is None:continue
++    if not warmed:
++     for k in methods:protect(g,sc,k,cap)
++     warmed=True
++    for k in np.random.default_rng(config['seed']+i*1000+int(m['id'])).permutation(methods):
++     rec={};tic=now()
++     r,c=protect(g,sc,str(k),cap,rec)
++     elapsed=ms(tic)
++     r.update(uid=m['uid'],method=k,dataset=m['dataset'],name=m['name'],map=m['map'],wall_total_ms=elapsed)
++     assert bool(rec)==bool(r['success'])==(c is not None)
++     if r['success']:
++      assert r['lower']>=SAFE and r['area_lower']>=SAFE and r['ms']<=cap and r['dual_queries']>0
++      label=f"{k}_{m['id']}"
++      assert label+'_c' not in values
++      values[label+'_c']=c;values[label+'_t']=rec['durations']
++      r.update(archive=arrays.name,record=label,coef_sha=hashlib.sha256(c.tobytes()+rec['durations'].tobytes()).hexdigest())
++     rows.append(r)
++   buf=io.BytesIO();np.savez_compressed(buf,**values);atomic(arrays,buf.getvalue());write(path,rows)
++  out+=read(path)
++  if i%25==0 or i>=300:print(i,len(out),flush=True)
++ assert len(out)==len({(x['uid'],x['method'])for x in out})
++ write(OUT/f'{tag}.csv',out);summary(out);replay(tag)
++if __name__=='__main__':
++ experiments(sys.argv[1],sys.argv[2],sys.argv[3:])
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -75,7 +75,7 @@
+  write(TABLES/'transfers.csv',variants)
+ def process(tag):
+  if tag.startswith('late_'):
+-  opts=json.loads((Path('models/mf11')/'terminal.json').read_text())
++  opts=json.loads((Path(os.getenv('MF11_MODEL','models/mf11'))/'terminal.json').read_text())
+   fixed=opts['fixed']
+   cond=['sel1101','sel1102','sel1103']
+   pairs=[(m,b)for m in cond for b in (fixed,'heuristic','random','none')]
+@@ -91,6 +91,7 @@
+                    additional_time=measure(d,'decision_ms'),decision_net=measure(d,'nn_ms'),feature=measure(d,'feature_ms')))
+   write(TABLES/tag/'secondary.csv',out)
+   return
++ if tag.startswith('cert_'):return evidence(tag,[tag],[('dual_memo','dual_base'),('dual_memo','hull_memo'),('dual_memo','triple_memo')])
+  if tag.startswith('raster_'):return evidence(tag,[tag],[('port','turn'),('fine16','turn'),('fine16','port'),('port','raster')])
+  if tag.startswith('memo_'):return evidence(tag,[tag],[('memo','screen'),('memo','eager'),('eager','screen')])
+  if tag.startswith('local_') or tag=='portal_dev' or tag=='lift_dev':
+--- a/extra11.sh
++++ b/extra11.sh
+@@ -13,3 +13,9 @@
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
+  taskset -c "${MF11_CPU:-8}" "$P" -u "$F/quick11.py" "$tag" "$split" screen eager memo >> "$O/logs/$tag.log" 2>&1
+ done
++for split in original unseen ros2;do
++ tag="cert_$split"
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "${MF11_CPU:-8}" "$P" -u "$F/certified11.py" "$tag" "$split" dual_base dual_memo hull_memo triple_memo >> "$O/logs/$tag.log" 2>&1
++done
++taskset -c "${MF11_CPU:-8}" "$P" -u "$F/threshold11.py" threshold_full all >> "$O/logs/threshold_full.log" 2>&1
+--- /dev/null
++++ b/threshold11.py
+@@ -0,0 +1,144 @@
++"""Independent threshold-only GEOS proof. No reference to native solver geometry.
++Return lower=threshold only on a full cover. No sampled distance becomes a
++lower bound. The legacy third veto supplies a numerical upper and lower value.
++"""
++from math import comb
++from protocol import *
++import shapely as sh
++
++T=np.array([[comb(i,j)/comb(5,j) if j<=i else 0 for j in range(6)]for i in range(6)])
++HALF=np.array([comb(5,i)/32 for i in range(6)])
++LEFT=np.array([[comb(i,j)*.5**i if j<=i else 0 for j in range(6)]for i in range(6)])
++HALVES=np.stack((LEFT,LEFT[::-1,::-1]))
++
++def near(g,points,buffer,hull=False):
++ # Local XY map coordinates. Walls are separate closed obstacles.
++ unknown=np.any(np.minimum(points,g.size-points)<=buffer[:,None,None],axis=(1,2))
++ if len(g.ij):
++  poly=sh.convex_hull(sh.multipoints(points)) if hull else sh.polygons(points)
++  ix,_=g.tree.query(poly,predicate='dwithin',distance=buffer+(.5*g.r if g.discs else 0.))
++  unknown[ix]=True
++ return unknown
++
++def offsets(body,theta):
++ co,si=np.cos(theta),np.sin(theta)
++ rot=np.stack((co,si,-si,co),axis=1).reshape(-1,2,2)
++ return body@rot
++
++def interval(g,body,z,R,pad,method):
++ # Use an outer hull for wide, moving intervals. Switch to genuine nonconvex
++ # footprints for the remaining subintervals to avoid convexification error.
++ if method=='hull':
++  angles=z[:,:,2]
++  low=angles.min(1);high=angles.max(1);m=(low+high)/2.
++  v=offsets(body,m)
++  pts=z[:,:,None,:2]+v[:,None,:,:]+(angles-m[:,None])[:,:,None,None]*np.stack((-v[:,:,1],v[:,:,0]),axis=-1)[:,None,:,:]
++  shift=.125*R*(high-low)**2
++  return near(g,pts.reshape(len(z),-1,2),SAFE+pad+shift,True)
++ mid=HALF@z
++ hull=z-mid[:,None]
++ shift=(np.linalg.norm(hull[:,:,:2],axis=2)+R*np.abs(hull[:,:,2])).max(1)
++ p=mid[:,None,:2]+offsets(body,mid[:,2])
++ return near(g,p,SAFE+pad+shift)
++
++def threshold(g,body,c,t,kind='hybrid',depth=17,maxchecks=45000):
++ if kind not in ('hybrid','hull','ball'):raise ValueError(kind)
++ if c.shape!=(len(t),6,3) or not len(t) or not np.isfinite(c).all() or not np.isfinite(t).all() or t.min()<=0:
++  return 'invalid',-np.inf,np.inf,0,0
++ q=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
++ if not np.isfinite(q).all():return 'invalid',-np.inf,np.inf,0,0
++ q[:,:,:2]=g.local(q[:,:,:2])
++ q[:,:,2]-=g.origin[2]
++ R=np.linalg.norm(body,axis=1).max()
++ calls=0
++ for k in range(depth+1):
++  calls+=len(q)
++  if calls>maxchecks:break
++  rule=kind if kind!='hybrid' else ('hull' if k<4 else 'ball')
++  v=interval(g,body,q,R,5e-8,rule)
++  if not v.any():return 'ok',SAFE,np.inf,calls,k
++  # Recurse only in the unresolved set. When a contact is actually
++  # inside, abandon once we have a strict geometric witness.
++  if k in (2,5,9):
++   m=HALF@q[v]
++   p=m[:,None,:2]+offsets(body,m[:,2])
++   calls+=len(p)
++   if near(g,p,np.full(len(p),SAFE-1.e-7)).any():return 'witness',-np.inf,SAFE-1.e-7,calls,k
++  q=(HALVES[:,None]@q[None,v]).reshape(-1,6,3)
++ return 'unresolved',-np.inf,np.inf,calls,k
++
++def test():
++ from solid11 import Solid
++ rng=np.random.default_rng(114100)
++ cases=[]
++ for name in ('L','U','rect','long','circle','hook','jackal'):
++  body=partition(name)[0]
++  for discs in [False,True]:
++   a=rng.random((23,24))<.061
++   g=Grid(a,.45,[1.5,-1.7,1.12],discs).setup()
++   s=Solid(body,g)
++   n=384
++   pts=rng.uniform([1.,1.],[22.,21.],(n,2,2))
++   end=g.world(pts)
++   angles=rng.uniform(-9,9,(n,2))
++   p=np.concatenate((end,angles[:,:,None]),axis=2)
++   p[:n//2,1]=p[:n//2,0]+.24*(p[:n//2,1]-p[:n//2,0])
++   c=np.zeros((n,6,3))
++   c[:,0]=p[:,0];c[:,3:]=np.array([10,-15,6])[None,:,None]*(p[:,1]-p[:,0])[:,None]
++   v=np.ones(n)
++   code=s.check(c,v,depth=15,all_segments=True)[3]
++   for method in ['hybrid','ball']:
++    for w in [0,1,-1]:
++     if not (code==w).any():continue
++     x=c[code==w];y=v[code==w]
++     k,lo,hi,h,z=threshold(g,body,x,y,method)
++     assert not(w==0 and k=='ok' or w==1 and k=='witness'),(name,discs,w,k)
++     if w==1:assert k=='ok',(name,discs,k)
++     cases.append(dict(name=name,discs=discs,mode=method,state=w,n=len(x),why=k,checks=h,maxdepth=z))
++   # Sampled centrelines for independent cross-validation of the safe arcs.
++   x=c[code==1]
++   if len(x):
++    d=g.distances(body,(basis(np.linspace(0.,1.,67))@x).reshape(-1,3)).min()
++    assert d>=SAFE
++ print(sum(r['n'] for r in cases)//2,sum(r['n']for r in cases if r['state']==1)//2)
++ b=partition('long')[0]
++ g=Grid(np.zeros((16,16),bool),.2).setup()
++ g.a[8,8]=True;g.setup()
++ c=np.zeros((1,6,3));c[0,0]=[1.1,1.7,-np.pi/2];c[0,1]=[0.,0.,np.pi]
++ assert min(g.distances(b,basis(np.array([0.,1.]))@c[0]))>.09
++ assert threshold(g,b,c,np.ones(1))[0]=='witness'
++ assert threshold(g,b,c,np.ones(1),depth=0)[0]=='unresolved'
++ write(OUT/'threshold_tests.csv',cases)
++
++def bench(tag,split):
++ from hull11 import audit_hulls
++ pin()
++ v=read(OUT/'dual_full.csv')
++ keep={r['uid']for r in read(OUT/'frozen.csv')if split=='all'or r['dev']=='1'}
++ samples=group([r for r in v if r['uid']in keep and r['success']=='1'],'archive')
++ out=[];rng=np.random.default_rng(114101)
++ for idx,j in enumerate(old.spec()):
++  path=f'accepted_{idx}.npz'
++  if (path,)not in samples:continue
++  if idx>=300:print(idx,len(out),flush=True)
++  g,rows=load(j)
++  body=partition(j[2])[0]
++  with np.load(OUT/'dual_full'/path,allow_pickle=False)as rec:
++   for sample in samples[(path,)]:
++    key0=sample['record']
++    c,t=rec[key0+'_c'],rec[key0+'_t']
++    assert sample['coef_sha']==hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++    for kind in rng.permutation(['hybrid','ball','previous']):
++     tic=time.perf_counter()
++     e=threshold(g,body,c,t,kind)if kind!='previous'else audit_hulls(g,body,c,t)
++     took=1000*(time.perf_counter()-tic)
++     assert e[0]!='witness',(sample,e)
++     out.append(dict(uid=sample['uid'],name=j[2],map=j[1],dataset=j[0],mode=kind,arm=sample['method'],
++      why=e[0],checks=e[3],extra=e[4],ms=took,cp=sample['coef_sha']))
++ assert len(out)==3*sum(map(len,samples.values()))
++ write(OUT/f'{tag}.csv',out)
++ for (k,),x in group(out,'mode').items():
++  print(k,len(x),collections.Counter(i['why']for i in x),np.mean([i['ms']for i in x]),np.percentile([i['ms']for i in x],95))
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ else:bench(*sys.argv[1:])

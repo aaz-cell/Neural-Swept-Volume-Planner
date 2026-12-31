@@ -1,0 +1,580 @@
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='maps2':
++        from maps2 import stream
++        yield from stream()
++        return
+     if split=='rosplus':
+         from transfer11 import source
+         yield from source()
+--- a/inference11.py
++++ b/inference11.py
+@@ -54,11 +54,19 @@
+     PRIMARY['risk_'+topic]=[('net'+str(k),b)for k in range(1101,1104)for b in ['full','four']]
+ for topic in ['test','public']:
+     PRIMARY['late_'+topic]=[('sel'+str(k),b)for k in range(1101,1104)for b in ['eight','phase']]
++for part in ('window','route'):
++    specs=json.loads(Path(__file__).with_name('maps2.json').read_text())
++    PRIMARY['maps2_'+part+'_fresh']=specs[part]['primary']
+ 
+ def compute(tag,comparisons):
+     src=TABLES/tag/'paired.csv'
+     if not src.exists():raise FileNotFoundError(src)
+-    rows=load([tag]);by_method={k[0]:v for k,v in group(rows,'method').items()}
++    if tag in ('maps2_window_fresh','maps2_route_fresh'):
++        fresh={r['file']for r in read(OUT/'maps2'/'maps.csv')if not r['repeated']}
++        rows=[r for r in load([tag.removesuffix('_fresh')])if r['map']in fresh]
++    else:
++        rows=load([tag])
++    by_method={k[0]:v for k,v in group(rows,'method').items()}
+     out=[]
+     records={(x['method'],x['ref']):x for x in read(src) if x['dataset']=='all'}
+     for k,j in comparisons:
+--- a/late11.sh
++++ b/late11.sh
+@@ -39,12 +39,18 @@
+  pinned scan_book "$F/scan_book11.py"
+ }
+ stage_veto(){
++ pinned raster_yaw "$F/raster11.py" raster_yaw 500 port fine16 fine24
+  pinned predicate "$F/predicate11.py" test dev checked
+  pinned veto "$F/veto11.py" dev regression original sealed unseen ros2 city
+  pinned nest "$F/nest11.py" test dev
+  pinned together "$F/together11.py" test regression dev original sealed unseen ros2 city
+  pinned oneclock "$F/oneclock11.py" dev original sealed city ros2 rosplus
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned maps2_final "$F/maps2.py" window route report
+  certify_file_groups axial \
++  'maps2 maps2_window maps2_route' \
++  'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
++  'ros2 raster_dev raster_yaw raster_full raster_short' \
+   'dev veto_dev together_dev oneclock_dev' \
+   'original veto_original together_original oneclock_original' \
+   'sealed veto_sealed together_sealed oneclock_sealed' \
+@@ -60,4 +66,6 @@
+  pinned late_report "$F/late_report11.py"
+  pinned cluster_tests "$F/inference11.py"
+  pinned frontier_figures "$F/frontier11.py"
++ pinned publication "$F/publication11.py"
++ pinned verify_book "$F/verify_book11.py"
+ }
+--- /dev/null
++++ b/maps2.json
+@@ -0,0 +1,19 @@
++{
++  "version":"11.84",
++  "source":"https://www.movingai.com/benchmarks/mapf/",
++  "archives":{
++    "mapf-map.zip":"9da2e4c5ce03aa4e063b3a283ce874590b36cc4f31a297fe7ecb00d105abf288",
++    "mapf-scen-even.zip":"249896aaf15ef2d9beb378f954f0b7ca17189c6dec1b76a78965bbdbe714ad75"
++  },
++  "sample":"Take even-1 only. Integer linspace of all rows, same row across shapes. Every selected row is kept, including duplicates and failed endpoints. Only unmodified single-agent static problems, no MAPF score.",
++  "files":33,"new_files":30,"rows_per_map":32,"metres_per_cell":1.0,
++  "names":["rect","U","hook11"],
++  "hook11":[[-0.46,-0.32],[0.49,-0.32],[0.58,-0.18],[0.58,-0.015],[-0.08,-0.015],[-0.08,0.21],[0.125,0.21],[0.125,0.35],[-0.46,0.35]],
++  "populations":"Primary 30 files with no bitmap identical to the older 260 under D4. Report the three repeated Street maps and pooled results separately. Keep empty maps. No model or threshold selection.",
++  "window":{"methods":["B2","B3","B5","C0","C5","C6","base","levels","gate"],"ms":35,"seed":118401,
++    "primary":[["gate","B2"],["gate","B5"],["gate","C6"],["gate","base"],["gate","levels"],["base","B2"],["C6","C0"],["C5","C0"]]},
++  "window_clock":"Identical full clock with shared GEOS predicate tree except for levels which uses the same gate algorithm with separate level predicates. Separate slower archival veto. Only the first failure window counts, even if its endpoints are invalid.",
++  "route":{"methods":["axial","heap","bucket"],"ms":500,"seed":118402,
++    "primary":[["bucket","heap"],["bucket","axial"]]},
++  "route_clock":"Whole free SE(2) heading search from the pair and occupancy, integer continuous gate inside, separate archival veto. Every valid pair."
++}
+--- /dev/null
++++ b/maps2.py
+@@ -0,0 +1,211 @@
++"""Additional frozen single-agent split from Moving AI's even scenarios.
++
++This file does not invoke an optimizer until the inputs have been committed to
++a content-addressed protocol. The file download never executes archive code.
++"""
++import os
++from pathlib import Path
++import hashlib,json,sys,zipfile
++from urllib.request import urlopen,Request
++import numpy as np
++import shapely as sh
++from scipy.ndimage import distance_transform_edt
++from protocol import OUT,raw,old,legacy,partition,Grid,read,write,group,atomic,dump,sha,parallel
++from trial11 import startup,scene_hash
++import paired11,oneclock11,wave11,integer11
++from stats11 import summaries,contrasts,load as results
++
++source=Path(os.getenv('MF11_MAPS2',OUT/'raw'/'maps2'))
++config=Path(__file__).with_suffix('.json')
++spec=json.loads(config.read_text())
++root=OUT/'maps2'
++def fetch():
++    for n,digest in spec['archives'].items():
++        p=source/n
++        if not p.is_file():
++            req=Request(spec['source']+n,headers={'User-Agent':'MF11-static-map-research'})
++            with urlopen(req,timeout=90)as sock:data=sock.read(16*1024*1024)
++            if hashlib.sha256(data).hexdigest()!=digest:raise ValueError('Unexpected upstream version. Use the original pinned archive.')
++            atomic(p,data)
++        if sha(p)!=digest:raise ValueError('Bad input archive: '+n)
++        with zipfile.ZipFile(p)as f:
++            assert len(f.namelist())==len(set(f.namelist()))
++            assert sum(s.file_size for s in f.infolist())<64*1024*1024
++            assert not f.testzip()
++
++def bitmap(z,path):
++    head=z.read(path).splitlines()
++    assert head[0].strip()==b'type octile' and head[3].strip()==b'map'
++    a=np.asarray([list(r)for r in head[4:]if r],np.uint8)
++    assert a.shape==tuple(int(r.split()[1])for r in head[1:3])
++    return np.ascontiguousarray(~np.isin(a[::-1],[46,71,83]))
++def fingerprint(a):
++    return hashlib.sha256(np.asarray(a.shape,dtype='<i8').tobytes()+a.tobytes()).hexdigest()
++def canonical(a):
++    return min(fingerprint(b)for i in range(4)for b in (np.rot90(a,i),np.rot90(a,i)[::-1]))
++def inventory():
++    past={}
++    for d in ('maze','random','street','room'):
++        with zipfile.ZipFile(raw/(d+'-map.zip'))as f:
++            for n in f.namelist():
++                if n.endswith('.map'):
++                    past[canonical(bitmap(f,n))]=n
++    assert len(past)==260
++    rows=[]
++    with zipfile.ZipFile(source/'mapf-map.zip')as z:
++        for n in sorted(z.namelist()):
++            assert n.endswith('.map') and Path(n).name==n
++            a=bitmap(z,n)
++            sig=canonical(a)
++            explicit=next((k for k in ('warehouse','random','maze','room','empty') if n.startswith(k+'-')),None)
++            category=explicit or ('city' if sig in past else 'irregular')
++            rows.append(dict(file=n,family=category,rows=len(a),cols=a.shape[1],raw_sha=hashlib.sha256(z.read(n)).hexdigest(),
++                bitmap=fingerprint(a),canonical=sig,repeated=past.get(sig,'')))
++    assert len(rows)==spec['files']==len({v['canonical']for v in rows})
++    assert sum(not r['repeated']for r in rows)==spec['new_files']
++    return rows
++
++def shapes():
++    key=spec['names'][-1]
++    poly=np.array(spec[key],float)
++    p=sh.Polygon(poly)
++    assert p.is_valid and p.exterior.is_ccw and p.area<p.convex_hull.area
++    legacy.register(key,poly)
++    assert np.array_equal(partition(key)[0],poly)
++    return {n:hashlib.sha256(partition(n)[0].tobytes()).hexdigest()for n in spec['names']}
++
++def read_grid(file):
++    with zipfile.ZipFile(source/'mapf-map.zip')as z:a=bitmap(z,file)
++    scenario='scen-even/'+file[:-4]+'-even-1.scen'
++    with zipfile.ZipFile(source/'mapf-scen-even.zip')as z:
++        txt=z.read(scenario).decode().splitlines()
++    assert txt[0].strip()=='version 1'
++    rows=[s.split()for s in txt[1:]if s.strip()]
++    assert len(rows)>=spec['rows_per_map']
++    g=Grid(a,spec['metres_per_cell']).setup()
++    g.front=np.ascontiguousarray(distance_transform_edt(~a)*g.r<.21,np.uint8)
++    chosen=[]
++    for i in np.linspace(0,len(rows)-1,spec['rows_per_map'],dtype=int):
++        v=rows[i]
++        assert len(v)==9 and v[1]==file and (int(v[3]),int(v[2]))==a.shape
++        x,y,end_x,end_y=map(int,v[4:8])
++        u=[len(a)-1-y,x];w=[len(a)-1-end_y,end_x]
++        for ij in (u,w):
++            assert 0<=ij[0]<len(a) and 0<=ij[1]<a.shape[1] and not a[tuple(ij)]
++        assert np.array_equal(g.index(g.world(np.array([u,w]))),[u,w])
++        chosen.append((int(i),u,w,float(v[8])))
++    return g,chosen
++
++def group_id(row):
++    return row['family']
++def build(rec):
++    shapes()
++    file=rec['file']
++    target=root/'cache'/(file+'.npz')
++    log=root/'cache'/(file+'.csv')
++    if target.is_file()and log.is_file():
++        with np.load(target,allow_pickle=False)as z:
++            assert str(z['config'])==sha(config) and str(z['bitmap'])==rec['bitmap']
++        return read(log)
++    g,tasks=read_grid(file)
++    assert fingerprint(g.a)==rec['bitmap']
++    data=dict(config=sha(config),bitmap=rec['bitmap'])
++    meta=[]
++    for k,name in enumerate(spec['names']):
++        for j,t in enumerate(tasks):
++            r,s=old.prep(g,t,name)
++            r.pop('front_ms',None)
++            # A distinct identifier per body within the map. The scenario row
++            # and the physical source/target coordinates are also preserved.
++            idx=j+k*len(tasks)
++            r.update(id=idx,scenario_row=t[0],map=file,dataset=group_id(rec),name=name,
++                  uid=f'maps2.{file}.{t[0]}.{name}',repeated=rec['repeated'])
++            assert (r['front']=='repair')==(s is not None)
++            if s is not None:
++                r['scene_sha']=scene_hash(s)
++                for field,a in zip('qtp',s[1:],strict=True):data[f'{idx}_{field}']=a
++            meta.append(r)
++    import io
++    blob=io.BytesIO()
++    np.savez_compressed(blob,**data)
++    atomic(target,blob.getvalue())
++    write(log,meta)
++    return read(log)
++
++def settings():
++    return dict(archives={n:sha(source/n)for n in spec['archives']},config=sha(config),
++        tasks=sha(root/'tasks.csv'),maps=sha(root/'maps.csv'),footprints=shapes(),
++        cache={p.name:sha(p)for p in sorted((root/'cache').glob('*.npz'))})
++
++def freeze():
++    fetch()
++    rows=inventory()
++    data=[v for batch in parallel(build,rows)for v in batch]
++    assert len(data)==len({v['uid']for v in data})==spec['files']*len(spec['names'])*spec['rows_per_map']
++    if not (root/'lock.json').exists():
++        write(root/'maps.csv',rows)
++        write(root/'tasks.csv',data)
++        dump(root/'lock.json',settings())
++    assert settings()==json.loads((root/'lock.json').read_text())
++    from collections import Counter
++    print('task hash',sha(root/'tasks.csv'),'coverage',Counter((bool(r['repeated']),r['front'])for r in data))
++
++def stream(route=False):
++    assert settings()==json.loads((root/'lock.json').read_text())
++    index=group(read(root/'tasks.csv'),'map')
++    for i,rec in enumerate(read(root/'maps.csv')):
++        file=rec['file']
++        g,tasks=read_grid(file)
++        assert fingerprint(g.a)==rec['bitmap']
++        cases=[]
++        with np.load(root/'cache'/(file+'.npz'),allow_pickle=False)as z:
++            for idx,(x,t) in enumerate(zip(index.pop((file,)),tasks*len(spec['names']),strict=True)):
++                assert x['src']==str(t[1]) and x['dst']==str(t[2]) and int(x['scenario_row'])==t[0]
++                assert x['name']==spec['names'][idx//len(tasks)] and int(x['id'])==idx
++                s=None
++                if x['front']=='repair':
++                    s=(x['name'],*(z[f'{idx}_{k}']for k in 'qtp'))
++                    assert scene_hash(s)==x['scene_sha']
++                cases.append((x,t if route else s))
++        yield i,g,cases
++    assert not index
++
++def measure(grid,task,name,k,cap):
++    return oneclock11.execute(grid,task,name,'gate'if k=='levels'else k,cap,
++                              verification='checked' if k=='levels'else 'shared')
++def run(which):
++    assert which in ('route','window')
++    route=which=='route'
++    h=spec[which]
++    startup(h['methods'])
++    n=sum((r['front']!='endpoint' if route else r['front']=='repair')for r in read(root/'tasks.csv'))
++    paired11.compare('maps2_'+which,'maps2',route,h['methods'],h['ms'],h['seed'],
++        wave11.evaluate if route else measure,integer11.audit_route if route else oneclock11.control,
++        stamp=spec,source=lambda:stream(route),population=n)
++def report():
++    import evidence11 as ev
++    from stats11 import K
++    K.extend(k for k in ('integer_ms','integer_pairs','veto_ms','before_veto_ms','veto_polygons','veto_scheduled')if k not in K)
++    fresh={r['file']for r in read(root/'maps.csv')if not r['repeated']}
++    for part in ('window','route'):
++        tag='maps2_'+part
++        pairs=spec[part]['primary']
++        ev.evidence(tag,[tag],pairs)
++        a=results([tag])
++        for select,groupname in ((True,'fresh'),(False,'previous')):
++            v=[r for r in a if (r['map']in fresh)==select]
++            name=tag+'_'+groupname
++            summaries(v,name)
++            contrasts(v,name,pairs)
++        if part=='route':
++            for v in group(a,'uid').values():
++                both=[x for x in v if x['method']in ('bucket','heap')]
++                if not any(x['reason']=='timeout' for x in both):
++                    assert len({(r['reason'],r.get('coef_sha')) for r in both})==1
++    print('paired outcomes and map clusters saved',flush=True)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='freeze':freeze()
++        elif k=='fetch':fetch()
++        elif k=='report':report()
++        else:run(k)
+--- /dev/null
++++ b/publication11.py
+@@ -0,0 +1,133 @@
++"""Figures for verification latency and the audited end-to-end comparisons.
++
++All points come from paired logs. Times stop at the indicated online gate,
++with no time credit added for failed instances or for the independent replay.
++"""
++from figures11 import *
++from stats11 import arr, load as observations
++
++def deadline():
++    fig,(a,b)=figure('13   /   Verification cost','Pay for independent verification inside 35 ms',
++        'Same proposals and continuous acceptance criteria. Each timing run includes failures. Rejected proposals stay rejected.',
++        figsize=(10.8,5.65),gap=.28)
++    colors=[RUST,PURPLE,SEA]
++    sets=[('veto','nearest','Full nearest'),('together','checked','Level tests'),('together','shared','Shared tree')]
++    rows=[]
++    for k,ax in enumerate((a,b)):
++        split=['original','sealed'][k]
++        y=np.arange(3)[::-1]
++        counts=[]
++        for m,(src,method,short)in enumerate(sets):
++            tag=src+'_'+split
++            r=table(tag)[method]
++            ok,tout,n=int(r['ok']),int(r['timeout']),int(r['n'])
++            x,q=float(r['ms']),float(r['p95'])
++            counts.append((short,ok,tout))
++            ax.plot([x,q],[y[m]]*2,c=colors[m],lw=2,solid_capstyle='round')
++            ax.scatter([x],[y[m]],marker='o',s=58,c=colors[m],zorder=3,edgecolors='white')
++            ax.scatter([q],[y[m]],marker='|',linewidths=2,s=160,color=colors[m],zorder=3)
++            ax.text(x,y[m]-.2,f'{x:.1f}',ha='center',va='top',color=colors[m],fontsize=9)
++            ax.text(q,y[m]+.17,f'{q:.1f}',ha='center',color=colors[m],fontsize=9)
++            ax.text(603,y[m],f'{ok:,} / {n:,}',ha='right',va='center',color=INK,fontsize=9)
++            rows.append(dict(protocol=tag,label=short,**r))
++        ax.set_yticks(y,[c[0]for c in counts])
++        ax.axvline(35,ls=(0,(3,3)),lw=1,color=GREY,zorder=0)
++        ax.set_xlim(3,625);ax.set_xscale('log')
++        ax.set_ylim(-.6,2.67);ax.set_xticks([5,10,20,35,70,150],['5','10','20','35','70','150'])
++        ax.minorticks_off()
++        ax.grid(axis='x',c=FOG)
++        ax.set_title(['A     Original windows','B     New maze and random windows'][k],loc='left')
++        ax.set_xlabel('Latency (ms, log scale)')
++    a.legend(handles=[Line2D([],[],c=INK,marker='o',lw=0,label='Mean'),
++                      Line2D([],[],c=INK,marker='|',markersize=12,lw=0,label='95th percentile'),
++                      Line2D([],[],c=GREY,ls='--',lw=1,label='Deadline')],
++             ncol=3,loc='lower left',bbox_to_anchor=(.08,1.12),borderaxespad=0.)
++    note(fig,'Numbers at right show verified tasks within budget. Full nearest and level tests were also compared in a separate paired run. See veto_* and together_* tables.')
++    write(FIG/'13_deadline.csv',rows)
++    finish(fig,'13_deadline')
++
++def audit():
++    labels=['Row8','A3','Long','Zero prior','Conflict','Multimodal','Solid','+ recovery']
++    methods=['B2','B3','B5','C0','C5','C6','base','gate']
++    rows=[]
++    fig,(a,b)=figure('14   /   Common verifier','When the same clock includes every safety gate',
++        'Single-window repair. Pose checks, continuous limits, interval geometry and independent GEOS predicates share one deadline.',
++        figsize=(11,6),gap=.26,gridspec_kw={'width_ratios':[1.12,1]})
++    s='oneclock_original'
++    matrix=[table(s,ds)for ds in DATASETS]
++    value=np.array([[float(d[k]['rate'])*100 for d in matrix]for k in methods])
++    pal=LinearSegmentedColormap.from_list('sea',['#F1F6F5','#A3D8CC','#287D76','#163D4B'])
++    a.imshow(value,cmap=pal,vmin=0,vmax=100,aspect='auto')
++    a.set_yticks(range(len(labels)),labels)
++    a.set_xticks(range(len(matrix)),[DS[k] for k in DATASETS])
++    a.tick_params(length=0,pad=5)
++    for i,j in np.ndindex(value.shape):
++        a.text(j,i,f'{value[i,j]:.1f}',color=INK if value[i,j]<57 else 'white',
++               fontsize=8,ha='center',va='center')
++        rows.append(dict(tag=s,**matrix[j][methods[i]]))
++    a.set_title('A     Success by source (%)',loc='left')
++    y=np.arange(len(methods))
++    for n,(tag,c,name,marker)in enumerate([(s,SEA,'Original','o'),('oneclock_sealed',PURPLE,'New maze and random','s')]):
++        t=table(tag)
++        dy=(n-.5)*.31
++        for i,m in enumerate(methods):
++            r=t[m]
++            x=100*float(r['rate'])
++            rows.append(dict(tag=tag,**r))
++            b.hlines(i+dy,0,x,color=c,lw=1.05,alpha=.65)
++            b.scatter(x,i+dy,color=c,s=24,marker=marker,zorder=3,label=name if i==0 else None)
++            b.text(x+2,i+dy,f'{x:.1f}',ha='left',va='center',color=c,fontsize=8)
++    b.set_yticks(y,labels);b.set_ylim(7.5,-.5)
++    b.set_xlim(0,102);b.grid(axis='x',color=FOG)
++    b.set_title('B     Within 35 ms (%)',loc='left')
++    b.legend(ncol=2,loc='lower left',bbox_to_anchor=(0,1.11),borderaxespad=0.)
++    note(fig,'Every fixed-endpoint violation stays in the denominator. No extra time is given for retries. The separate archival replay can only remove passes.')
++    write(FIG/'14_audit.csv',rows)
++    finish(fig,'14_audit')
++
++def queues():
++    fig,(a,b)=figure('15   /   End-to-end search','Search cost with identical priorities and tie breaks',
++       'Complete routes. Paired trials compare a binary heap with a bounded integer bucket queue under a 500 ms deadline.',
++       figsize=(10.8,5.8),gap=.27)
++    tags=['wave_original','wave_sealed','city_route']
++    rows=[]
++    for k,(tag,c,label)in enumerate(zip(tags,[SEA,PURPLE,RUST],['Original','New maze and random','Street sizes'])):
++        v=observations([tag])
++        maps=[{r['uid']:r for r in v if r['method']==m}for m in ('heap','bucket')]
++        both=0
++        assert maps[0].keys()==maps[1].keys()
++        for uid,r in maps[0].items():
++            t=maps[1][uid]
++            if 'timeout'not in (r['reason'],t['reason']):
++                assert (r['reason'],r.get('coef_sha'))==(t['reason'],t.get('coef_sha'))
++                both+=1
++            rows.append(dict(protocol=tag,uid=uid,name=r['name'],heap=r['ms'],bucket=t['ms'],heap_reason=r['reason'],bucket_reason=t['reason']))
++        n=len(maps[0])
++        paired=[np.array([float(x['ms'])for x in vv.values()]) for vv in maps]
++        for j,x in enumerate(paired):
++            z=np.sort(x)
++            a.step(z,np.arange(1,len(z)+1)*100/len(z),where='post',c=c,ls='-'if j else '--',lw=1.5,label=label if j else None)
++        avg=[x.mean()for x in paired]
++        b.plot(avg,[2-k]*2,c=c,lw=2)
++        for j,x in enumerate(avg):
++            b.scatter(x,2-k,s=62,facecolor=c if j else 'white',edgecolor=c,lw=1.6,zorder=3)
++            b.text(x,2-k+(.2 if j else -.22),f'{x:.2f}',color=c,ha='center',va='center')
++        b.text(.995,2-k,f'{both:,} / {n:,}',ha='right',va='center',transform=b.get_yaxis_transform(),fontsize=8)
++    a.set_xscale('log');a.set_xlim(.25,600);a.set_ylim(0,102)
++    a.set_xticks([.5,1,5,10,50,100,500],['0.5','1','5','10','50','100','500'])
++    a.set_xlabel('Total time (ms, log scale)');a.set_ylabel('Cumulative fraction (%)')
++    a.set_title('A     Time including all failures',loc='left');a.legend(loc='lower right')
++    a.grid(c=FOG)
++    b.set_ylim(-.6,2.62);b.set_xlim(0,b.get_xlim()[1]*1.30)
++    b.set_yticks([2,1,0],['Original','Maze + Random','Street sizes'])
++    b.set_xlabel('Total time (ms)');b.set_title('B     Mean and jointly on-time count',loc='left')
++    b.grid(axis='x',c=FOG)
++    b.legend(handles=[Line2D([],[],marker='o',color=INK,mfc='white',ls='--',label='Heap'),Line2D([],[],marker='o',color=INK,label='Buckets')],ncol=2,loc='lower left',bbox_to_anchor=(.13,1.12),borderaxespad=0.)
++    write(FIG/'15_queues.csv',rows)
++    note(fig,'The count at right includes both on-time successes and on-time refusals. On-time pairs must match on status and, when accepted, the full coefficient hash.')
++    finish(fig,'15_queues')
++
++if __name__=='__main__':
++    pin()
++    for opt in sys.argv[1:]or ['deadline','audit','queues']:
++        {'deadline':deadline,'audit':audit,'queues':queues}[opt]()
+--- /dev/null
++++ b/verify_book11.py
+@@ -0,0 +1,141 @@
++"""Fail closed if a stored release, timer, proof or task denominator disagrees.
++
++Checks the actual unsigned arrays and native proof manifests. This is for
++experiment integrity only. To regenerate the mathematical checks use
++dyadic11.py on the independent build. Never consult these files at solve time.
++"""
++from __future__ import annotations
++from collections import Counter
++from pathlib import Path
++from protocol import OUT, SAFE, sha, write, dump, read, group
++import json, sys, hashlib
++import numpy as np
++
++def require(condition,*key):
++    if not condition:
++        raise ValueError(key)
++
++def mapping(lines,*keys):
++    rows={tuple(item[k] for k in keys):item for item in lines}
++    require(len(rows)==len(lines),'duplicate',keys)
++    return rows
++
++def integer(r,k):
++    return int(r.get(k) or 0)
++
++def window_labels():
++    frozen=read(OUT/'frozen.csv')
++    require(len(mapping(frozen,'uid'))==3850 and Counter(x['front'] for x in frozen)==
++            {'direct':245,'repair':3050,'endpoint':555}, 'MF10 raw population')
++    fix={x['uid']:x for x in frozen if x['front']=='repair'}
++    maps={x['uid']:x for x in frozen if x['front']!='endpoint'}
++    summary={}
++    for title,name,reference in [('local','closure',fix),('route','bracket_audit',maps)]:
++        labels=read(OUT/(name+'.csv'))
++        require(len(mapping(labels,'uid'))==len(reference) and {v['uid'] for v in labels}==set(reference),name)
++        for r in labels:
++            j=reference[r['uid']]
++            require(r['dataset']==j['dataset'] and r['map']==j['map'],name,r['uid'])
++            if title=='local' and r['outcome']=='feasible':
++                require(all(r[a]=='ok' for a in ['integer','independent','review']) and
++                        integer(r,'dynamics')==1 and float(r['lower'])>=SAFE and
++                        float(r['legacy_lower'])>=SAFE and float(r['independent_lower'])>=SAFE,
++                        name,r['uid'])
++            if title=='route' and integer(r,'success'):
++                require(r['certificate']=='verified' and float(r['lower'])>=SAFE,name,r['uid'])
++        key='outcome' if title=='local' else 'certificate'
++        summary[title]=dict(Counter(r[key] for r in labels))
++        options={'feasible','fixed_endpoint','geometry_path','nav_ball','duration'} if title=='local' else {'verified','cspace','nav_ball'}
++        require(summary[title].keys()<=options,'unknown claim',summary[title])
++    return summary
++
++def audit_tag(tag,unique,checker,arrays=True):
++    stage=OUT/tag
++    approvals=read(OUT/(tag+'.csv'))
++    recorded=read(OUT/'dyadic_axial'/(tag+'.csv'))
++    all_rows=mapping(approvals,'method','uid')
++    proofs=mapping(recorded,'method','uid')
++    sets=group(approvals,'method')
++    population={v['uid'] for v in approvals}
++    require(all({x['uid']for x in g}==population for g in sets.values()),tag,'unpaired tasks')
++    require(set(proofs)=={k for k,v in all_rows.items() if integer(v,'success')},tag,'proof coverage')
++    caps=stage/'paired.json'
++    cap=float(json.loads(caps.read_text())['cap']) if caps.exists() else np.inf
++    bad=0
++    for key,row in all_rows.items():
++        if key not in proofs:
++            require(not row.get('record') and not row.get('coef_sha'),tag,key,'failed row with plan')
++            bad+=bool(integer(row,'wrong'))
++            continue
++        cert=proofs[key]
++        for x in ('coef_sha','archive','record','dataset','map','name'):
++            require(row[x]==cert[x],tag,key,x)
++        # triple_memo times the archival GEOS check inside its deadline.
++        timed_replay=(row['method'].startswith('triple_') and 0<float(row['third_inside'])<=float(row['ms']))
++        require(row['reason']=='ok' and (float(row['audit_ms'])>0 or timed_replay) and float(row['ms'])<=cap and
++                not integer(row,'wrong') and float(row.get('over')or 0)==0,tag,key,'deadline or audit')
++        require(float(row['lower'])>=SAFE and (not row.get('area_lower') or float(row['area_lower'])>=SAFE),tag,key,'clearance')
++        require(row.get('integer_code','')in ('','1') and row.get('replay_code','') in ('','ok'),tag,key,'sweep')
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window')):
++            # nearest uses the original GEOS replay as the timed check, then
++            # repeats it outside the clock. The other arms call veto11.finish.
++            geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
++            require(geos_ok and integer(row,'integer_code')==1 and row.get('replay_code')=='ok',tag,key,'release gate')
++        require(cert['tag']==tag and cert['status']=='ok' and int(cert['code'])==1 and
++                cert['checker']==checker and int(cert['join_units'])<=1.e-7*2**40,tag,key,'interval checker')
++        unique.add((cert['grid_sha'],cert['body_sha'],cert['coef_sha']))
++    files=group(recorded,'archive')
++    for (name,),part in files.items():
++        path=stage/name
++        require(Path(name).name==name and not path.is_symlink(),tag,name)
++        sig=sha(path)
++        require(all(r['archive_sha']==sig for r in part),tag,name,'changed archive')
++        with np.load(path,allow_pickle=False) as source:
++            expected={r['record']+suffix for r in part for suffix in ('_c','_t')}
++            require(len(source.files)==2*len(part) and set(source.files)==expected,tag,name,'records')
++            if arrays:
++                for v in part:
++                    index=v['record']
++                    c=source[index+'_c'];t=source[index+'_t']
++                    digest=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                    require(digest==v['coef_sha'] and c.dtype==t.dtype==np.float64 and
++                        c.shape==(len(t),6,3) and t.ndim==1 and len(t)==int(v['segments']) and
++                        (t>0).all() and np.isfinite(t).all() and np.isfinite(c).all(),tag,name,index)
++    counts=Counter(r['method']for r in recorded)
++    summary=OUT/'tables'/tag/'summary.csv'
++    if summary.exists():
++        table={r['method']:r for r in read(summary)if r['dataset']=='all'}
++        # joint_original's table also joins the earlier route_front comparison.
++        joined={'halt','still','turn'} if tag=='joint_original' else set()
++        require(set(table)=={k[0]for k in sets}|joined,tag,'summary labels')
++        for (m,) in sets:
++            r=table[m]
++            expected=sum(b.get('front')!='endpoint' for b in sets[m,])
++            require(int(r['n'])==expected and int(r['ok'])==counts[m],tag,m,expected,r['n'],r['ok'],counts[m])
++    return dict(tag=tag,methods=len(sets),raw=len(population),rows=len(approvals),archived=len(recorded),
++                archives=len(files),rejections_flagged=bad,arrays_verified=int(arrays),sha=sha(OUT/(tag+'.csv')),
++                proof_sha=sha(OUT/'dyadic_axial'/(tag+'.csv')))
++
++def check(tags,complete=True):
++    require(__debug__,'run with assertions enabled')
++    labels=window_labels()
++    print('evidence',labels,flush=True)
++    sig=sha(OUT/'axial11.so')
++    recorded={name.stem for name in (OUT/'dyadic_axial').glob('*.csv')}
++    if complete:
++        expected={p.name for p in OUT.iterdir() if p.is_dir() and next(p.glob('accepted_*.npz'),None)}
++        require(expected==recorded,'pending archives',expected-recorded,recorded-expected)
++    unique=set();rows=[]
++    for t in (tags or sorted(recorded)):
++        stat=audit_tag(t,unique,sig,arrays=complete or bool(tags))
++        rows.append(stat)
++        print(t,stat['rows'],stat['archived'],stat['rejections_flagged'],flush=True)
++    report=dict(proofs=len(rows),rows=sum(s['rows'] for s in rows),checks=sum(s['archived']for s in rows),
++                rejected_flags=sum(s['rejections_flagged']for s in rows),
++                distinct_grid_body_trajectory=len(unique),axial11=sig,classification=labels)
++    if complete:
++        write(OUT/'tables'/'book.csv',rows)
++        dump(OUT/'tables'/'book.json',report)
++    print(report,flush=True)
++if __name__=='__main__':
++    check([n for n in sys.argv[1:]if n!='quick'],complete=len(sys.argv)==1)

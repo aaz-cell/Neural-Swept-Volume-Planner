@@ -1,0 +1,12 @@
+{
+  "rate_mean": [
+    "detour_joint"
+  ],
+  "rate_mean_p95_audit": [
+    "detour_joint"
+  ],
+  "rate_with_audit": [
+    "base_joint",
+    "detour_joint"
+  ]
+}

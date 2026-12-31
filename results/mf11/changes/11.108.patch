@@ -1,0 +1,430 @@
+--- /dev/null
++++ b/build_subcover.sh
+@@ -0,0 +1,6 @@
++#!/usr/bin/env bash
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -fvisibility=hidden -shared -I/usr/include/eigen3 "$F/subcover11.cpp" -o "$O/subcover11.tmp.so"
++mv "$O/subcover11.tmp.so" "$O/subcover11.so"
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -18,10 +18,10 @@
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose','elastic','polish')):return method
+  raise ValueError(method)
+-def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None,correction=step):
++def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None,correction=step,geometry=Solid):
+  start=now();st=collections.Counter()
+  name,q,t,o=sc;n=len(t);body=partition(name)[0]
+- s=Solid(body,g,None if g is not None else o,gate=conf.gate)
++ s=geometry(body,g,None if g is not None else o,gate=conf.gate)
+  c=coeff(q,t)
+  J=None;cache=np.empty((0,13))
+  evidence=[] if decide is not None else None
+--- a/late11.sh
++++ b/late11.sh
+@@ -106,6 +106,8 @@
+ # required only for this branch. The full workflow does not download STOMP.
+ stage_references(){
+  run_one build_reference bash "$F/build_reference.sh"
++ # junction11 imports bend11 when freezing the new query sets.
++ run_one build_bend bash "$F/build_bend.sh"
+  build_latest
+  run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
+  pinned junction_inputs "$F/junction11.py" freeze
+--- a/lift11.py
++++ b/lift11.py
+@@ -56,7 +56,8 @@
+  # generator. The corridor, time law, fallback attempts and all vetoes stay.
+  fixed=getattr(type(g),'fixed_support_proposal',None)
+  if fixed is None:
+-  r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy)
++  r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy,
++           geometry=getattr(type(g),'exchange_geometry',Solid))
+  else:
+   if policy is not None:raise ValueError('no scheduling in the fixed-support comparison')
+   r,c=fixed(g,sc,config)
+--- /dev/null
++++ b/subcover11.cpp
+@@ -0,0 +1,127 @@
++// Optional optimisation-time certificate. All independent admission gates
++// remain unchanged. Nothing in this module can authorize a release.
++#include "solid11.cpp"
++
++namespace mf11 {
++namespace subcover {
++// A local orthogonal projection of the swept polygon. At an interval
++// with heading h+dh the neglected second-order term has norm at most
++// R dh^2/2. The weighted sum of squared Bernstein controls dominates
++// the square of the weighted sum. Vertices suffice for outer supports.
++static bool axial(Scene &s,const Curve &b,Pose middle,double need,int64_t *stats) {
++  if (s.rows <= 0) return false;
++  Pose mid{s.toLocal(middle.p-s.origin.p),middle.a-s.origin.a};
++  Rot rot(mid.a);
++  Pose p[6]; double guard[6];
++  for(int j=0;j<6;++j) {
++    p[j]={s.toLocal(b[j].p-s.origin.p),b[j].a-middle.a};
++    guard[j]=0.5*s.radius*p[j].a*p[j].a;
++  }
++  V lo{1.e100,1.e100},hi{-1.e100,-1.e100};
++  for(auto v:s.body) {
++    V d=rot(v);
++    for(int j=0;j<6;++j) {
++      V u=p[j].p+d+d.left()*p[j].a;
++      V e{guard[j],guard[j]};
++      lo=low(lo,u-e);
++      hi=high(hi,u+e);
++    }
++  }
++  if (!(lo.x>need && lo.y>need && hi.x+need<s.r*s.cols && hi.y+need<s.r*s.rows))return false;
++  const int x0=std::max(0,int(std::floor((lo.x-need)/s.r))-1);
++  const int x1=std::min(s.cols-1,int(std::floor((hi.x+need)/s.r))+1);
++  const int y0=std::max(0,int(std::floor((lo.y-need)/s.r))-1);
++  const int y1=std::min(s.rows-1,int(std::floor((hi.y+need)/s.r))+1);
++  if (int64_t(x1-x0+1)*(y1-y0+1)>4096)return false;
++  for(int i=y0;i<=y1;++i)for(int j=x0;j<=x1;++j) {
++    ++stats[2];
++    if (!s.grid[i*s.cols+j]) continue;
++    ++stats[3];
++    // Distance to the complete box or to the uninflated cylinder axis.
++    const double half=s.discs?0.:s.r*.5;
++    V c{s.r*(j+.5),s.r*(i+.5)};
++    const double x=std::max({lo.x-c.x-half,c.x-half-hi.x,0.});
++    const double y=std::max({lo.y-c.y-half,c.y-half-hi.y,0.});
++    const double rad=need+(s.discs?s.r*.5:0.);
++    if (x*x+y*y<=rad*rad)return false;
++  }
++  return true;
++}
++struct Runner {
++  Scene& scene;
++  int depth,mode;
++  int64_t *stats;
++  int calls=0;
++  double lower=1.e100,upper=1.e100;
++  Hit witness{};
++  // Let M be 5 times the largest step in the control polygon. At the
++  // old maximum depth D the norm of the deviation of any control from
++  // the centre is <= M 2^{-(D-d)}/2 (de Casteljau and binomial weights).
++  // Require enough margin even for that test. Otherwise use the original
++  // witness routine with its original ordering, ties and stopping depth.
++  bool complete(const Curve &b, Pose center, int d) {
++    double delta=0;
++    for(int j=1;j<6;++j)
++      delta=std::max(delta,(b[j].p-b[j-1].p).norm()+scene.radius*std::abs(b[j].a-b[j-1].a));
++    const double margin=std::ldexp(2.5*delta,d-depth);
++    if(!std::isfinite(margin)||margin>0.04||!std::isfinite(scene.radius))return false;
++    double need=safe+margin+1.e-7;
++    ++stats[0];
++    if (mode==1)return axial(scene,b,center,need,stats);
++    Hit discard;
++    double estimate=1.e100;
++    Envelope cover(scene,b,center);
++    const auto n=scene.count.pairs;
++    int z=cover.prove(need,discard,estimate);
++    stats[4]+=scene.count.pairs-n;
++    return z==1;
++  }
++  int run(const Curve& b,int idx,double l,double h,int d) {
++    Curve a,c;Pose center=split(b,a,c);
++    if (!center.valid())return -2;
++    if (d<=4 && d+1<depth && complete(b,center,d)) {
++      ++stats[1];
++      lower=safe;
++      return 1;
++    }
++    double e=0.;
++    for(const auto&v:b)e=std::max(e,(v.p-center.p).norm()+scene.radius*std::abs(v.a-center.a));
++    double need=safe+e+1e-8;
++    Hit z;
++    scene.query(center,need+1e-7,&z,1);++calls;
++    scene.count.depth=std::max(scene.count.depth,int64_t(d));
++    if(z.id!=-10)upper=std::min(upper,z.d);
++    if(z.d>=need){lower=std::min(lower,z.d-e-1e-8);return 1;}
++    z.t=(l+h)*.5;z.l=l;z.h=h;z.part=idx;
++    if(z.d<safe){witness=z;return 0;}
++    if(d>=depth||calls>30000){witness=z;return -1;}
++    ++scene.count.splits;
++    int flag=run(a,idx,l,z.t,d+1);
++    return flag==1?run(c,idx,z.t,h,d+1):flag;
++  }
++};
++}
++}
++extern "C" __attribute__((visibility("default")))
++int subcover11(mf11::Scene* s,const mf11::Curve* b,const double*t,int n,int depth,
++               mf11::Hit *w,double*summary,int*all,int mode,int64_t *stats){
++ using namespace mf11;
++ if(n<1 ||depth>24 ||depth<0||mode<1||mode>2)return -2;
++ for(int i=0;i<n;++i)for(auto u:b[i])
++   if(!u.valid()||std::abs(u.a)>1.e4||u.p.sq()>1.e10)return -2;
++ subcover::Runner runner{*s,depth,mode,stats};
++ int status=1;
++ for(int i=0;i<n;++i){
++    ++s->count.segments;
++    int state=runner.run(b[i],i,0,t[i],0);
++    if(all)all[i]=state;
++    if(state!=1){
++       if(status==1||state<status){*w=runner.witness;status=state;}
++       if(!all)break;
++    }
++ }
++ summary[0]=status==1?runner.lower:-1.e100;
++ summary[1]=runner.upper;
++ summary[2]=runner.calls;
++ return status;
++}
+--- /dev/null
++++ b/subcover11.json
+@@ -0,0 +1,13 @@
++{
++ "version":"11.108",
++ "problem":"Can safe subtrees be skipped in the optimization-time first verifier without changing the first unresolved interval or true violation returned to the optimizer?",
++ "changes":"The x/y and directional certificates require the Bernstein leaf variation reserve. An inconclusive projection never supplies a witness. Retain native recursion order, complete body and all final checks. Extra broad-phase AABB inspections are counted separately. Full solid calls, including calls made to obtain a support direction, enter the normal query count.",
++ "comparators":["base","box","plane","gate","box_lift","plane_lift"],
++ "contrasts":[["box","base"],["plane","base"],["box_lift","gate"],["plane_lift","gate"]],
++ "dev_n":327,
++ "random_n":6000,
++ "dev_seed":121080,
++ "cap":35,
++ "decision":"First require all tested failed interval selectors and success statuses to agree off deadline. Then retain an option only if dev mean exact pair calls decrease without sacrificing strict successes or raising the total measured cost substantially. Preserve both variants as diagnostics. Test across frozen data once.",
++ "disclaimer":"Branch scheduling is a geometric guarantee in real arithmetic for the enclosure, not a proof of bit-identical code at numerical cutoffs. Depth and node limits are unchanged; fewer calls can leave more of the visit budget."
++}
+--- /dev/null
++++ b/subcover11.py
+@@ -0,0 +1,223 @@
++"""Extra proof only in the exchange loop. Never turn a plane into a repair event."""
++import ctypes as ct,sys,json
++from collections import Counter
++from functools import partial
++from pathlib import Path
++import numpy as np
++
++from solid11 import P,I,arr,ptr,bern,Solid
++from protocol import pin,partition,OUT,Grid,read,write,group
++from exchange11 import plan,now,ms
++from common11 import common
++from door11 import screen
++from fused11 import Fused
++from integer11 import window
++from oneclock11 import execute,control,paired11,startup
++
++PARAM=json.loads(Path(__file__).with_suffix('.json').read_text())
++bind=ct.CDLL(str(OUT/'subcover11.so')).subcover11
++bind.argtypes=[P,P,P,I,I,P,P,P,I,P]
++bind.restype=I
++
++class Cover(Solid):
++    mode=1
++    def __init__(self,*a,**kw):
++        super().__init__(*a,**kw)
++        self.work=np.zeros(5,dtype=np.int64)
++
++    def check(self,c,t,depth=11,all_segments=False):
++        t=arr(t)
++        if (t.ndim!=1 or not 0<=depth<=24 or c.shape!=(len(t),6,3) or
++            len(t)<1 or (t<=0).any()or not np.isfinite(t).all() or not np.isfinite(c).all()):
++            raise ValueError("invalid curve")
++        b=bern(c,t)
++        hit=np.zeros(13)
++        values=np.empty(3)
++        output=np.zeros(len(t),np.int32) if all_segments else None
++        state=bind(self.handle,ptr(b),ptr(t),len(t),depth,ptr(hit),ptr(values),
++                   ptr(output) if all_segments else None,self.mode,ptr(self.work))
++        if state==-2:raise ValueError("invalid native curve")
++        return state,hit,values,output
++
++class Planes(Cover):
++    mode=2
++
++class Slabs(Fused):
++    exchange_geometry=Cover
++
++class Directions(Fused):
++    exchange_geometry=Planes
++
++
++def fixed(geo,g,task,config):
++    def factory(*x,**y):
++        nonlocal s
++        s=geo(*x,**y)
++        return s
++    s=None
++    r,c=plan(g,task,config,geometry=factory)
++    if isinstance(s,Cover):
++        r.update(zip(("tested","skipped","broad_cells","broad_occupied","direction_pairs"),map(int,s.work)))
++    return r,c
++
++def backend(g,sc,name,method,cap):
++    if method in ('base','box','plane'):
++        provider={"base":Solid,"box":Cover,"plane":Planes}[method]
++        return common(g,sc,name,"base",cap,fixed_backend=partial(fixed,provider))
++    policy={'gate':Fused,'box_lift':Slabs,'plane_lift':Directions}[method]
++    start=now()
++    bad=screen(g,sc)[0]
++    overhead=ms(start)
++    if bad or overhead>=cap:
++        r,p=dict(success=0,reason="gate_cut" if bad else "timeout",wrong=0,queries=0,
++                 steps=0,audit_ms=0.),None
++    else:r,p=window(g,sc,name,'axial',cap-overhead,review=policy)
++    dt=ms(start)
++    r.update(pre_ms=overhead,ms=dt,over=max(0.,dt-cap))
++    if dt>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def measure(g,sc,name,method,cap):
++    return execute(g,sc,name,method,cap,verification='chords',backend=backend)
++
++def test_pair(g,b,c,t,depth):
++    s=Solid(b,g,gate=1)
++    flag,w,stats,segments=s.check(c,t,depth,True)
++    record=dict(code=flag,n=len(c),depth=depth,queries=s.counts()['pairs'])
++    for mode,var in [('box',Cover),('plane',Planes)]:
++        z=var(b,g,gate=1)
++        rc,x,info,seg=z.check(c,t,depth,True)
++        if rc!=flag or not np.array_equal(seg,segments)or not np.array_equal(w,x):
++            raise RuntimeError((mode,rc,flag,seg,segments,x,w))
++        if rc==1 and info[0]<.09:raise ValueError('lower bound')
++        record[mode+'_queries']=z.counts()['pairs']
++        record[mode+'_pruned']=z.work[1]
++        record[mode+'_tested']=z.work[0]
++    if flag==1:
++        samples=(np.arange(17)*.0625)*t[:,None]
++        poses=((samples[:,:,None]**np.arange(6))@c).reshape(-1,3)
++        if g.distances(b,poses).min()<.09:raise ArithmeticError('sampled disagreement')
++    return record
++
++
++def test():
++    pin()
++    random=np.random.default_rng(PARAM['dev_seed'])
++    results=[]
++    for j in range(PARAM['random_n']):
++        n=1+j%4
++        body=partition(('rect','circle','long','jackal','L','U','asym','hook')[j%8])[0]
++        mask=random.random((23,24))<random.uniform(0,.25)
++        origin=random.uniform([-50,-50,-9],[50,50,9])
++        g=Grid(mask,[.16,.52,1.28,1.6,1.][j%5],origin,bool((j//4)%2)).setup()
++        t=random.uniform(.2,3.2,n)
++        c=random.normal(size=(n,6,3))*random.uniform(.005,.32)/t[:,None,None]**np.arange(6)[None,:,None]
++        c[:,0,:2]=g.world(random.uniform([0,0],g.size,(n,2)))
++        c[:,0,2]+=random.uniform(-20,20,n)
++        if j%11==0:c[:,1,2]+=random.normal(0,14,n)
++        b=body*random.uniform(.45,1.55)
++        row=test_pair(g,b,c,t,3 if j%13==0 else 11)
++        results.append(dict(trial=j,**row))
++    # Grazing paths and wall-parallel translations. A tight physical
++    # clearance may be safe but leave the original depth test undecided.
++    mask=np.zeros((24,24),bool)
++    g=Grid(mask,.5).setup()
++    b=partition('rect')[0]
++    for e in [-1.e-5,0.,1.e-10,.00001,.0001,.0003,.0004,.001,.01]:
++        c=np.zeros((1,6,3))
++        c[0,0]=[.49+e,2.,0.]
++        c[0,1,1]=1.
++        row=test_pair(g,b,c,np.ones(1),11)
++        results.append(dict(trial='wall',eps=e,**row))
++    if not {0,1,-1}<={r['code']for r in results}:raise ValueError('no undecided case')
++    mask=np.zeros((25,25),bool)
++    mask[9,10]=1
++    g=Grid(mask,.2).setup()
++    b=partition('long')[0]
++    c=np.zeros((1,6,3))
++    c[0,0]=[1.7,1.9,-np.pi/2]
++    c[0,1,2]=np.pi
++    row=test_pair(g,b,c,np.ones(1),11)
++    if row['code']!=0:raise ValueError('rotational intersample collision')
++    results.append(dict(trial='rotate',**row))
++    write(OUT/'subcover_checks.csv',results)
++    print('checked',Counter(r['code']for r in results),flush=True)
++
++def compare(tag,split,arms,contrasts,seed,n,params):
++    from reference11 import report
++    startup(arms)
++    paired11.compare(tag,split,False,arms,params['cap'],seed,measure,control,stamp=params,population=n)
++    report(tag,contrasts)
++    integrity=[]
++    costs=[]
++    for left,right in contrasts:
++        counts=Counter()
++        for (uid,),rows in group(read(OUT/(tag+'.csv')),'uid').items():
++            R={v['method']:v for v in rows}
++            a,b=R[left],R[right]
++            ok,ref=int(a['success']),int(b['success'])
++            counts["win"]+=ok>ref
++            counts["loss"]+=ok<ref
++            counts["common"]+=ok*ref
++            counts["stops"]+=a['reason']=='timeout' or b['reason']=='timeout'
++            counts["same"]+=ok*ref and a['coef_sha']==b['coef_sha']
++            if ok!=ref and 'timeout' not in (a['reason'],b['reason']):
++                counts["unexpected"]+=1
++            costs.append(dict(method=left,ref=right,uid=uid,ms=a['ms'],ref_ms=b['ms'],
++                area_ms=a.get('area_ms',''),ref_area_ms=b.get('area_ms',''),
++                queries=a['queries'],ref_queries=b['queries'],both=ok*ref))
++        integrity.append(dict(method=left,ref=right,**counts))
++        print(tag,left,counts,flush=True)
++    write(OUT/'tables'/tag/'identity.csv',integrity)
++    write(OUT/'tables'/tag/'costs.csv',costs)
++
++def dev():
++    compare('subcover_dev','dev',PARAM['comparators'],PARAM['contrasts'],
++             PARAM['dev_seed'],PARAM['dev_n'],PARAM)
++
++
++def regression():
++    import hashlib,repair11
++    from unittest.mock import patch
++    from clock11 import dataset
++    from integer11 import exact
++    from threshold11 import threshold
++    wanted={r['uid']for r in read(OUT/'dev_planes.csv')if r['method']=='planes' and r['reason']=='audit_unresolved'}
++    require=len(wanted)
++    if require!=4:raise ValueError("wrong development controls")
++    pin()
++    output=[]
++    for _,grid,items in dataset('dev'):
++        for m,sc in items:
++            if sc is None or m['uid'] not in wanted:continue
++            ref=None
++            for method,impl in (('prune',Solid),('planes',Solid),('box',Cover),('plane',Planes)):
++                # Dependency substitution only for the historical experiment.
++                # All production solvers use their respective native constructors.
++                with patch.object(repair11,'Solid',impl):
++                    trace=[]
++                    res,c=repair11.repair(grid,sc,repair11.cfg(
++                        "planes"if method=="planes"else "prune",cap=20000.),trace=trace)
++                body=partition(m['name'])[0]
++                hx=lambda x:hashlib.sha256(x.tobytes()).hexdigest()
++                out=dict(uid=m['uid'],method=method,status=res['reason'],steps=res['steps'],
++                         queries=res['queries'],sha=hx(trace[-1]['c']),depth=res['depth'])
++                if method=='planes':
++                    if res['reason']!='audit_unresolved' or c is not None:raise ValueError(out)
++                    skip,w,_,_=Solid(body,grid,gate=1).check(trace[-1]['c'],sc[2])
++                    out.update(first_gate=skip,critical_segment=w[-1],critical_d=w[0],
++                        alternative_exact=exact.verify(grid,body,trace[-1]['c'],sc[2])['status'])
++                else:
++                    if c is None or not res['success']:raise ValueError(out)
++                    if ref is None:ref=out['sha']
++                    if hx(c)!=ref or out['sha']!=ref:raise ValueError("feedback changed")
++                    if threshold(grid,body,c,sc[2])[0]!='ok':raise ValueError('GEOS')
++                    if exact.verify(grid,body,c,sc[2])['status']!='ok':raise ValueError('Q40')
++                output.append(out)
++    if len(output)!=4*require:raise ValueError('missing case')
++    write(OUT/'subcover_recovery.csv',output)
++    print(Counter((r['method'],r['status'])for r in output))
++
++if __name__=='__main__':
++    for name in sys.argv[1:]:
++        {'test':test,'dev':dev,'regression':regression}[name]()
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

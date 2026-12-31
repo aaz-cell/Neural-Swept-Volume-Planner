@@ -1,0 +1,225 @@
+--- /dev/null
++++ b/build_runs.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/runs11.cpp" -o "$O/runs11.so.tmp"
++mv "$O/runs11.so.tmp" "$O/runs11.so"
+--- a/fused11.cpp
++++ b/fused11.cpp
+@@ -2,13 +2,20 @@
+ // Keep the same levels, buffer, refusal tests and work limits. No optimiser
+ // or interval-auditor code is used in either floating point test.
+ #include "review11.cpp"
++#ifdef MF11_RUN_DISTANCE
++#include "runs11.hpp"
++#endif
+ #include <array>
+ #include <stdexcept>
+ #include <utility>
+ namespace schedules {
+ using Pose=std::array<double,3>;
+ using Span=std::array<Pose,6>;
++#ifdef MF11_RUN_DISTANCE
++using Distance=MF11_RUN_DISTANCE;
++#else
+ using second_distance::Distance;
++#endif
+ constexpr double delta=.09, pad=1.e-8;
+ struct Pair {
+  Span a,b;
+--- a/fused11.py
++++ b/fused11.py
+@@ -19,7 +19,7 @@
+         if not np.isfinite(ctrl).all():raise ValueError('nonfinite hull')
+         rad=np.linalg.norm(b,axis=1).max()
+         result=np.empty(2);info=np.zeros(4,np.int64)
+-        code=fn(ptr(self.map),*self.map.shape,self.r,self.disc,ptr(self.origin),ptr(b),len(b),
++        code=getattr(type(self),"binding",fn)(ptr(self.map),*self.map.shape,self.r,self.disc,ptr(self.origin),ptr(b),len(b),
+                 rad,ptr(c),ptr(t),ptr(ctrl),len(t),ptr(result),ptr(info))
+         if code<0:raise ValueError('bad pose or geometry')
+         self.pairs+=int(info[2]);self.cells+=int(info[3]);self.n+=int(info[1])
+--- /dev/null
++++ b/runs11.cpp
+@@ -0,0 +1,12 @@
++#define MF11_RUN_DISTANCE second_distance::RunDistance
++#define fused11 runs11
++#include "fused11.cpp"
++extern "C" int rows11(const unsigned char*map,int h,int w,double pitch,const double*body,
++                      int n,const double*p,int poses,double*out){
++    second_distance::RunDistance grid{map,h,w,pitch,false,std::vector<second_distance::Edge>(n)};
++    for(int i=0;i<poses;i++){
++        out[i]=grid.one(p[3*i],p[3*i+1],p[3*i+2],body,n);
++        if(!std::isfinite(out[i]))return 0;
++    }
++    return 1;
++}
+--- /dev/null
++++ b/runs11.hpp
+@@ -0,0 +1,78 @@
++// Use the union of consecutive closed occupied cells in a row. No map
++// resizing and no obstacle disc substitution. Identical temporal schedule.
++#include <cstring>
++namespace second_distance {
++struct RunDistance:Distance{
++    RunDistance(const unsigned char*a,int m,int n,double r,bool disc,std::vector<Edge> storage):
++        Distance{a,m,n,r,disc,std::move(storage)}{}
++    double block(V z,double w,double h)const{
++        double least=std::numeric_limits<double>::infinity();
++        bool inside=false;
++        for(auto const&e:edges){
++            inside^=e.ray(z);
++            V d=e.a-z;
++            V gap{std::max(0.,std::abs(d.x)-w),std::max(0.,std::abs(d.y)-h)};
++            least=std::min(least,gap.sq());
++            // Segment-rectangle separating axes. The tolerance can only
++            // mark additional poses as touching.
++            if(std::max(e.a.x,e.b.x)>=z.x-w-1.e-11 &&
++               std::max(e.a.y,e.b.y)>=z.y-h-1.e-11 &&
++               std::min(e.a.x,e.b.x)<=z.x+w+1.e-11 &&
++               std::min(e.a.y,e.b.y)<=z.y+h+1.e-11 &&
++               std::abs(e.u.cross(d))<=
++                  (h+1.e-11)*std::abs(e.u.x)+(w+1.e-11)*std::abs(e.u.y))return 0.;
++            for(int i:{-1,1})for(int j:{-1,1})
++                least=std::min(least,e.distance2({z.x+i*w,z.y+j*h}));
++        }
++        return inside?0.:std::sqrt(least);
++    }
++    double one(double x,double y,double yaw,const double *body,int n){
++        if(disc||pitch>=.4)return Distance::one(x,y,yaw,body,n);
++        double bx=1.e100,by=bx,tx=-bx,ty=-bx;
++        const double c=std::cos(yaw),s=std::sin(yaw);
++        for(int j=0;j<n;++j){
++            V u{x+c*body[2*j]-s*body[2*j+1],y+s*body[2*j]+c*body[2*j+1]};
++            bx=std::min(bx,u.x);by=std::min(by,u.y);
++            tx=std::max(tx,u.x);ty=std::max(ty,u.y);
++            edges[j].a=u;
++        }
++        double best=std::min({bx,by,W*pitch-tx,H*pitch-ty});
++        if(best<=0.)return best;
++        for(int i=0;i<n;++i){
++            Edge &e=edges[i];e.b=edges[(i+1)%n].a;e.u=e.b-e.a;
++            if(!(e.u.sq()>0))return std::numeric_limits<double>::quiet_NaN();
++            e.inv=1./e.u.sq();
++        }
++        for(double pad=.15;;pad*=3.){
++            double r=std::min(pad,best)+1.e-9;
++            auto lo=[&](double a){return int(std::floor(std::max(0.,a-r)/pitch));};
++            auto hi=[&](double b,int extent){return std::min(extent,1+int(std::floor(std::clamp(b+r,0.,pitch*extent)/pitch)));};
++            int left=lo(bx),right=hi(tx,W),down=lo(by),up=hi(ty,H);
++            for(int j=down;j<up;++j){
++                double gapy=std::max({0.,by-(j+1)*pitch,j*pitch-ty});
++                if(gapy>best+1.e-9)continue;
++                const auto row=occ+(int64_t)j*W;
++                cells+=right-left;
++                int i=left;
++                while(i<right){
++                    auto first=(const unsigned char*)std::memchr(row+i,1,right-i);
++                    if(!first)break;
++                    i=int(first-row);
++                    auto past=(const unsigned char*)std::memchr(row+i,0,right-i);
++                    int k=past?int(past-row):right;
++                    double gapx=std::max({0.,bx-k*pitch,i*pitch-tx});
++                    if(gapx*gapx+gapy*gapy<=(best+1.e-9)*(best+1.e-9)){
++                        ++pairs;
++                        best=std::min(best,block({.5*(i+k)*pitch,(j+.5)*pitch},.5*(k-i)*pitch,.5*pitch));
++                        if(best<=0.)return best;
++                    }
++                    i=k+1;
++                }
++            }
++            // Expanding the box can revisit runs. Every omitted cell is
++            // farther than pad or farther than the current best.
++            if(best<=pad)return best;
++        }
++    }
++};
++}
+--- /dev/null
++++ b/runs11.py
+@@ -0,0 +1,84 @@
++"""11.72. Exact, pose-local row-run reduction, compared on identical paths."""
++from cell11 import *
++from fused11 import fn
++from data7 import coeff
++from maps10 import rot
++lib=ct.CDLL(str(OUT/'runs11.so'))
++runs=lib.runs11
++runs.argtypes=fn.argtypes
++runs.restype=I
++direct=lib.rows11
++direct.argtypes=[P,I,I,D,P,I,P,I,P]
++direct.restype=I
++
++class Runs(Fused):
++    binding=staticmethod(runs)
++class Light(Corners):
++    binding=staticmethod(runs)
++class Retry(Hybrid):
++    binding=staticmethod(runs)
++
++def test_rows():
++    pin();shapes()
++    rng=np.random.default_rng(117201)
++    result=[]
++    for i in range(150):
++        shape=['rect','long','chisel11','recess11','circle','L','U','hook'][i%8]
++        b=arr(partition(shape)[0])
++        pitch=float(rng.choice([.01,.025,.05,.15,.30,.75]))
++        a=rng.random((68,103))<rng.choice([.0,.02,.25,.7])
++        if i%3==0:
++            a*=False;a[34,10:90]=True;a[34,47:53]=False;a[3:33,53:72]=True
++        g=Grid(a,pitch).setup()
++        p=arr(rng.uniform([-.1,-.1,-7.],[g.size[0]+.1,g.size[1]+.1,7.],size=(200,3)))
++        occ=np.ascontiguousarray(a,dtype=np.uint8)
++        d=np.empty(len(p))
++        assert direct(ptr(occ),*a.shape,g.r,ptr(b),len(b),ptr(p),len(p),ptr(d))==1
++        truth=g.distances(b,p)
++        err=abs(d-truth).max()
++        assert err<1.e-10,(i,shape,err)
++        result.append(dict(i=i,shape=shape,pitch=pitch,n=len(p),max_error=err,clear=int((truth>=SAFE).sum())))
++    write(OUT/'runs_tests.csv',result)
++    print('row poses',sum(v['n'] for v in result),max(v['max_error']for v in result))
++
++def same():
++    pin();shapes();records=[]
++    for split,tag in [('ros2','cell_ros2'),('fine','cell_fine')]:
++        accepted=group([r for r in read(OUT/(tag+'.csv')) if int(r['success'])],'archive')
++        for i,g,items in dataset(split):
++            group_name=f'accepted_{i}.npz'
++            samples=[(m['uid'],'input',coeff(sc[1],sc[2]),sc[2],sc[0]) for m,sc in items if sc is not None]
++            with np.load(OUT/tag/group_name,allow_pickle=False) as data:
++                for r in accepted.get((group_name,),[]):
++                    key=r['record']
++                    samples.append((r['uid'],r['method'],data[key+'_c'],data[key+'_t'],r['name']))
++            for uid,m,c,t,name in samples:
++                b=partition(name)[0]
++                rec=dict(uid=uid,method=m,name=name,split=split)
++                for label,cls in [('one',Fused),('row',Runs)][::1 if len(records)%2 else -1]:
++                    start=now()
++                    h=cls(g)
++                    status,low,high,n=h.review_trajectory(b,c,t)
++                    rec.update({label+'_'+k:v for k,v in dict(ms=ms(start),code=status,lo=low,hi=high,n=n,
++                       poses=h.n,pairs=h.pairs,cells=h.cells).items()})
++                for k in ['lo','hi','code','n','poses']:
++                    a,d=rec['one_'+k],rec['row_'+k]
++                    assert a==d or (k in ['lo','hi'] and abs(a-d)<1.e-10),rec
++                records.append(rec)
++    write(OUT/'runs_checks.csv',records)
++    for key,x in group(records,'split','one_code').items():
++        print(key,len(x),*[np.mean([r[k] for r in x])for k in ('one_ms','row_ms','one_pairs','row_pairs')])
++
++def run(g,sc,name,key,cap):
++    methods={'regular':Fused,'row':Runs,'corners':Corners,'light':Light,'retry':Retry}
++    return window(g,sc,name,'axial',cap,review=methods[key])
++
++def study_runs(split):
++    ext={'source':fine,'population':72} if split=='fine'else {}
++    paired11.compare('runs_'+split,split,False,['regular','row','corners','light','retry'],35.,117202,
++                     run,more,stamp=dict(physical_grid=True,tolerance=1.e-10),**ext)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test_rows()
++        elif k=='same':same()
++        else:study_runs(k)

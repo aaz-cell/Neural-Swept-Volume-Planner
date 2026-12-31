@@ -1,0 +1,396 @@
+--- /dev/null
++++ b/chord11.json
+@@ -0,0 +1,11 @@
++{
++  "version":"11.98",
++  "tag":"uniform_chords",
++  "seed":119802,
++  "cap_ms":35,
++  "population":3050,
++  "methods":["B2","B3","B5","C0","C5","C6","base","gate","base_points","gate_points"],
++  "contrasts":[["gate","gate_points"],["base","base_points"],["gate","B2"],["gate","C6"],["gate","B5"],["base","B2"],["gate","base"]],
++  "scope":"Secondary timing study. All original MF10 tasks in the original order. CPU pin, per-UID permutation. End-to-end including denials and timeouts. Do not choose a previous run or method on the basis of the observed wins. The unaccelerated archival pass can only veto.",
++  "hypothesis":"Build the enclosing GEOS hull from the same ordered vertices joined by chords. This can reduce the allocation tail without suppressing garbage collection or changing any denied trajectory into an accepted one other than through timing or numerical exceptions."
++}
+--- /dev/null
++++ b/chord11.py
+@@ -0,0 +1,108 @@
++"""11.98. Control the construction of a convex hull, not any safety bound."""
++from collections import Counter
++import json, sys
++from pathlib import Path
++import numpy as np
++import shapely as sh
++from protocol import OUT, Grid, partition, pin, read, group, write
++from threshold11 import threshold
++from oneclock11 import startup, execute, paired11, control
++
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++TAG=SPEC['tag']
++
++def timed(g,sc,name,k,cap):
++    method=k.removesuffix('_points')
++    mode='boxes' if k.endswith('_points') else 'chords'
++    return execute(g,sc,name,method,cap,verification=mode)
++
++def run():
++    methods=SPEC['methods']
++    startup([k.removesuffix('_points') for k in methods])
++    paired11.compare(TAG,'original',False,methods,SPEC['cap_ms'],SPEC['seed'],timed,
++                      control,stamp=SPEC,population=SPEC['population'])
++
++def report():
++    from late_report11 import record
++    import inference11
++    record(TAG,SPEC['contrasts'])
++    rows=inference11.compute(TAG,SPEC['contrasts'])
++    p=0.
++    for i,w in enumerate(sorted(rows,key=lambda x:x['cluster_p'])):
++        p=max(p,w['cluster_p']*(len(rows)-i))
++        w['cluster_holm']=min(1.,p)
++    target=OUT/'tables'/TAG
++    write(target/'map_signs.csv',rows)
++    out=[]
++    for (uid,),part in group(read(OUT/(TAG+'.csv')),'uid').items():
++        arms={r['method']:r for r in part}
++        for k in ('gate','base'):
++            a,b=arms[k],arms[k+'_points']
++            same=bool(int(a['success'])*int(b['success']))
++            if same:
++                assert a['coef_sha']==b['coef_sha'] and a['veto_hull_calls']==b['veto_hull_calls'],(k,uid)
++            out.append(dict(method=k,uid=uid,map=a['map'],dataset=a['dataset'],
++                reason=a['reason'],ref=b['reason'],both=int(same),
++                delta=int(a['success'])-int(b['success']),delta_ms=float(a['ms'])-float(b['ms']),
++                chord_ms=a['veto_hull_ms'],point_ms=b['veto_hull_ms']))
++    write(target/'control.csv',out)
++    print(Counter((r['method'],r['delta'],r['both'])for r in out))
++
++def test():
++    from entry11 import World,footprint
++    from unittest.mock import patch
++    pin()
++    rng=np.random.default_rng(SPEC['seed'])
++    # Degenerate vertex sets: repeats, collinearity, very thin polygons.
++    for n in (3,4,96):
++        p=rng.normal(size=(100,n,2))
++        p[0]=0.
++        p[1,:,1]=p[1,:,0]
++        p[2,:,0]=np.arange(n)
++        p[2,:,1]*=1.e-16
++        p[3,1:]=p[3,0]
++        for cloud in (p,p[:,::-1],p[:,rng.permutation(n)]):
++            assert sh.equals(sh.convex_hull(sh.linestrings(cloud)),sh.convex_hull(sh.multipoints(p))).all()
++    out=[]
++    for i in range(768):
++        a=rng.random((21,25))<.05
++        g=Grid(a,[.21,.5,1.5][i%3],rng.normal(size=3),i%2==1).setup()
++        b=partition(['rect','circle','L','U','jackal','long','hook'][i%7])[0]*rng.uniform(.2,1.8)
++        t=rng.uniform(.12,3.5,1+i%6)
++        c=rng.normal(size=(len(t),6,3))*.035/t[:,None,None]**np.arange(6)[None,:,None]
++        c[:,0,:2]+=g.world(rng.uniform([0,0],[24,20],(len(t),2)))
++        c[:,0,2]+=rng.normal(0,4,len(t))
++        if i%3==0:c[:,1,2]+=rng.normal(0,13)/t
++        depth=0 if i%11==0 else 17
++        u=threshold(g,b,c,t,depth=depth)
++        v=threshold(g,b,c,t,depth=depth,chords=True)
++        assert u==v,(i,u,v)
++        out.append(dict(i=i,discs=int(g.discs),status=u[0],calls=u[3],depth=u[4]))
++    a=np.zeros((16,16),bool)
++    a[8,8]=True
++    g=Grid(a,.2).setup()
++    b=partition('long')[0]
++    c=np.zeros((1,6,3))
++    c[0,0]=[1.1,1.7,-np.pi/2]
++    c[0,1]=[0.,0.,np.pi]
++    assert threshold(g,b,c,np.ones(1),chords=True)[0]=='witness'
++    assert threshold(g,b,c,np.ones(1),depth=0,chords=True)[0]=='unresolved'
++    world=World(a,1.)
++    body=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    for method in ('boxes','chords'):
++        good=world.repair(body,q,t,cap_ms=500.,review=method)
++        assert good.plan is not None and good.stats['veto_code']=='ok'
++        with patch('veto11.threshold',return_value=('unresolved',0.,0.,1,1)):
++            bad=world.repair(body,q,t,cap_ms=500.,review=method)
++            assert bad.plan is None and bad.stats['reason']=='veto_threshold_unresolved'
++        with patch('oneclock11.ms',return_value=502.):
++            late=world.repair(body,q,t,cap_ms=500.,review=method)
++            assert late.plan is None and late.stats['reason']=='timeout'
++    write(OUT/'chord_tests.csv',out)
++    print('chords',Counter(r['status']for r in out),flush=True)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'test':test,'run':run,'report':report}[op]()
+--- a/entry11.py
++++ b/entry11.py
+@@ -97,17 +97,19 @@
+         archive repeats the full unaccelerated GEOS loop outside the cap.
+         deadline includes GEOS predicates for the same schedules inside the cap.
+         nested proves contiguous groups with a common GEOS time tree.
++        boxes filters non-overlapping subtrees with a swept AABB enclosure.
++        chords builds the exact same secondary hull without per-point objects.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+         q,t=_inputs(poses,durations)
+         g=self._grid
+         sc=(name,q,t,np.empty((0,2)))
+-        if review in ('deadline','nested'):
++        if review in ('deadline','nested','boxes','chords'):
+             from oneclock11 import execute
+             if strategy not in ('gate','base','batch','detour'):
+                 raise ValueError('unknown local strategy')
+-            row,plan=execute(g,sc,name,strategy,cap,verification='shared' if review=='nested' else 'checked')
++            row,plan=execute(g,sc,name,strategy,cap,verification={'nested':'shared','deadline':'checked'}.get(review,review))
+             elapsed=1000*(time.perf_counter()-start)
+             row.update(backend_with_adapter_ms=elapsed,through_return_ms=elapsed,
+                        adapter_overrun_ms=max(0.,elapsed-cap),review=review)
+--- a/late11.sh
++++ b/late11.sh
+@@ -8,6 +8,7 @@
+  pinned outlines "$F/test_outline11.py"
+  pinned entry "$F/test_entry11.py"
+  pinned entry_gate "$F/test_oneclock11.py"
++ pinned chord_check "$F/chord11.py" test
+  pinned frame_tests "$F/test_frame11.py"
+  pinned example "$F/example11.py"
+ }
+@@ -68,12 +69,14 @@
+  pinned turn_transfer "$F/transferturn11.py" freeze run report
+  pinned uniform "$F/uniform11.py" run report
+  pinned uniform_broadphase "$F/boxtiming11.py" run report
++ pinned hull_stalls "$F/stall11.py" measured
++ pinned hull_construction "$F/chord11.py" run report
+  pinned resource_check "$F/resource11.py" check
+  pinned point9_inputs "$F/historical_points11.py" freeze
+  pinned point9_work "$F/historical_points11.py" run report
+  pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
+-  'original uniform_original uniform_boxes resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
++  'original uniform_original uniform_boxes uniform_chords resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
+   'junction junction_window junction_capacity junction_boxes' \
+   'junction3 junction_fresh' \
+--- a/pack11.py
++++ b/pack11.py
+@@ -43,7 +43,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for key in ("oneclock_original","uniform_original","uniform_boxes","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
++    for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- /dev/null
++++ b/stall11.py
+@@ -0,0 +1,101 @@
++"""MF11.98. Paired threshold replays on unchanged MF11.97 inputs.
++Single thread only. The callback does not modify the collection schedule. No trajectory can be published from this test.
++"""
++import gc, hashlib, os, resource, sys, time
++import numpy as np
++from pathlib import Path
++from clock11 import dataset, partition
++from protocol import OUT,read,write,dump
++import threshold11 as T
++import shapely as sh
++
++def leg(a,b,c,t,tag):
++    if tag not in ("line","points"):raise ValueError(tag)
++    return measure(a,b,c,t,tag=="line")
++
++wall=time.perf_counter_ns
++def measure(a,b,c,t,line):
++    # Do not change CPython's collection policy or trigger a collection.
++    elapsed=[0,0,0]
++    times=[0,0,0]
++    counters=[0,0,0]
++    def observe(phase,info):
++        j=info['generation']
++        if phase=='start':
++            times[j]=wall()
++        else:
++            elapsed[j]+=wall()-times[j]
++            counters[j]+=1
++    gc.callbacks.append(observe)
++    try:
++        bef=resource.getrusage(resource.RUSAGE_THREAD)
++        start=time.thread_time_ns()
++        j=wall()
++        status=T.threshold(a,b,c,t,chords=line)
++        dur=wall()-j
++        cpu=time.thread_time_ns()-start
++        aft=resource.getrusage(resource.RUSAGE_THREAD)
++    finally:
++        gc.callbacks.remove(observe)
++    return status,dict(ms=dur*1.e-6,cpu=cpu*1.e-6,vol=aft.ru_nvcsw-bef.ru_nvcsw,
++        invol=aft.ru_nivcsw-bef.ru_nivcsw,gc_ms=sum(elapsed)*1.e-6,
++        **{'gen'+str(i):v for i,v in enumerate(counters)})
++
++def main():
++    stage=OUT/'uniform_boxes'
++    path=OUT/'replication'/'hull'/sys.argv[1]
++    path.mkdir(parents=True,exist_ok=True)
++    spec=dict(cpu=sorted(os.sched_getaffinity(0)),seed=119801,geos=sh.geos_version_string,
++              shapely=sh.__version__,gc_policy=list(gc.get_threshold()),script=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
++    assert len(spec['cpu'])==1 and gc.isenabled()
++    dump(path/'setup.json',spec)
++    book={(r['uid'],r['method']):r for r in read(stage.with_suffix('.csv'))}
++    data=[]
++    first=True
++    for i,g,items in dataset('original'):
++        filename=stage/f'accepted_{i}.npz'
++        with np.load(filename,allow_pickle=False) as a:
++            for meta,task in items:
++                if task is None:continue
++                uid=meta['uid']
++                b=partition(meta['name'])[0]
++                for m in ('gate','base'):
++                    row=book[uid,m+'_shared']
++                    if row['success']!='1':continue
++                    matched=book[uid,m]
++                    index=row['record']
++                    assert filename.name==row['archive'] and row['name']==meta['name']
++                    c,t=a[index+'_c'],a[index+'_t']
++                    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==row['coef_sha']
++                    if first:
++                        for arm in ['points','line']:leg(g,b,c,t,arm)
++                        first=False
++                    lost=matched['success']!='1'
++                    # Every shared-tree success once, flagged differences seven more times.
++                    for rep in range(8 if lost else 1):
++                        order=np.random.default_rng(spec['seed']+i*100000+int(meta['id'])*10+rep+(m=='gate')*10000).permutation(['points','line'])
++                        ref=None
++                        for k,arm in enumerate(order):
++                            s,r=leg(g,b,c,t,arm)
++                            if ref is None:ref=s
++                            assert s==ref and s[0]=='ok' and s[3]==int(row['veto_hull_calls']), (s,ref,row['veto_hull_calls'])
++                            data.append(dict(uid=uid,method=m,rep=rep,order=k,geometry=arm,source_ms=matched['veto_hull_ms'],
++                                      coef_sha=row['coef_sha'],lost=int(lost),segments=len(t),vertices=len(b),calls=s[3],depth=s[4],**r))
++        if i%50==0:print(i,len(data),flush=True)
++    write(path/'cost.csv',data)
++    summary=[]
++    for group in ['all','losses']:
++        for arm in ('points','line'):
++            y=[r for r in data if (not r['rep'] if group=='all' else r['lost']) and r['geometry']==arm]
++            x=np.array([r['ms']for r in y])
++            if not len(y): continue
++            d=dict(group=group,arm=arm,n=len(y),avg=x.mean(),median=np.median(x),p95=np.percentile(x,95),
++                p99=np.percentile(x,99),worst=x.max(),gen0=sum(v['gen0'] for v in y),
++                gen1=sum(v['gen1'] for v in y),gen2=sum(v['gen2'] for v in y),gt35=sum(x>35),
++                gc_ms=sum(v['gc_ms'] for v in y),cpu_ms=sum(v['cpu'] for v in y))
++            print(d,flush=True)
++            summary.append(d)
++    write(path/'summary.csv',summary)
++
++if __name__=='__main__':main()
++
+--- a/threshold11.py
++++ b/threshold11.py
+@@ -11,11 +11,17 @@
+ LEFT=np.array([[comb(i,j)*.5**i if j<=i else 0 for j in range(6)]for i in range(6)])
+ HALVES=np.stack((LEFT,LEFT[::-1,::-1]))
+ 
+-def near(g,points,buffer,hull=False):
++def near(g,points,buffer,hull=False,*,chords=False):
+  # Local XY map coordinates. Walls are separate closed obstacles.
+  unknown=np.any(np.minimum(points,g.size-points)<=buffer[:,None,None],axis=(1,2))
+  if len(g.ij):
+-  poly=sh.convex_hull(sh.multipoints(points)) if hull else sh.polygons(points)
++  # A finite point set and the chain joining it in any order have
++  # exactly the same convex hull. Never use this for the exact polygon.
++  if hull:
++   shape=sh.linestrings(points) if chords else sh.multipoints(points)
++   poly=sh.convex_hull(shape)
++  else:
++   poly=sh.polygons(points)
+   ix,_=g.tree.query(poly,predicate='dwithin',distance=buffer+(.5*g.r if g.discs else 0.))
+   unknown[ix]=True
+  return unknown
+@@ -25,7 +31,7 @@
+  rot=np.stack((co,si,-si,co),axis=1).reshape(-1,2,2)
+  return body@rot
+ 
+-def interval(g,body,z,R,pad,method):
++def interval(g,body,z,R,pad,method,*,chords=False):
+  # Use an outer hull for wide, moving intervals. Switch to genuine nonconvex
+  # footprints for the remaining subintervals to avoid convexification error.
+  if method=='hull':
+@@ -34,14 +40,14 @@
+   v=offsets(body,m)
+   pts=z[:,:,None,:2]+v[:,None,:,:]+(angles-m[:,None])[:,:,None,None]*np.stack((-v[:,:,1],v[:,:,0]),axis=-1)[:,None,:,:]
+   shift=.125*R*(high-low)**2
+-  return near(g,pts.reshape(len(z),-1,2),SAFE+pad+shift,True)
++  return near(g,pts.reshape(len(z),-1,2),SAFE+pad+shift,True,chords=chords)
+  mid=HALF@z
+  hull=z-mid[:,None]
+  shift=(np.linalg.norm(hull[:,:,:2],axis=2)+R*np.abs(hull[:,:,2])).max(1)
+  p=mid[:,None,:2]+offsets(body,mid[:,2])
+  return near(g,p,SAFE+pad+shift)
+ 
+-def threshold(g,body,c,t,kind='hybrid',depth=17,maxchecks=45000):
++def threshold(g,body,c,t,kind='hybrid',depth=17,maxchecks=45000,*,chords=False):
+  if kind not in ('hybrid','hull','ball'):raise ValueError(kind)
+  if c.shape!=(len(t),6,3) or not len(t) or not np.isfinite(c).all() or not np.isfinite(t).all() or t.min()<=0:
+   return 'invalid',-np.inf,np.inf,0,0
+@@ -55,7 +61,7 @@
+   calls+=len(q)
+   if calls>maxchecks:break
+   rule=kind if kind!='hybrid' else ('hull' if k<4 else 'ball')
+-  v=interval(g,body,q,R,5e-8,rule)
++  v=interval(g,body,q,R,5e-8,rule,chords=chords)
+   if not v.any():return 'ok',SAFE,np.inf,calls,k
+   # Recurse only in the unresolved set. When a contact is actually
+   # inside, abandon once we have a strict geometric witness.
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -5,6 +5,7 @@
+ dyadic11.py on the independent build. Never consult these files at solve time.
+ """
+ from __future__ import annotations
++from decimal import Decimal, InvalidOperation
+ from collections import Counter
+ from pathlib import Path
+ from protocol import OUT, SAFE, sha, write, dump, read, group
+@@ -21,7 +22,17 @@
+     return rows
+ 
+ def integer(r,k):
+-    return int(r.get(k) or 0)
++    # Query accounting also serializes integral doubles, e.g. "879.0".
++    s=r.get(k) or 0
++    try:
++        return int(s)
++    except ValueError:
++        try:
++            v=Decimal(s)
++        except InvalidOperation as exc:
++            raise ValueError((k,s)) from exc
++        require(v.is_finite() and v==v.to_integral_value(),k,s)
++        return int(v)
+ 
+ def window_labels():
+     frozen=read(OUT/'frozen.csv')
+--- a/veto11.py
++++ b/veto11.py
+@@ -19,7 +19,7 @@
+     if method=='shared':
+         from nest11 import shared
+         state,checks=shared(g,b,c,t)
+-    elif method=='boxes':
++    elif method in ('boxes','chords'):
+         from sweepbox11 import boxes
+         state,checks=boxes(g,b,c,t)
+     else:
+@@ -27,7 +27,7 @@
+     r.update(veto_near_ms=ms(tic),**{'veto_'+k:v for k,v in checks.items()})
+     if state!='ok':return state,r
+     tic=now()
+-    why,lo,_,calls,_=threshold(g,b,c,t)
++    why,lo,_,calls,_=threshold(g,b,c,t,chords=True) if method=="chords" else threshold(g,b,c,t)
+     r.update(veto_hull_ms=ms(tic),veto_hull_calls=calls)
+     if why!='ok' or lo<SAFE:return 'threshold_'+why,r
+     return 'ok',r

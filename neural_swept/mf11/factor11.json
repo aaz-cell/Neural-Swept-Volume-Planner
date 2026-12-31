@@ -1,0 +1,13 @@
+{
+  "version":"11.115",
+  "hypothesis":"The optimizer filter and merging the independent geometry passes act on different costs. Their joint use should reduce both optimizer entity-pair work and total online time. Screen-only should reduce workload but save little time. Record loss, time and archival work on the same input in a crossed comparison.",
+  "seed":121150,
+  "cap":35,
+  "methods":["gate","directional","gate_joint","directional_joint"],
+  "contrasts":[["directional","gate"],["gate_joint","gate"],["directional_joint","gate"],["directional_joint","gate_joint"],["directional_joint","directional"]],
+  "sizes":{"dev":327,"original":3050,"even4":1496},
+  "primary_metrics":["success","ms","queries","inclusive"],
+  "interaction":"(directional_joint - gate_joint) - (directional - gate) on every paired case. Whole-map cluster percentile bootstrap, 10000 replicates. No duplicated task across columns.",
+  "allow_large":"Only if both joint and split vetoes agree on all newly accepted outputs in dev and all common trajectories match. Reject and review non-timing status differences. At least 15% fewer optimizer pairs and 10% lower time than gate on the pilot to proceed.",
+  "decision":"Only recommend the optimizer filter if its incremental overhead relative to gate_joint leaves a competitive online time in both cohorts. No additional deadline for archived candidates."
+}

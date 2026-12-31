@@ -1,0 +1,361 @@
+--- /dev/null
++++ b/build_portal.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/portal11.cpp" -o "$O/portal11.so.tmp"
++mv "$O/portal11.so.tmp" "$O/portal11.so"
+--- /dev/null
++++ b/cases11.py
+@@ -0,0 +1,132 @@
++"""Case census and deterministic counterfactual replays. No image selection by eye."""
++from residual11 import *
++from decision11 import execute
++from margin11 import run_one
++from cross11 import cross
++from trial11 import check_lock
++from local11 import pipeline
++import shapely as sh
++
++def cohort(tag,method):
++ return {r['uid']:r for r in read(OUT/(tag+'.csv')) if r['method']==method}
++def select():
++ ref=cohort('baseline','B2')
++ neural=cohort('baseline','C6')
++ base=cohort('regression','fast_base')
++ point=cohort('regression','paired')
++ bridge=cohort('extra_original','fast_bridge')
++ r=cohort('risk_original','net1101')
++ ids=list(ref)
++ assert all(set(d)==set(ids) for d in [neural,base,point,bridge,r])
++ full=cohort('risk_original','full')
++ labels=[]
++ def add(kind,condition):
++  pool=[u for u in ids if condition(u)]
++  labels.extend(dict(kind=kind,uid=u,count=len(pool),ordinal=j) for j,u in enumerate(sorted(pool)))
++ add('point_region',lambda u:neural[u].get('grid_reason')=='witness' and int(base[u]['success']) and u.startswith('barn.'))
++ add('feedback',lambda u:int(float(point[u]['point_leak']))>0 and int(point[u]['success']))
++ add('row_only',lambda u:int(ref[u]['success'])and not int(base[u]['success']) and base[u]['reason']!='timeout')
++ add('solid_only',lambda u:not int(ref[u]['success'])and int(base[u]['success'])and u.startswith('maze.'))
++ add('insert_win',lambda u:not int(base[u]['success'])and int(bridge[u]['success'])and u.startswith('random.'))
++ add('insert_loss',lambda u:int(base[u]['success'])and not int(bridge[u]['success'])and bridge[u]['reason']!='timeout')
++ add('stopped',lambda u:r[u]['reason']=='request_window' and int(full[u]['success']))
++ add('portal',lambda u:u.startswith('nav.')and not int(base[u]['success']))
++ add('fixed',lambda u:base[u]['reason']=='endpoint'and u.startswith('street.'))
++ add('narrow',lambda u:bridge[u]['name']=='U'and u.startswith('room.')and bridge[u]['reason']=='witness')
++ if (OUT/'local_original.csv').exists():
++  lift=cohort('local_original','screen')
++  add('lift',lambda u:int(lift[u]['success'])and int(lift[u]['repair_front']))
++ if (OUT/'cross_original.csv').exists():
++  p=cohort('cross_original','proxy')
++  f=cohort('cross_original','proxy_cut')
++  add('exchange',lambda u:p[u]['reason']=='witness' and int(f[u]['success']) and int(f[u]['new_witness'])>0)
++ write(OUT/'cases/census.csv',labels)
++ return [a for a in labels if a['ordinal']==0]
++def lookup(uid):
++ j=next(job for job in old.spec() if uid.startswith(f'{job[0]}.{job[1]}.'))
++ grid,entries=load(j)
++ m,sc=next((m,sc) for m,sc in entries if key(m)==uid)
++ return grid,m,sc
++def diagnostic(s,g,body,c,t):
++ p=sample(c,t,96)
++ h=s.query(p,.5)
++ # Signed clearance reports a separating translation in penetration.
++ # Also measure exact unsigned set distance with independent GEOS.
++ d=g.distances(body,p)
++ if np.max(np.abs(np.clip(h[:,0],0,.5)-np.clip(d,0,.5)))>2.e-7:
++  raise RuntimeError('case playback did not match independent geometry')
++ k=int(np.argmin(h[:,0]))
++ return dict(sample_index=k,clearance=h[k,0],unsigned=d.min(),normal=h[k,2:4].tolist(),
++   body_point=h[k,4:6].tolist(),obstacle_point=h[k,6:8].tolist())
++def replay(entry):
++ uid=entry['uid'];case=entry['kind']
++ g,m,sc=lookup(uid)
++ name,q,t,o=sc
++ b=partition(name)[0];s=Solid(b,g,gate=1)
++ records=[];curves={};traj={};events=[]
++ initial=coeff(q,t)
++ def state(tag,items,why):
++  for ii,it in enumerate(items):
++   c=it['c'];dt=it['t']
++   code,w,bounds,_=s.check(c,dt)
++   label=f'{tag}_{ii}'
++   curves[label+'_c']=c;curves[label+'_t']=dt
++   diagnostic_row=diagnostic(s,g,b,c,dt)
++   records.append(dict(kind=case,uid=uid,name=name,method=tag,iteration=ii,frame=label,n=len(dt),
++                      code=code,accepted=int(ii==len(items)-1 and why=='ok'),result=why,
++                      lb=bounds[0] if code==1 else None,**diagnostic_row))
++   if code in (-1,0) and w[ENTITY]!=-10:
++    offset=dt[:int(w[SEG])].sum()
++    events.append(dict(frame=label,id=int(w[ENTITY]),seg=int(w[SEG]),lo=w[L]+offset,hi=w[H]+offset,time=w[TIME]+offset,d=w[0],
++              bx=w[BX],by=w[BY],ox=w[OX],oy=w[OY],nx=w[NX],ny=w[NY],yaw=w[YAW],type='violation' if code==0 else 'pending'))
++   if 'h' in it:
++    h=it['h']
++    jac=adjoint(h,control(dt),s.radius)
++    curves[label+'_jac']=jac;curves[label+'_events']=h
++   traj[label]=sample(c,dt,60)
++ state('initial',[dict(c=initial,t=t)],'input')
++ methods=dict(point_region=['C6','base'],feedback=['base','paired'],row_only=['B2','base'],
++              solid_only=['base'],insert_win=['base','bridge'],insert_loss=['base','bridge'],
++              stopped=['net1101','bridge'],portal=['base'],fixed=['base'],narrow=['bridge','walls'],
++              lift=['walls','screen'],exchange=['proxy','proxy_cut'])
++ for k in methods[case]:
++  path=[]
++  if k in ('C6','B2'):
++   r,c=legacy.repair(sc,k,np.inf,8)
++   if c is not None:
++    why,lo,hi,count=certify(g,b,c,t)
++    if why=='ok':
++     why,_=audit(g,sc,c)
++    path=[dict(c=c,t=t)]
++    r['reason']=why if why=='ok' else 'area_'+why
++  elif k=='net1101':r,c=execute(g,sc,k,cap=np.inf,trace=path)
++  elif k=='walls':r,c=run_one(g,sc,k,cap=np.inf,trace=path)
++  elif k=='screen':
++   z={}
++   r,c=pipeline(g,sc,k,cap=1000.,trace=path,record=z)
++   if not path and z:path=[dict(c=c,t=z['durations'])]
++  elif k in ('proxy','proxy_cut'):r,c=cross(g,sc,k,cap=np.inf,trace=path)
++  elif k=='paired':
++   r,c=repair(g,sc,cfg(k,cap=np.inf),trace=path)
++  else:r,c=plan(g,sc,cfg('fast_'+k,cap=np.inf),trace=path)
++  if not path:
++   path=[dict(c=initial,t=t)]
++  for e in path:e.setdefault('t',t)
++  assert (c is not None or r['reason']!='ok')
++  state(k,path,r['reason'])
++ dest=OUT/'cases'/case
++ write(dest/'trace.csv',records)
++ if events:write(dest/'cuts.csv',events)
++ dump(dest/'case.json',dict(uid=uid,name=name,case=case,source='frozen.csv',method='uncapped numerical replay, not a timed success',count=entry['count'],initial_sha=hashlib.sha256(name.encode()+q.tobytes()+t.tobytes()+o.tobytes()).hexdigest()))
++ # Do not redistribute full public maps. Read the referenced input for plots.
++ dest.mkdir(exist_ok=True,parents=True)
++ output=io.BytesIO()
++ np.savez_compressed(output,**curves);atomic(dest/'trace.npz',output.getvalue())
++ print(case,uid,entry['count'],[(e['frame'],e['result']) for e in records if e['accepted']],flush=True)
++ return records
++
++if __name__=='__main__':
++ pin();check_lock();legacy.warm()
++ r=select()
++ if len(sys.argv)>1:r=[e for e in r if e['kind']in sys.argv[1:]]
++ write(OUT/'cases'/('selection.csv'if len(sys.argv)==1 else 'single.csv'),[row for e in r for row in replay(e)])
+--- a/close11.sh
++++ b/close11.sh
+@@ -16,3 +16,8 @@
+  taskset -c "$cpu" "$P" -u "$F/margin11.py" "$tag" "$split" 8 fixed walls fixed94 pair >> "$O/logs/$tag.log" 2>&1
+ done
+ taskset -c "$cpu" "$P" -u "$F/margin11.py" margin16 original 16 fixed walls >> "$O/logs/margin16.log" 2>&1
++for split in original unseen;do
++ tag=local_${split}
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "$cpu" "$P" -u "$F/local11.py" "$tag" "$split" walls phase screen >> "$O/logs/$tag.log" 2>&1
++done
+--- a/lift11.py
++++ b/lift11.py
+@@ -104,7 +104,7 @@
+  if why=='ok'and record is not None:record.update(coefficients=c,durations=t)
+  return r,c if why=='ok'else None
+ 
+-def run(tag,split,modes,cap=35.):
++def run(tag,split,modes,cap=35.,engine=rescue):
+  check_lock();cpu=pin()
+  root=OUT/tag;spec=root/'settings.json'
+  opts=dict(cpu=cpu,cap=cap,split=split,methods=modes)
+@@ -119,11 +119,11 @@
+    for m,sc in cases:
+     if sc is None:continue
+     if not warm:
+-     for k in modes:rescue(g,sc,k,cap)
++     for k in modes:engine(g,sc,k,cap)
+      warm=True
+     for v in np.random.default_rng(113500+i*100+int(m['id'])).permutation(modes):
+      z={};mth=str(v)
+-     r,c=rescue(g,sc,mth,cap,record=z)
++     r,c=engine(g,sc,mth,cap,record=z)
+      assert r['success']==bool(z)==(c is not None)
+      if z:
+       assert r['lower']>=SAFE and r['area_lower']>=SAFE and r['ms']<=cap
+--- /dev/null
++++ b/local11.py
+@@ -0,0 +1,31 @@
++"""Local rescue with an optional online conservative disconnection test."""
++from lift11 import *
++from portal11 import screen
++def pipeline(g,sc,method,cap=35.,trace=None,record=None):
++ if method in ('phase','walls'):return rescue(g,sc,method,cap,trace,record)
++ start=now()
++ negative=False;extra={}
++ name,q,t,o=sc
++ if method in ('screen','censor','precheck'):
++  if g.r<=.5:
++   s=Solid(partition(name)[0],g,gate=1)
++   code,extra=screen(s,q[[0,-1]])
++   negative=code==0
++  variant='walls' if method=='censor' else 'phase'
++ else:raise ValueError(method)
++ inspection=ms(start)
++ if negative or inspection>=cap:
++  elapsed=ms(start)
++  why='disconnected' if elapsed<=cap else 'timeout'
++  return dict(**extra,ms=elapsed,over=max(0.,elapsed-cap),reason=why,initial=why,success=0,wrong=0,repair_front=0,steps=0,
++     area_checks=0,queries=0,audit_ms=0.,portal_ms=inspection,front_ms=0.),None
++ out={}
++ r,c=rescue(g,sc,variant,cap-inspection,trace,out)
++ elapsed=ms(start)-r['audit_ms']
++ r.update(extra,portal_ms=inspection,ms=elapsed,over=max(0.,elapsed-cap))
++ if elapsed>cap:
++  r.update(reason='timeout',success=0)
++  return r,None
++ if record is not None:record.update(out)
++ return r,c
++if __name__=='__main__':run(sys.argv[1],sys.argv[2],sys.argv[3:],engine=pipeline)
+--- /dev/null
++++ b/portal11.cpp
+@@ -0,0 +1,91 @@
++// Conservative *rejection* by disconnected cells. Each edge of the optimistic
++// graph must have an opening in a necessary, robot-inscribed-ball free space.
++// Cost and geometry depend on resolution, not map name or precomputed labels.
++#include "solid11.cpp"
++namespace mf11 {
++struct Portal {
++ Scene &s;
++ double rad,extent;
++ int H,W;
++ struct Item{int i,j;uint64_t mask;};
++ std::vector<Item> kernel;
++ int64_t reached=0,edges=0,comparisons=0;
++ Portal(Scene&scene):s(scene),H(s.rows),W(s.cols){
++  Poly body(int(s.body.size()));body.reset(s.body,Pose{});
++  // An inscribed disc around the reference centre stays in the footprint.
++  rad=-body.disc({0,0},0.).d;
++  extent=(safe+rad-1.e-7)/s.r+(s.discs?.5:0.);
++ }
++ bool useful()const{
++  // Fall back to no negative decision whenever the proof is inapplicable.
++  return rad>1.e-7 && std::isfinite(extent) && extent>=1. && extent<=48.;
++ }
++ void precompute(){
++  int b=int(std::ceil(extent))+1;
++  for(int i=-b;i<=b;i++)for(int j=-b;j<=b;j++){
++   // Horizontal portal [0,1] x {0}. Occupied cell [j,j+1] x [i,i+1].
++   double w=s.discs?0.:.5,dx=i+.5,dy=j+.5,x=std::max(0.,std::abs(dx)-w);
++   if(x>=extent) continue;
++   uint64_t mask=0;
++   for(int k=0;k<64;k++){
++    // Closed subinterval is contained in one convex expanded entity as soon
++    // as both endpoints lie strictly inside it. No midpoint sampling proof.
++    double y=std::max(0.,std::abs((k+.5)/64.-dy)+.5/64.-w);
++    if(x*x+y*y<extent*extent-1.e-11)mask|=uint64_t(1)<<k;
++   }
++   if(mask)kernel.push_back({i,j,mask});
++  }
++ }
++ bool pass(int r,int c,bool vertical){
++  uint64_t covers=0;
++  ++edges;
++  for(auto m:kernel){
++   int y=r+(vertical?m.j:m.i),x=c+(vertical?m.i:m.j);
++   if(y>=0&&x>=0&&y<H&&x<W&&s.grid[y*W+x]){
++    comparisons++;
++    covers|=m.mask;
++    if(covers==~uint64_t(0))return false;
++   }
++  }
++  return true;
++ }
++ int can_connect(Pose p,Pose q,int cap){
++  if(!useful())return -1;
++  auto cell=[&](Pose z){
++   V x=s.toLocal(z.p-s.origin.p);
++   int c=int(std::floor(x.x/s.r)),r=int(std::floor(x.y/s.r));
++   if(r<0||c<0||r>=H||c>=W)return -1;
++   return r*W+c;
++  };
++  int first=cell(p),last=cell(q);
++  if(first<0||last<0)return -1;
++  if(first==last)return 1;
++  precompute();
++  std::vector<unsigned char> seen(H*W);
++  std::vector<int> open;
++  open.push_back(first);seen[first]=1;
++  for(size_t i=0;i<open.size();++i){
++   int a=open[i],r=a/W,c=a%W;
++   if(++reached>cap)return -2;
++   for(int j=0;j<4;j++){
++    int y=r+Lattice::dy[j],x=c+Lattice::dx[j];
++    if(y<0||x<0||y>=H||x>=W)continue;
++    int dest=y*W+x;
++    if(seen[dest]||s.grid[dest])continue; // extent >= 1 covers even corners.
++    if(pass(std::max(r,y),std::max(c,x),r==y)){
++     if(dest==last)return 1;
++     seen[dest]=1;open.push_back(dest);
++    }
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int portal11(Scene*s,const Pose*p,int cap,double*info){
++ if(s->rows<=0||s->cols<=0||s->r<=0||!p[0].valid()||!p[1].valid())return -1;
++ Portal graph(*s);
++ int ok=graph.can_connect(p[0],p[1],cap);
++ info[0]=graph.rad;info[1]=graph.extent;info[2]=graph.reached;info[3]=graph.edges;info[4]=graph.comparisons;
++ return ok;
++}
+--- /dev/null
++++ b/portal11.py
+@@ -0,0 +1,51 @@
++"""Portal screen. A positive path in this optimistic graph never authorizes motion."""
++from solid11 import *
++test11=ct.CDLL(str(OUT/'portal11.so')).portal11
++test11.argtypes=[P,P,I,P]
++test11.restype=I
++def screen(s,ends,cap=20000):
++ x=arr(ends);v=np.zeros(5)
++ if x.shape!=(2,3)or not np.isfinite(x).all():raise ValueError('finite endpoint pair required')
++ code=test11(s.handle,ptr(x),cap,ptr(v))
++ return code,dict(portal_code=code,ball=v[0],extent=v[1],portal_cells=int(v[2]),portal_edges=int(v[3]),portal_pairs=int(v[4]))
++def test():
++ import shapely as sh
++ from feasibility11 import optimistic
++ pin();rng=np.random.default_rng(1136001)
++ rows=[]
++ for i in range(240):
++  discs=i%2==1
++  a=rng.uniform(size=(31,37))<.1
++  a[0]=a[-1]=True;a[:,0]=a[:,-1]=True
++  a[1:12,1:12]=False;a[-12:-1,-12:-1]=False
++  g=Grid(a,.17,[3.,-1.,rng.uniform(-np.pi,np.pi)],discs).setup()
++  name=['jackal','circle','asym','rect','long','hook','L','U'][i//2%8]
++  p=np.c_[g.world(np.array([[6,6],[24,30]])),rng.normal(size=2)]
++  body=partition(name)[0]
++  assert g.distances(body,p).min()>=SAFE
++  s=Solid(body,g)
++  code,v=screen(s,p)
++  if code==-1:continue
++  a=sh.Polygon(body)
++  assert a.contains(sh.Point(0.,0.))
++  assert abs(a.boundary.distance(sh.Point(0.,0.))-v['ball'])<1.e-10
++  # An independent fine over-cover should normally agree. If optimistic
++  # coarse labels still join, test finer bins. Failure to separate is not
++  # evidence against a path. No bins can be used to authorize a success.
++  f=9 if g.discs else 8
++  lab,_,_,_=optimistic(g,body,f);u,w=lab(p)
++  if code==0 and u==w:
++   lab,_,_,_=optimistic(g,body,25 if g.discs else 24);u,w=lab(p)
++  rows.append(dict(trial=i,name=name,discs=int(discs),fine_disconnected=int(u!=w),**v))
++ assert len(rows)>100 and any(r['portal_code']==0 for r in rows)
++ write(OUT/'portal_tests.csv',rows)
++ print('random',collections.Counter((r['portal_code'],r['fine_disconnected'])for r in rows),flush=True)
++ g,data=load(('nav',0,'circle'));s=Solid(partition('circle')[0],g)
++ out=[]
++ for m,sc in data:
++  at=time.perf_counter()
++  c,v=screen(s,sc[1][[0,-1]])
++  out.append(dict(uid=key(m),ms=1000*(time.perf_counter()-at),**v))
++ write(OUT/'portal_nav.csv',out)
++ print('nav',collections.Counter(x['portal_code']for x in out),np.mean([x['ms']for x in out]))
++if __name__=='__main__':test()

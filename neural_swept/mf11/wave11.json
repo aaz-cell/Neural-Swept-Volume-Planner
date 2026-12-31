@@ -1,0 +1,14 @@
+{
+ "version":"11.59",
+ "seed":115903,
+ "budget_ms":500,
+ "methods":{
+  "dev":["axial","heap","bucket","lift"],
+  "original":["axial","heap","bucket","lift","hybrid"],
+  "unseen":["axial","bucket","lift"],
+  "sealed":["axial","heap","bucket","lift"],
+  "ros2":["axial","hybrid"]
+ },
+ "anchors":{"primary":"bucket","control":"heap","previous":"axial"},
+ "note":"Identical graph, masks, f and tie keys for heap/bucket. Hybrid uses fine16 only on maps with cell width below .4m. Same physical geometry and all-pose verification. Total deadline from endpoints. Replays are vetoes only."
+}

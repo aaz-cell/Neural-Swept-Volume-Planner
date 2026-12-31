@@ -1,0 +1,13 @@
+{
+ "version":"11.100",
+ "population":"Thirty previously used MAPF bitmaps that were new in 11.84. This is a new query crossover on known maps, not a new-map claim. Never used for neural fitting.",
+ "scenario":"even-4",
+ "rows":20,
+ "selection":"Take evenly spaced indices after dropping duplicate unordered endpoint pairs for each bitmap in 11.84 and, where used, in 11.91 and 11.96. Keep all selected rows including invalid endpoints or a safe route.",
+ "cell_m":[1.0,0.8],
+ "bodies":["rect","bay11"],
+ "bay11":[[-0.40,-0.30],[0.40,-0.30],[0.40,-0.14],[0.06,-0.14],[0.06,0.12],[0.40,0.12],[0.40,0.30],[-0.40,0.30]],
+ "pairing":"Same endpoint indices and input shape heading for both bodies and resolutions. Identical hull, concave front notch in bay11. Metrics by scale and matched first failure block. A match of endpoint indices alone is not a match of the local support problem.",
+ "caveats":"Physical resolution is an assumption. Safety margin and robot metres fixed, timing as in MF10, thus speed, desired path length and geometric room change jointly.",
+ "nfiles":30
+}

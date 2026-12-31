@@ -1,0 +1,9 @@
+{
+ "version": "11.85",
+ "scope": "Diagnostic only. Existing development group, no performance tuning, no changes to the frozen measurements.",
+ "seed": 118501, "split": "pilot", "raw": 300, "cap_ms": 1000,
+ "action": "gate", "review": "archive", "measures": ["identity", "shift", "rotate", "yaw_lift", "cycle", "subdivide"],
+ "translation": [-20.0,20.0], "samples": 129,
+ "hypothesis": "Transporting a verified solution to an equivalent physical representation preserves its safety and dynamics certificate. Solving again may alter a path because the step metric, ties and discrete decisions need not commute with that representation.",
+ "control": "No search or rounding when transporting. Compare independent GEOS and integer recertification. Report changed outcomes in either direction. Point evaluations cannot establish safety."
+}

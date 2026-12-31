@@ -1,0 +1,152 @@
+--- a/late11.sh
++++ b/late11.sh
+@@ -62,10 +62,11 @@
+  pinned junction_test "$F/test_junction11.py"
+  pinned junction_inputs "$F/junction11.py" freeze
+  pinned junction "$F/junction11.py" run report
++ pinned uniform "$F/uniform11.py" run report
+  pinned resource_check "$F/resource11.py" check
+  pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
+-  'original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
++  'original uniform_original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
+   'junction junction_window' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
+--- a/reader11.py
++++ b/reader11.py
+@@ -150,6 +150,9 @@
+     if preview:
+         blocks=[("oneclock_dev","开发组  ·  界面自测","gate B2",327,GATE),SETS[2],SETS[8],SETS[10]]
+     else:
++        if (out/"uniform_original.csv").is_file():
++            blocks.append(("uniform_original","复测  ·  全部基线共享覆盖树","gate B2",3050,
++                           GATE+" · 验证均采用共享时间分割，原始主表另列"))
+         if (out/"junction_window.csv").is_file():
+             n=sum(r["front"]=="repair" for r in rows(out/"junction/tasks.csv"))
+             blocks.append(("junction_window","新端点  ·  转弯补救","swing centred",n,
+--- /dev/null
++++ b/uniform11.json
+@@ -0,0 +1,50 @@
++{
++  "version": "11.92",
++  "tag": "uniform_original",
++  "pairing": "Original 3050 MF10 repair windows, all six historic controls and both geometric solvers, identically timed shared continuous predicates with independent replay. Same algorithms as oneclock_original. This is a second measurement with different validation costs. Preserve the first clock, never pick the best of either.",
++  "hypothesis": "If geometry is the main bottleneck, the advantage should persist when all historical solvers are given the shared independent threshold check. Check at base as well as gate. Do not bundle support changes into fixed-support results.",
++  "start": 119201,
++  "ms": 35,
++  "n": 3050,
++  "methods": [
++    "B2",
++    "B3",
++    "B5",
++    "C0",
++    "C5",
++    "C6",
++    "base",
++    "gate"
++  ],
++  "primary": [
++    [
++      "gate",
++      "B2"
++    ],
++    [
++      "gate",
++      "B5"
++    ],
++    [
++      "gate",
++      "C6"
++    ],
++    [
++      "gate",
++      "base"
++    ],
++    [
++      "base",
++      "B2"
++    ],
++    [
++      "base",
++      "B5"
++    ],
++    [
++      "base",
++      "C6"
++    ]
++  ],
++  "clock": "oneclock11.execute(...,verification='shared'), separate veto, all attempts inside one budget, all families, deterministic per-UID method permutation. New supplementary contrast family separate from previously evaluated studies."
++}
+--- /dev/null
++++ b/uniform11.py
+@@ -0,0 +1,58 @@
++"""Supplementary shared-predicate timing. Do not replace the first timing table."""
++from functools import partial
++import json
++from pathlib import Path
++import sys
++from oneclock11 import SPEC, execute, startup, paired11, control
++from protocol import OUT, read, write, group
++
++TEST = json.loads(Path(__file__).with_suffix('.json').read_text())
++tag=TEST['tag']
++
++def run():
++    methods=TEST['methods']
++    if methods != SPEC['methods'] or TEST['ms']!=SPEC['cap_ms']:
++        raise ValueError('changed original comparison')
++    startup(methods)
++    solve=partial(execute,verification='shared')
++    paired11.compare(tag,'original',False,methods,TEST['ms'],TEST['start'],solve,
++                     control,stamp=TEST,population=TEST['n'])
++
++def report():
++    from late_report11 import record
++    import inference11
++    record(tag,TEST['primary'])
++    tests=inference11.compute(tag,TEST['primary'])
++    largest=0.
++    for i,r in enumerate(sorted(tests,key=lambda s:s['cluster_p'])):
++        largest=max(largest,r['cluster_p']*(len(tests)-i))
++        r['cluster_holm']=min(1.,largest)
++    root=OUT/'tables'/tag
++    write(root/'map_signs.csv',tests)
++    # This check links measurements, not costs. Do not interpret cross-run
++    # differences as the isolated effect of a new predicate (see together11).
++    origin={(v['method'],v['uid']):v for v in read(OUT/'oneclock_original.csv')}
++    status=[]
++    for v in read(OUT/(tag+'.csv')):
++        k=v['method'],v['uid']
++        w=origin.pop(k)
++        if any(w[t]!=v[t]for t in ('name','map','dataset','front')):
++            raise ValueError(k)
++        a,b=bool(int(v['success'])),bool(int(w['success']))
++        status.append(dict(method=k[0],uid=k[1],accepted=int(a),both=int(a and b),
++                  same=int(a and b and w['coef_sha']==v['coef_sha']),
++                  rescued=int(a and not b),lost=int(b and not a),
++                  timed=int(a!=b and 'timeout' in (w['reason'],v['reason'])),
++                  former_reason=w['reason'],current_reason=v['reason']))
++    if origin or len(status)!=len(TEST['methods'])*TEST['n']:
++        raise ValueError('not the same workload')
++    write(root/'link.csv',status)
++    counts=[dict(method=m,n=len(rows),**{key:sum(r[key]for r in rows)for key in
++            ('accepted','both','same','rescued','lost','timed')})
++            for (m,),rows in sorted(group(status,'method').items())]
++    write(root/'link_counts.csv',counts)
++    print('uniform',[(v['method'],v['accepted'])for v in counts],flush=True)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'run':run,'report':report}[op]()
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -88,7 +88,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

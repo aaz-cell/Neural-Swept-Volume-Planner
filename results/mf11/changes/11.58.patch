@@ -1,0 +1,371 @@
+--- /dev/null
++++ b/angle11.cpp
+@@ -0,0 +1,210 @@
++// Position projections of the *same* turn graph. Every accepted graph edge
++// must use its concrete heading's continuous mask. No learned collision gate.
++#include "solid11.cpp"
++namespace mf11 {
++struct AngleWave: Lattice {
++ using Clock=std::chrono::steady_clock;
++ static constexpr int INF=1000000000;
++ static constexpr unsigned none=1u<<31;
++ static constexpr int ring=64;
++ unsigned conflict[10][8];
++ std::vector<uint32_t> neighborhoods;
++ int rotcost,lifted=0,first=0,fail_step=-1,retries=0,axis_nodes=0,project_nodes=0,heading_nodes=0;
++ Clock::time_point tick;
++ double limit;
++ AngleWave(Scene& s, double sec):Lattice(s,1,8,s.origin.a),neighborhoods(area,none),limit(sec) {
++   tick=Clock::now();
++   rotcost=int(std::round(12.*std::max(.14,.7*s.radius)*tau/(8*s.r)));
++   for(auto& row:conflict)for(auto& v:row)v=none;
++ }
++ bool cancelled()const{return std::chrono::duration<double>(Clock::now()-tick).count()>limit;}
++ using Path=std::vector<std::pair<int,int>>;
++ unsigned mask(int mov,int a) {
++   auto& value=conflict[mov][a]; if(value!=none)return value;
++   value=0;
++   for(auto [i,j]:price(a,mov,0,0).cells)value|=1u<<(5*(i+2)+j+2);
++   return value;
++ }
++ unsigned neighborhood(int u) {
++   auto &z=neighborhoods[u];if(z!=none)return z;
++   int y=u/nc,x=u%nc;
++   z=0;
++   if(x>=2&&y>=2&&x+2<nc&&y+2<nr){
++    for(int i=0;i<5;++i) {
++     auto m=&s.grid[u+(i-2)*nc-2];
++     z|=(m[0]|(m[1]<<1)|(m[2]<<2)|(m[3]<<3)|(m[4]<<4))<<(5*i);
++    }
++   }else {
++    for(int j=0;j<5;++j)for(int i=0;i<5;++i){
++     int r=y+j-2,c=x+i-2;
++     if(r<0||r>=nr||c<0||c>=nc||s.grid[r*nc+c])z|=1u<<(5*j+i);
++    }
++   }
++   return z;
++ }
++ bool legal(int pos,int a,int j){
++   ++tested;return !(neighborhood(pos)&mask(j,a));
++ }
++ bool possible(int pos,int j){
++   for(int a=0;a<8;++a)if(legal(pos,a,j))return true;
++   return false;
++ }
++ int movement(int a,int b)const{
++   for(int j=0;j<8;++j)if(a/nc+dy[j]==b/nc&&a%nc+dx[j]==b%nc)return j;
++   return -1;
++ }
++ // For a fixed projected path minimize unit turns. Any optimal local turn
++ // subsequence is simple on the eight-cycle, hence monotone with <=7 edges.
++ bool orient(Path& path){
++   using Row=std::array<int,8>;
++   std::vector<Row> shift(path.size());
++   Row cost,next;
++   cost.fill(INF);cost[0]=0;
++   for(int i=0;i<int(path.size());++i){
++    int p=path[i].first;
++    next=cost;shift[i].fill(0);
++    for(int a=0;a<8;++a) if(cost[a]<INF) {
++     for(int sign:{-1,1}) for(int k=1;k<8;++k) {
++      int old=(a+sign*(k-1)+8)%8;
++      if(!legal(p,old,sign==1?8:9))break;
++      int value=(old+8+sign)%8;
++      if(next[value]>cost[a]+k) {
++       next[value]=cost[a]+k;shift[i][value]=sign*k;
++      }
++     }
++    }
++    if(i+1<int(path.size())){
++     int d=movement(p,path[i+1].first);
++     if(d<0)return false;
++     for(int a=0;a<8;++a)if(next[a]<INF&&!legal(p,a,d))next[a]=INF;
++    }else for(int j=1;j<8;++j)next[j]=INF;
++    cost=next;
++    if(*std::min_element(cost.begin(),cost.end())==INF){fail_step=i;return false;}
++   }
++   Path answer;int a=0;
++   for(int i=int(path.size())-1;i>=0;--i){
++    int p=path[i].first;
++    answer.emplace_back(p,a);
++    int k=shift[i][a];
++    for(int j=0;j<std::abs(k);++j){
++      a=(a+8-(k>0?1:-1))%8;
++      answer.emplace_back(p,a);
++    }
++   }
++   if(a!=0||answer.size()!=path.size()+size_t(cost[0]))return false;
++   std::reverse(answer.begin(),answer.end());path.swap(answer);
++   return true;
++ }
++ // 0=fixed, 1=union of heading projections, 2=full graph.
++ // Quantized cost units: cardinal 12, diagonal 17. Consistent octile
++ // potential plus unavoidable turns; each insertion is <= 34 keys ahead.
++ int astar(int src,int dst,Path& path,int kind){
++   const int states=area*(kind==2?8:1);
++   path.clear();
++   std::vector<int> parent(states,-1),distance(states,INF);
++   std::vector<unsigned char> closed(states);
++   std::array<std::vector<int>,ring> buckets;
++   int gx=dst%nc,gy=dst/nc;
++   auto h=[&](int x,int y,int a) {
++     int u=std::abs(x-gx),v=std::abs(y-gy);
++     return std::max(u,v)*12+std::min(u,v)*5+rotcost*std::min(a,8-a);
++   };
++   int f=h(src%nc,src/nc,0),open=1;
++   buckets[f%ring].push_back(src);distance[src]=0;
++   int touched=0;
++   while(open){
++    auto &bucket=buckets[f%ring];
++    if(bucket.empty()){++f;continue;}
++    int v=bucket.back();bucket.pop_back();--open;
++    if(closed[v])continue;
++    int u=v%area,a=v/area,x=u%nc,y=u/nc;
++    if(distance[v]+h(x,y,a)!=f)return -3;
++    if(v==dst){
++     for(;v>=0;v=parent[v])path.emplace_back(v%area,v/area);
++     std::reverse(path.begin(),path.end());
++     return distance[dst]+1;
++    }
++    closed[v]=1;
++    ++expanded;++touched;
++    if(kind==0)++axis_nodes;
++    else if(kind==1)++project_nodes;
++    else ++heading_nodes;
++    if((touched&511)==0&&cancelled())return -1;
++    int pref=parent[v]<0?-1:movement(parent[v]%area,u);
++    int maxj=kind==2?10:8;
++    // On equal f use stack order to continue straight when possible.
++    for(int t=0;t<maxj+(pref!=-1);++t){
++     int j=t==maxj?pref:t;if(t==pref)continue;
++     int xx=x+dx[j],yy=y+dy[j];
++     if(xx<0||xx>=nc||yy<0||yy>=nr)continue;
++     int b=(a+8+(j==8)-(j==9))%8;
++     int w=b*area+yy*nc+xx;
++     int g=distance[v]+(j<4?12:j<8?17:rotcost);
++     if(closed[w]||g>=distance[w])continue;
++     if(!(kind==1?possible(u,j):legal(u,a,j)))continue;
++     int key=g+h(xx,yy,b);
++     if(key<f||key>=f+ring)return -3;
++     parent[w]=v;distance[w]=g;buckets[key%ring].push_back(w);++open;
++    }
++   }
++   return 0;
++ }
++ int route(int src,int dst,int mode,Pose*out,int capacity,double*info){
++  if(!use_stencils||rotcost<=0||2*rotcost>=ring)return -2;
++  int result=0;
++  Path path;
++  if(mode==0||mode==1){
++    result=astar(src,dst,path,0);if(result>0)first=1;
++  }
++  if(result==0&&(mode==1||mode==2)){
++    result=astar(src,dst,path,1);
++    if(result<=0)return result;
++    if(orient(path))lifted=1;
++    else {++retries;result=0;}
++  }
++  if(!result)result=astar(src,dst,path,2);
++  if(result<=0)return result;
++  if(int(path.size())>capacity)return -2;
++  int cost=0;
++  for(int i=0;i<int(path.size());++i){
++   auto [u,a]=path[i];
++   if(i){
++    auto [v,b]=path[i-1];
++    int j=movement(v,u);
++    if(u==v){j=a==(b+1)%8?8:a==(b+7)%8?9:-1;}
++    else if(a!=b)return -3;
++    if(j<0||!legal(v,b,j))return -3;
++    cost+=j<4?12:j<8?17:rotcost;
++   }
++   out[i]=pose(u/nc,u%nc,a);
++  }
++  if(path.front()!=std::make_pair(src,0)||path.back()!=std::make_pair(dst,0))return -3;
++  info[9]=cost;
++  return int(path.size());
++ }
++};
++}
++extern "C" int angle11(Scene*s,int sy,int sx,int gy,int gx,int mode,Pose*out,int capacity,double sec,double*info) {
++ if(!s || s->discs || s->r<.4 || s->radius+safe+1.e-6>=1.5*s->r||
++    s->rows<=0||s->cols<=0||double(s->rows)*s->cols>6.e6||
++    sy<0||gy<0||sy>=s->rows||gy>=s->rows||sx<0||gx<0||sx>=s->cols||gx>=s->cols||
++    mode<0||mode>3)return -2;
++ AngleWave h(*s,sec);
++ int r=h.route(sy*s->cols+sx,gy*s->cols+gx,mode,out,capacity,info);
++ info[0]=h.expanded;info[1]=h.tested;info[2]=h.prepriced;info[3]=h.first;
++ info[4]=h.lifted;info[5]=h.retries;info[6]=h.axis_nodes;info[7]=h.project_nodes;info[8]=h.heading_nodes;info[10]=h.fail_step;
++ return r;
++}
++// Test-only explicit sparse graph. Use Lattice's original unpacked predicate
++// and a separate shortest-path reference to catch indexing/cost/phase errors.
++extern "C" int angle_edges11(Scene*s,uint8_t*out){
++ if(s->rows>64||s->cols>64||s->discs)return -2;
++ Lattice h(*s,1,8,s->origin.a);
++ if(!h.use_stencils)return -2;
++ for(int a=0;a<8;++a)for(int i=0;i<s->rows;++i)for(int j=0;j<s->cols;++j)
++   for(int d=0;d<10;++d) {
++     int y=i+Lattice::dy[d],x=j+Lattice::dx[d];
++     *out++=x>=0&&x<s->cols&&y>=0&&y<s->rows&&h.allows(i,j,a,d);
++   }
++ return 0;
++}
+--- /dev/null
++++ b/angle11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.58",
++ "seed":115802,
++ "budget_ms":500,
++ "models":"Coarse cell centers. 12/17 axial and diagonal edge prices and rounded rotation prices. Actual yaw path must be recovered. Unchanged independent continuous release gates.",
++ "methods":{"dev":["axial","bucket","lift","union","full"]},
++ "primary":[["bucket","axial"],["lift","bucket"],["union","lift"],["full","union"]]
++}
+--- /dev/null
++++ b/angle11.py
+@@ -0,0 +1,136 @@
++"""11.58. Cheaper search on the unchanged heading graph. Alternate front only.
++A projection witness is never a plan: recover all angles or re-enter the full graph.
++"""
++from integer11 import route as common_route, paired11, audit_route, Plan, check_map as _map
++from route11 import AxialMap
++from front11 import *
++from tiles11 import attempt
++from bracket11 import C as TILES
++from flow11 import limits
++module=ct.CDLL(str(OUT/'angle11.so'))
++engine=module.angle11
++engine.restype=I
++engine.argtypes=[P]+[I]*5+[P,I,D,P]
++edge_test=module.angle_edges11
++edge_test.argtypes=[P,P];edge_test.restype=I
++KEYS=('expanded','graph_edges','stencils','fixed_found','lifted','retried','flat_nodes','projected_nodes','full_nodes','price','fail_step')
++MODES=['bucket','lift','union','full']
++
++def graph(s,task,kind,cap):
++    p=np.empty((65536,3));values=np.zeros(len(KEYS))
++    code=engine(s.handle,*task[1],*task[2],MODES.index(kind),ptr(p),len(p),max(0.,cap*.001),ptr(values))
++    if code==-3:raise RuntimeError('inconsistent cost bucket or lift')
++    return code,p[:code].copy() if code>0 else None,dict(zip(KEYS,map(int,values)))
++
++def one(g,task,name,k,cap,sol):
++    tic=now()
++    s=Solid(partition(name)[0],g,gate=2)
++    ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
++    if s.query(ep,.1)[:,DIST].min()<SAFE:return finish(s,g,None,None,ep,collections.Counter(),'endpoint',tic,cap,sol)
++    code,p,info=graph(s,task,k,cap-ms(tic))
++    stats=collections.Counter(info)
++    stats['front_ms']=ms(tic)
++    if code<2:return finish(s,g,None,None,ep,stats,{-2:'limit',-1:'timeout',0:'front',1:'zero_length'}[code],tic,cap)
++    p[:,2]=np.unwrap(p[:,2])
++    p=compact(p)
++    c,t=profile(p)
++    stats.update(dict(n=len(t),turns=int((abs(np.diff(p[:,2]))>1.e-8).sum()),fit_ms=ms(tic)-stats['front_ms']))
++    return finish(s,g,c,t,ep,stats,'ok',tic,cap,sol)
++
++def measure(g,task,name,k,cap):
++    start=now()
++    _map(g)
++    if k=='axial' or g.discs or g.r<.4 or 1.5*g.r<=np.linalg.norm(partition(name)[0],axis=1).max()+.091 or g.a.size>6.e6:
++        r,p=common_route(g,task,name,'axial',cap)
++        r.update(eligible=0 if k!='axial' else None)
++    elif np.array_equal(task[1],task[2]):
++        r,p=dict(eligible=1,success=0,reason='zero_length',queries=0,audit_ms=0.,wrong=0),None
++    else:
++        angle=AxialMap(g)
++        total=collections.Counter()
++        stages={}
++        p=None
++        R=np.max(np.linalg.norm(partition(name)[0],axis=1))
++        for phase in TILES['frontends']:
++            sol={}
++            left=cap-ms(start)
++            if left<=0:break
++            if phase=='turn':
++                r=one(angle,task,name,k,left,sol)
++            else:
++                level=TILES[phase]
++                if R+.090001>=g.r*(1-1/level['phase']):continue
++                r=attempt(angle,task,name,level['phase'],level['angles'],level['joint'],left,sol)
++            selected=phase
++            for key in ('queries','poses','pairs','front_ms','graph_edges','expanded','stencils','verify_ms','audit_ms','area_checks','fit_ms','splits'):
++                total[key]+=r.get(key,0)
++            stages.update({key:r[key]for key in KEYS[3:] if key in r})
++            stages[phase+'_why']=r['reason']
++            if r['reason']!='front':break
++        if not stages:return dict(success=0,ms=ms(start),reason='timeout',queries=0,audit_ms=0.,wrong=0),None
++        r.update(total)
++        r.update(stages,eligible=1,selected=selected,independent_inside=total['audit_ms'],integer_ms=total['audit_ms'],audit_ms=0.)
++        if r['success']:
++            c,t=sol['c'],sol['t']
++            assert r['integer_code']==1 and r['lower']>=SAFE and r['wrong']==0
++            valid,bounds=limits(c,t)
++            if not(valid==1).all():r.update(success=0,reason='continuous_limits')
++            else:
++                r.update(derivative_upper=bounds[:,1].max())
++                p=Plan(c,t)
++    elapsed=ms(start)
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    return r,p
++
++def explicit(s,task):
++    from scipy.sparse.csgraph import dijkstra
++    from scipy.sparse import coo_matrix
++    H,W=s.mask.shape;v=np.zeros((8,H,W,10),np.uint8)
++    assert edge_test(s.handle,ptr(v))==0
++    a,y,x,d=v.nonzero()
++    row=(a*H+y)*W+x
++    Y=y+np.array([0,0,1,-1,1,1,-1,-1,0,0])[d]
++    X=x+np.array([1,-1,0,0,1,-1,1,-1,0,0])[d]
++    A=(a+np.array([0]*8+[1,-1])[d])%8
++    col=(A*H+Y)*W+X
++    turn=int(np.floor(.5+12*max(.14,.7*s.radius)*np.pi/4/s.r))
++    weights=np.array([12]*4+[17]*4+[turn,turn])[d]
++    n=8*H*W
++    matrix=coo_matrix((weights,(row,col)),shape=(n,n)).tocsr()
++    st,dst=[int(np.ravel_multi_index(j,s.mask.shape))for j in task[1:3]]
++    return [dijkstra(matrix[:u,:u],indices=st)[dst] for u in (H*W,n)]
++
++def test():
++    pin()
++    rng=np.random.default_rng(115801)
++    rows=[]
++    for i in range(168):
++        g0=rng.random((13,15))<rng.uniform(.11,.38)
++        task=(i,[2,1],[10,13],0.)
++        g0[:4,:4]=False;g0[-4:,-4:]=False
++        name=('rect','U','L','long','hook','circle','jackal')[i%7]
++        g=Grid(g0,[.62,1.,1.15][i//7%3],[rng.uniform(-40,40),2.6,rng.uniform(-8,8)]).setup()
++        b=partition(name)[0];s=Solid(b,g,gate=2)
++        flat,total=explicit(s,task)
++        for k in MODES:
++            code,p,extra=graph(s,task,k,10000.)
++            assert code>=0 and (code>0)==bool(np.isfinite(total)),(k,code,i,total)
++            if code>0:
++                assert extra['price']>=total
++                if k=='full' or (k=='bucket' and not np.isfinite(flat)):assert extra['price']==total
++                if k in ('bucket','lift') and np.isfinite(flat):assert extra['price']==flat
++                p[:,2]=np.unwrap(p[:,2])
++                c,t=profile(compact(p))
++                why,v=full_audit(g,b,c,t,p[[0,-1]])
++                if why!='ok':raise AssertionError((i,k,why))
++            rows.append(dict(try_id=i,method=k,found=code>0,opt=total,fixed=flat,**extra))
++    print('cases',len(rows),'found',sum(i['found']for i in rows),'lifts',sum(i['lifted']for i in rows),'fallbacks',sum(i['retried']for i in rows))
++    write(OUT/'angle_tests.csv',rows)
++def run(split):
++    spec=json.loads(Path(__file__).with_suffix('.json').read_text())
++    paired11.compare('angle_'+split,split,True,spec['methods'][split],spec['budget_ms'],spec['seed'],measure,audit_route,stamp=spec)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        else:run(k)
+--- /dev/null
++++ b/build_angle.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/angle11.cpp" -o "$O/angle11.so.tmp"
++mv "$O/angle11.so.tmp" "$O/angle11.so"

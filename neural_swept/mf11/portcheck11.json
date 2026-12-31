@@ -1,0 +1,17 @@
+{
+  "version": "11.160",
+  "purpose": "Independent time obstruction with a portal graph. Search from the initial pose through adjacent tile components with a lower bound on all transition lengths. An apparent path can only fail to exclude, never confirm feasibility.",
+  "selection": "The four fixed-duration exclusions and spatially constructive cases on their maps. Include start and end poses exactly as stored. Use a marker in the U recess within 89.9 mm of material.",
+  "marker_U": [
+    0,
+    -0.0101
+  ],
+  "heading_bins": 128,
+  "xy_bins": 24,
+  "portal_bins": 8,
+  "ticks": 1048576,
+  "seed": 121600,
+  "ceiling_m": 82,
+  "max_speed_ceil_per_100000": 125001,
+  "padding_micrometres": 10000
+}

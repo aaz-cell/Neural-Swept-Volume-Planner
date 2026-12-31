@@ -1,0 +1,14 @@
+{
+ "version":"11.132",
+ "hypothesis":"Can frozen witness construction and strict topology tests reduce the unclassified tail on the second laser endpoint cohort, including the two newly registered footprints? No changes to the original online decision.",
+ "seed":121320,
+ "manifest":"aec36615ecae2d5f82242a31444046720b2c603c6b23a9d020f0d1ea3c1e1bd3",
+ "methods":["detour_joint","gate_joint"],
+ "cap":60000,
+ "contrasts":[["detour_joint","gate_joint"]],
+ "outer":[4,256],
+ "seeds":[[4,192],[8,384]],
+ "local":[[1,16],[2,32]],
+ "local_limit":220000,
+ "scope":"Offline, endpoints first, then independent pairing with the 35 ms and 500 ms programmes, no online success imported from later passes. Warm starts are not shared across tasks. Outer configurations computed once per body and map. For a route, attempt to project the initial box-chain, then contact exchange on the remaining chords. No scores if review is inconclusive."
+}

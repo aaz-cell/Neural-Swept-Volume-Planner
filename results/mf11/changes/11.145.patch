@@ -1,0 +1,75 @@
+--- a/activegraph11.py
++++ b/activegraph11.py
+@@ -53,11 +53,17 @@
+ def attempt(g,task,name,method,cap):
+     return solve(g,task,name,method,cap,selector=policy)
+ 
++def inputs(op):
++    if op=='ipa':
++        from ipa11 import stream as floor_pairs
++        return floor_pairs(True)
++    return stream(True) if op=='laserhold' else cohort(op)
++
+ def run(op,tag_prefix,cfg,routine,*,same_pairs):
+     name=tag_prefix+'_'+op+'_route'
+     paired11.compare(name,op,True,cfg['control'],cfg['wall_ms'],cfg['seed'],routine,audit_route,
+                      stamp=cfg,population=cfg['case_counts'][op],
+-                     source=lambda:(stream(True)if op=='laserhold'else cohort(op)))
++                     source=lambda:inputs(op))
+     report(name,cfg['hypotheses'])
+     audit(name)
+     records=[]
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,7 +45,7 @@
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","ipa_"):
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+     for sub in ("ipa","bonn","laserhold","caliper","slit","strand"):
+         files.extend((o/sub).glob("*.json"))
+--- /dev/null
++++ b/shellgraph11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.145","seed":121450,
++ "question":"Holding graph and all trajectory checks fixed, does subtracting endpoint masks before a turn and clipping by their free-row intersection make full planning faster?",
++ "wall_ms":500,"control":["compact_demand16","compact_shell16","compact_demand32","compact_shell32"],
++ "case_counts":{"ros2":339,"bonn":469,"laserhold":589,"ipa":2059},
++ "hypotheses":[["compact_shell16","compact_demand16"],["compact_shell32","compact_demand32"],["compact_shell32","compact_shell16"]],
++ "scope":"Posterior diagnostic. All initial states retained. No claimed new unseen cohorts. The complete study uses two additional implementations of the same geometric predicates and strict release gates. No changed policy based on an IPA result."
++}
+--- /dev/null
++++ b/shellgraph11.py
+@@ -0,0 +1,18 @@
++"""Exact per-turn work sharing, complete planner. All times include setup."""
++from pathlib import Path
++import sys,json
++from activegraph11 import policy,run
++from guard11 import solve
++from shell11 import shell
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def choose(arm,usage):
++    return policy(arm,usage,options={'shell':shell})
++
++def attempt(g,task,name,method,cap):
++    return solve(g,task,name,method,cap,selector=choose)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        run(op,'shellgraph',S,attempt,same_pairs=S['hypotheses'][:2])
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -104,7 +104,7 @@
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
+             require(geos_ok and integer(row,'integer_code')==1 and row.get('replay_code')=='ok',tag,key,'release gate')
+-        if tag.startswith(('angular_','guard_','laserhold_route','activegraph_','ipa_route')):
++        if tag.startswith(('angular_','guard_','laserhold_route','activegraph_','shellgraph_','ipa_route')):
+             require(row['guard_code']=='ok' and float(row['guard_lower'])>=SAFE and
+                     integer(row,'guard_checks')>=1 and integer(row,'integer_code')==1,
+                     tag,key,'in-clock full-route geometry')

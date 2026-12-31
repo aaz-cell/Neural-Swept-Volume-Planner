@@ -1,0 +1,91 @@
+--- /dev/null
++++ b/bundle11.py
+@@ -0,0 +1,49 @@
++"""Supporting face exchange near non-unique rigid-body contacts."""
++from solid11 import *
++
++def faces(s,c,h,near=.063):
++ if not len(h):return h
++ t=basis(h[:,TIME])
++ p=(t[:,None]@c[h[:,SEG].astype(int)])[:,0]
++ x=np.cos(p[:,2]);y=np.sin(p[:,2])
++ u,v=s.body.T
++ X=x[:,None]*u-y[:,None]*v
++ Y=y[:,None]*u+x[:,None]*v
++ nx,ny=h[:,NX,None],h[:,NY,None]
++ offset=nx*(p[:,0,None]-h[:,OX,None])+ny*(p[:,1,None]-h[:,OY,None])
++ gap=X*nx+Y*ny+offset
++ torque=X*ny-Y*nx
++ # Do not replace an actual nonconvex pocket by an invalid supporting plane.
++ # Nearby vertices are additional linear rows at the same time, never new
++ # distance witnesses or verification certificates.
++ valid=gap.min(1)>=h[:,0]-1e-8
++ mask=(gap<=h[:,0,None]+near)&(abs(torque-h[:,YAW,None])>1e-6)&valid[:,None]
++ i,j=np.nonzero(mask)
++ if not len(i):return h
++ # The two most different yaw moments suffice at exact ties. For near ties
++ # this is a working set, not a convexification theorem.
++ take=np.zeros_like(mask)
++ for sign in (-1.,1.):
++  k=np.where(mask,sign*torque,-np.inf).argmax(1)
++  take[np.arange(len(k)),k]=True
++ i,j=np.nonzero(mask&take)
++ a=h[i].copy();a[:,0]=gap[i,j];a[:,YAW]=torque[i,j]
++ a[:,BX]=p[i,0]+X[i,j];a[:,BY]=p[i,1]+Y[i,j]
++ return np.vstack((h,a))
++
++def test():
++ g=Grid(np.array([[0,0,0],[0,0,1],[0,0,0]],bool),1).setup()
++ s=Solid(partition('rect')[0],g)
++ q=np.array([[1.505,1.5,0.]]*3)
++ t=np.ones(2);c=coeff(q,t)
++ h=s.query(q[1],.12);h[:,SEG]=0;h[:,TIME]=1.
++ assert h[0,ENTITY]==5
++ z=faces(s,c,h,near=.001)
++ assert min(z[:,YAW])<-.29 and max(z[:,YAW])>.29
++ for yaw in [-1.,1.]:
++  step=1e-6*np.array([.1,.05,yaw])
++  real=s.query(q[1]+step,.12)[0,0]
++  pred=min(z[:,0]+z[:,[NX,NY,YAW]]@step)
++  assert abs(real-pred)<1e-10,(real,pred)
++ print("parallel support derivatives match both one-sided distances")
++if __name__=='__main__':test()
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -11,7 +11,7 @@
+   return propose(s,q,t,method,stat,trace)
+  raise KeyError(method)
+ def settings(method):
+- if method=='base':return 'none'
++ if method in ('base','face','reserve','corridor'):return 'none'
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose')):return method
+  raise ValueError(method)
+@@ -72,7 +72,17 @@
+    if ms(start)>conf.cap:why='timeout';break
+    tic=now()
+    if J is None:J=control(t)
+-   c,a=step(c,t,J,s,h,conf,j=j)
++   local=conf
++   if conf.name in ('fast_corridor','fast_reserve') and j>=3:
++    # Retain 90 mm acceptance. In narrow gaps trade surplus reserve for
++    # feasibility and limit yaw/translation change to reduce switching.
++    local=replace(conf,target=.094,trust=.065)
++   if conf.name in ('fast_face','fast_corridor'):
++    from bundle11 import faces
++    raw=len(h)
++    h=faces(s,c,h)
++    st['face_rows']+=len(h)-raw
++   c,a=step(c,t,J,s,h,local,j=j)
+    st['qp_ms']+=ms(tic)
+    st['constraints']+=len(h);st['steps']+=1
+    for k in ('inner','active','rows'):st[k]+=a[k]
+@@ -84,7 +94,7 @@
+  if dt>conf.cap:why='timeout'
+  result=dict(ms=dt,over=max(0.,dt-conf.cap),reason=why,success=int(why=='ok'),wrong=0,audit_ms=0.,
+   queries=queries,area_lower=lo,area_upper=hi,**counts,
+-  **{k:st[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
++  **{k:st[k] for k in 'steps face_rows constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
+  if why=='ok':
+   tic=now()
+   outcome,v=audit(g,sc,c)

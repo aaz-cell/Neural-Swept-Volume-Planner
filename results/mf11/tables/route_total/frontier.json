@@ -1,0 +1,18 @@
+{
+  "rate_mean": [
+    "reserveshiftflow",
+    "still",
+    "turn"
+  ],
+  "rate_mean_p95_audit": [
+    "reserveshiftflow",
+    "still",
+    "turn"
+  ],
+  "rate_with_audit": [
+    "halt",
+    "reserveshiftflow",
+    "still",
+    "turn"
+  ]
+}

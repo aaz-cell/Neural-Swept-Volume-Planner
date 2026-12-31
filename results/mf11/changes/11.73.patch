@@ -1,0 +1,214 @@
+--- /dev/null
++++ b/build_fringe.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fno-fast-math -ffp-contract=off -shared -fPIC "$F/fringe11.cpp" -o "$O/fringe11.so.tmp"
++mv "$O/fringe11.so.tmp" "$O/fringe11.so"
+--- /dev/null
++++ b/fringe11.cpp
+@@ -0,0 +1,80 @@
++// Independent rasterization of exactly the same outer approximation as
++// overgrid11. Intersect shifted intervals of empty cells before joining levels.
++#include "overgrid11.cpp"
++namespace overgrid {
++struct Arc { int start,end; };
++struct Sparse: Levels {
++ std::vector<std::vector<Arc>> free_runs;
++ int factor;
++ explicit Sparse(const unsigned char*m,int h,int w,int f):Levels(h*f,w*f),free_runs(h),factor(f) {
++   for(int y=0;y<h;y++){
++     int start=-1;
++     for(int x=0;x<=w;++x) {
++       if(x<w && !m[size_t(y)*w+x]){
++         if(start==-1)start=x;
++       }else if(start>=0){
++         free_runs[y].push_back({start*f,x*f});
++         start=-1;
++       }
++     }
++   }
++ }
++ Cuts add(const std::vector<Link>& stamp,int yaw) {
++    Cuts index(H+1);
++    std::vector<Arc> before,after;
++    for(int y=0;y<H;y++){
++       index[y]=static_cast<int>(runs.size());
++       before=free_runs[y/factor];
++       for(const auto&e:stamp) {
++          if(before.empty())break;
++          int row=y+e.y;
++          if(row<0||row>=H){before.clear();break;}
++          const auto& target=free_runs[row/factor];
++          after.clear();
++          // For every [x+e.a, x+e.b) the full shifted run must be
++          // contained in one free interval [l,h), including the last pixel.
++          size_t i=0,j=0;
++          while(i<before.size()&&j<target.size()) {
++            int a=target[j].start-e.a,b=target[j].end-e.b+1;
++            int left=std::max(before[i].start,a),right=std::min(before[i].end,b);
++            if(left<right)after.push_back({left,right});
++            bool first=before[i].end<=b,last=b<=before[i].end;
++            i+=first;j+=last;
++          }
++          before.swap(after);
++       }
++       for(auto v:before)runs.push_back({yaw,y,v.start,v.end,int(runs.size())});
++       if(y>0)merge_rows(index[y-1],index[y],index[y],int(runs.size()));
++    }
++    index[H]=int(runs.size());
++    return index;
++ }
++};
++int compressed(const double*b,int n,const unsigned char*m,int H,int W,double cell,int f,int k,int*out,int cap,Int*info) {
++ if(n<3||!b||!m||!out||!info||cap<1||cap>150000000||H<=0||W<=0||cell<.01||cell>.15||f<1||f>16||
++    k<8||k>1024||H>20000||W>20000)throw Invalid{};
++ Sparse graph(m,H,W,f);
++ auto size=mul(exact(cell),1,f);
++ Levels::Cuts first,last;
++ info[0]=grid;info[1]=0;
++ for(int a=0;a<k;++a){
++   auto index=graph.add(stencil(b,n,k,a,size,info),a);
++   if(!a)first=index;
++   else graph.adjacent(index,last);
++   last.swap(index);
++   if(graph.runs.size()>size_t(cap))return -2;
++ }
++ graph.adjacent(last,first);
++ int count=graph.runs.size();
++ for(int i=0;i<count;++i){
++    const auto& rec=graph.runs[i];
++    out[5*i]=rec.yaw;out[5*i+1]=rec.y;out[5*i+2]=rec.start;
++    out[5*i+3]=rec.end;out[5*i+4]=graph.find(i);
++ }
++ return count;
++}
++}
++extern "C" int fringe11(const double*b,int n,const unsigned char*m,int H,int W,double r,
++                    int f,int k,int*out,int cap,proof::Int*info){
++ try{return overgrid::compressed(b,n,m,H,W,r,f,k,out,cap,info);}catch(...){return -1;}
++}
+--- /dev/null
++++ b/fringe11.py
+@@ -0,0 +1,120 @@
++"""11.73. Bound the fine-grid gap without approximating blocked matter as points."""
++from overgrid11 import *
++from time import perf_counter
++interval=ct.CDLL(str(OUT/'fringe11.so')).fringe11
++interval.argtypes=volume.argtypes
++interval.restype=I
++
++def sparse(g,b,f,k,cap):
++    assert g.origin[2]==0 and not g.discs and sh.Polygon(b).is_valid
++    if not interior(b,[0.,0.]):assert Q(.08001)<Q(9,100) and interior(b,[0.,-.08001])
++    occ=np.ascontiguousarray(g.a,np.uint8)
++    b=arr(b)
++    diag=np.zeros(2,np.int64)
++    z=np.empty((cap,5),np.int32)
++    n=interval(b.ctypes.data,len(b),occ.ctypes.data,*g.a.shape,g.r,f,k,z.ctypes.data,cap,diag.ctypes.data)
++    if n<0:raise ValueError(('bad dimensions',n,f,k,cap))
++    return z[:n],diag
++
++def check():
++    shapes()
++    rng=np.random.default_rng(117301)
++    result=[]
++    invalid=arr(partition('U')[0])
++    assert not interior(invalid,[0.,0.]) and not interior(invalid,[0.,-.08001])
++    try:sparse(Grid(np.zeros((10,10),bool),.05),invalid,1,64,1000)
++    except AssertionError:pass
++    else:raise ValueError('invalid reference point accepted')
++    for method in (build,lambda g,b,f,k:sparse(g,b,f,k,1000)):
++        try:method(Grid(np.zeros((10,10),bool),.05),arr(partition('L')[0]),1,32)
++        except ValueError:pass
++        else:raise ValueError('degenerate clearance budget accepted')
++    for i in range(84):
++        name=['rect','chisel11','recess11','L','hook','circle','jackal'][i%7]
++        b=arr(partition(name)[0])
++        f=i%4+1
++        k=[64,96,128][i%3]
++        pitch=.05 if k==64 else .065
++        occ=rng.random((35,42))<rng.choice([.0,.005,.01,.03,.2])
++        g=Grid(occ,pitch).setup()
++        ref,counts=build(g,b,f,k)
++        sparse_grid,diag=sparse(g,b,f,k,500000)
++        assert np.array_equal(ref,sparse_grid) and np.array_equal(counts,diag),i
++        result.append(dict(i=i,name=name,f=f,k=k,n=len(ref)))
++    write(OUT/'fringe_tests.csv',result)
++    print('identical run partitions',len(result),sum(x['n'] for x in result))
++def classify(g,b,z,f,k,poses):
++    if any(witness(g,b,q) is not None for q in poses):return 'fixed'
++    def component(q):
++        x,y=[math.floor((Q(r)-Q(o))*f/Q(g.r))for r,o in zip(q[:2],g.origin[:2])]
++        yaw=Q(q[2])
++        a=round(float(yaw)*k/(2*np.pi))
++        assert max(abs(yaw*unit*k-4*a*m)for m in (PI2,PI2+1))<=2*PI2+Q(unit*k,10**8)
++        # Do not convert z[:,0] to a Python list or copy the whole volume.
++        def find(key,j,left=0,right=len(z)):
++            while left<right:
++                mid=(left+right)//2
++                if z[mid,j]<key:left=mid+1
++                else:right=mid
++            return left
++        first,beyond=find(a%k,0),find((a%k)+1,0)
++        low=find(y,1,first,beyond)
++        end=find(y+1,1,first,beyond)
++        for r in z[low:end]:
++            if r[2]<=x<r[3]:return int(r[4])
++        return -1
++    u,v=map(component,poses)
++    return 'separated' if u<0 or u!=v else 'undetermined'
++
++def investigate(f,k):
++    shapes()
++    old={r['uid']:r for r in read(OUT/'overgrid_4_256.csv')}
++    def verified(tags):
++        return {r['uid']for t in tags for r in read(OUT/(t+'_ros2.csv')) if int(r['success'])}
++    local=verified(['runs','cell','cell_diag'])
++    full=verified(['traverse'])
++    output=[]
++    for job in real_jobs():
++        _,key,name,_=job
++        g,tasks=real_map(key)
++        b=arr(partition(name)[0])
++        digest=hashlib.sha256(g.a.tobytes()+g.origin.tobytes()+b.tobytes()+arr([g.r,f,k]).tobytes()).hexdigest()
++        cache=OUT/'fringes'/f'{key}_{name}_{f}_{k}.npz'
++        if cache.exists():
++            with np.load(cache,allow_pickle=False)as saved:
++                assert str(saved['hash'])==digest
++                z=saved['runs'];diag=saved['meta'];seconds=float(saved['sec'])
++        else:
++            start=perf_counter()
++            z,diag=sparse(g,b,f,k,min(150000000,max(1000000,int(3.1*f*k*g.a.shape[0]*2))))
++            seconds=perf_counter()-start
++            memory=io.BytesIO()
++            np.savez_compressed(memory,runs=z,meta=diag,hash=digest,sec=seconds)
++            atomic(cache,memory.getvalue())
++        v=[]
++        for (m,sc),task in zip(prepare_real(job),tasks,strict=True):
++            assert m['id']==task[0]
++            u=m['uid']
++            q=np.c_[g.world(np.asarray(task[1:3])),np.zeros(2)]
++            mode=classify(g,b,z,f,k,q)
++            row=dict(uid=u,name=name,map=key,margin=diag[0]/2**26,runs=len(z),seconds=seconds,route=mode,
++                     route_witness=int(u in full),local_witness=int(u in local))
++            assert mode=='undetermined' or u not in full,(u,mode)
++            if sc is not None:
++                row['local']=classify(g,b,z,f,k,sc[1][[0,-1]])
++                assert row['local']=='undetermined' or u not in local,(u,row)
++            v.append(row)
++            if (f,k)==(4,256):
++                assert all(row.get(key,'')==old[u][key]for key in ('route','local'))
++        print(key,name,len(z),round(seconds,4),*[collections.Counter(r[w]for r in v if w in r) for w in ['route','local']])
++        output.extend(v)
++        del z
++    assert len(output)==len(old)==360
++    write(OUT/f'fringe_{f}_{k}.csv',output)
++    for w in ('route','local'):
++        print(w,collections.Counter(r[w] for r in output if w in r),sum(r[w+'_witness']for r in output))
++if __name__=='__main__':
++    pin()
++    for job in sys.argv[1:]:
++        if job=='test':check()
++        else:investigate(*map(int,job.split(':')))

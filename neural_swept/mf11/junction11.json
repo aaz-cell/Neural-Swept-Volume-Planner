@@ -1,0 +1,19 @@
+{
+ "version":"11.91",
+ "class":"Separate hypothesis test on new queries on seen maps. Never update MAPF-1 or MF10 scores.",
+ "hypothesis":"At narrow crossings a proposal that shifts while rotating can reduce the false negatives of a cell centre graph. The final polynomial still needs every gate inside the original shared 35 ms clock.",
+ "source":"Same locked Moving AI archives as maps2.json. Select every file in maze and warehouse including wide passages. Select 48 equally spaced nonduplicate rows of even-2 per map after removing both orientations of all previously used pairs from even-1. Use all remaining when fewer than 48. No outcome filters.",
+ "names":["rect","U","hook11","fork11"],
+ "fork11":[[-0.495,-0.394],[0.495,-0.394],[0.495,0.394],[0.27,0.394],[0.27,0.01],[0.075,0.01],[0.075,0.245],[-0.06,0.245],[-0.06,-0.15],[-0.255,-0.15],[-0.255,0.394],[-0.495,0.394]],
+ "families":["maze","warehouse"],
+ "rows":48,
+ "tag":"junction_window",
+ "cap":35,
+ "seed":119101,
+ "methods":["B2","C6","gate","centred","swing"],
+ "contrasts":[["swing","gate"],["swing","centred"],["centred","gate"],["swing","B2"],["swing","C6"]],
+ "backend":"Oneclock with shared predicates, append cardinal search only if original search failed before reaching verification. Identical poses, durations, input copies and vetoes. Centred has in-place turns only. Swing adds the four-knot shift. Do not retry an unresolved verifier.",
+ "max_expansions":5000,
+ "subgroups":["map","family","shape","passage width from filename"],
+ "notes":"The same maps were used to find the hypothesis. This is not a new map generalization test. Shapes are fully crossed. No network is retrained here."
+}

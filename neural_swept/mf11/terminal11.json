@@ -1,0 +1,21 @@
+{
+ "version":"11.37",
+ "question":"Can prediction of a certified restart after exhausted local updates reduce geometry pair evaluations without losing >1 percentage point?",
+ "protocol":"35 ms per window including prior 8 updates, conservative disc portals at cell size <=0.5 m, exact frame endpoints, and at most one local reseed.",
+ "candidates":["axis","eight","phase"],
+ "oracle_split":"oracle",
+ "oracle_data":"selection_oracle_summary.csv",
+ "features":"Online QP and contact diagnostics only. Never pass a scene ID, solver label or future search into inference.",
+ "train":[["train",1163,4800],["aug37",37112,4800]],
+ "validation":[["val",1164,1800],["cal37",37113,1800]],
+ "test":[["test37",37114,3600]],
+ "public":{"room":6,"maze":10,"random":10,"street":6,"tasks_each":24,"shapes":["U","long","stair11"],"resolution":1.0,"street_resolution_tag":"_512.map"},
+ "methods":["none","axis","eight","phase","heuristic","random","sel1101","sel1102","sel1103"],
+ "seeds":[1101,1102,1103],
+ "primary":"sel1101",
+ "controls":"Maximize fixed validation success first, then minimize entity pairs. Also compare to all other fixed choices and calibrated single feature heuristic.",
+ "training":"MLP predicts binary strict rescue and log(1+additional pairs) for each of three continuations, with a fourth stop choice. Hyperparameters fixed. CKPT by validation loss. Choose threshold by minimum projected calls at <= 0.3 percent points loss vs fixed validation control.",
+ "inference":"Any unverified outcome is failure. All proposals share one budget. Separate off-clock audit.",
+ "noninferiority":0.01,
+ "qualification":"Prespecified -1pp clustered paired 95% lower bound and >=25% paired query reduction, or >=15% lower runtime. Report all other changes."
+}

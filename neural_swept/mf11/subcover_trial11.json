@@ -1,0 +1,12 @@
+{
+ "version":"11.109",
+ "decision":"In subcover_dev the directional certificate reduced charged exact pairs the most (fixed and inside reconstruction), with identical accepted motions. Use it as primary, and keep the x/y only prefilter as a workload diagnostic. Retain both controls even if slower or cases are lost to time.",
+ "cap":35,
+ "seed":121090,
+ "sizes":{"original":3050,"even4":1496},
+ "arms":["base","box","plane","gate","box_lift","plane_lift"],
+ "contrasts":[["plane","base"],["plane_lift","gate"],["box","base"],["box_lift","gate"]],
+ "clock":"One processor, one limit across repair and all online gates. Archive replay outside with power to veto successes.",
+ "primary":"Charge all exact entity tests, including those used only to choose a separating direction. Also report broad phase work, count in the independent fused and integer routines and extra archival time. Distinguish these counters; do not call one the total amount of computation.",
+ "history":["maze.maze512-1-0.map.2693","maze.maze512-16-9.map.6236","random.random512-25-8.map.1039","street.Denver_1_256.map.686"]
+}

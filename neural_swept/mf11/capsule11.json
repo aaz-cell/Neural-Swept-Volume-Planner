@@ -1,0 +1,17 @@
+{
+ "version":"11.114",
+ "question":"Do the two timing protocols and the feasibility evidence survive a stand-alone replay directly on original map bytes? Test all positive first-window decisions from the two separate trials, including MF9 and MF10. No result or failure denominator is changed by this test.",
+ "pilot":"oneclock_original, original development rows only, plus the corresponding closure witnesses",
+ "full":"primary, later joint check, closure. All solver decisions retained. An identical coefficient+duration digest for the same task requires one standalone check. Never use the verification tool as a planner.",
+ "additional":"A proof has to cover all closed time intervals for each stored quintic piece, the actual polygon, every occupied cell or cylinder, and map exterior. Dynamics, PVA and total duration are checked too. No timing claims. Use original unrounded map coordinates, no preprocessed spatial index.",
+ "methods":{
+    "oneclock_original":["B2","B3","B5","C0","C5","C6","gate","base"],
+    "jointcover_original":["B2_joint","B3_joint","B5_joint","C0_joint","C5_joint","C6_joint","gate_joint","base_joint","refine_wide_joint","gate","base","refine_wide"]
+ },
+ "output":"portable/",
+ "threshold_mm":90,
+ "join_and_time_eps":"0.0000001",
+ "max_depth":20,
+ "motion_ticks_per_metre":100000000000000,
+ "unresolved":"Report separately, never convert unproved tasks into successes."
+}

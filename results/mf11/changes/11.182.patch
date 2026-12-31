@@ -1,0 +1,299 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff','reserve'}:
+-        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms, handoff or reserve')
++    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order'}:
++        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms, handoff, reserve or order')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -20,6 +20,8 @@
+     tags=sorted(TAGS+['uniform_boxes'])
+     if mode=='capacity':
+         tags+=['capacity_original','capacity_even4']
++    if mode=='order':
++        tags=['ordering_fine','ordering_stress']+['order2_'+n for n in ('fine','stress','ros2','bonn','laserhold','ipa')]
+     if mode=='reserve':tags=['reserve_dev','reserve_original','reserve_even5']
+     if mode=='handoff':
+         tags=['referral_dev','referral_original','referral_even4']
+@@ -39,6 +41,10 @@
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+     registered=['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']
++    if mode=='order':
++        registered=['bonn/tasks.csv','laserhold/tasks.csv','ipa/tasks.csv','ipa/grids.csv']
++        for name in ('bonn','laserhold','ipa'):
++            if sha(w/name/'lock.json')!=sha(OUT/name/'lock.json'):raise ValueError(('source mismatch',name))
+     if mode=='reserve':
+         registered+=['even5/tasks.csv']
+         if sha(OUT/'even5/lock.json')!=sha(w/'even5/lock.json'):
+@@ -89,8 +95,9 @@
+     sources=[w/'logs'/'commands.txt',w/'execution.json']
+     if mode in ('references','capacity'):
+         sources+=[w/'tables'/'reference_checks.json',w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256']
+-    if mode in ('jointcover','reserve'):
+-        sources+=[w/'dependencies'/'references.sha256',w/('jointcover_tests.csv' if mode=='jointcover' else 'reserve_tests.csv')]
++    if mode=='order':sources+=[w/'ordering_tests.csv',w/'subset_screen_tests.csv']
++    if mode in ('jointcover','reserve'):sources+=[w/'dependencies'/'references.sha256',w/('jointcover_tests.csv' if mode=='jointcover' else 'reserve_tests.csv')]
++    if mode in ('jointcover','reserve','order'):
+         for tag in tags:
+             checks=table(w/'tables'/tag/'separate_veto.csv')
+             required={x['coef_sha'] for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint') and int(x['success'])}
+@@ -133,7 +140,7 @@
+     for source in sources:
+         atomic(root/source.name,source.read_bytes())
+     for k in tags:
+-        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared','margin_counts','margin_pairs']:
++        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared','margin_counts','margin_pairs','reserve_cause','preview','order']:
+             p=w/'tables'/k/(label+'.csv')
+             if p.exists():atomic(root/k/p.name,p.read_bytes())
+     summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
+@@ -151,7 +158,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff','reserve']:
++    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- a/entry11.py
++++ b/entry11.py
+@@ -117,6 +117,8 @@
+         directional adds a sufficient filter in the optimizer only.
+         high and allow change only the internal geometric buffer. Use with
+         review='joint'. They do not guarantee >90 mm or tracking feasibility.
++        crop, pin and defer change only the order of fine-cell refusal tests.
++        These controls require joint review and whole cells smaller than 0.1 m.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+@@ -125,9 +127,15 @@
+         sc=(name,q,t,np.empty((0,2)))
+         if review in ('deadline','nested','boxes','chords','joint'):
+             from oneclock11 import execute
+-            if strategy not in ('gate','base','batch','detour','directional','high','allow'):
++            if strategy not in ('gate','base','batch','detour','directional','high','allow','crop','pin','defer'):
+                 raise ValueError('unknown local strategy')
+             backend=common
++            if strategy in ('crop','pin','defer'):
++                if review!='joint' or g.discs or g.r>=.1:raise ValueError('joint review of fine whole cells required')
++                if strategy=='crop':
++                    from subset_screen11 import backend
++                else:
++                    from ordering11 import backend
+             if strategy in ('high','allow'):
+                 if review!='joint':raise ValueError('buffer proposals require joint review')
+                 from reserve_qp11 import backend
+--- a/floorwork11.sh
++++ b/floorwork11.sh
+@@ -33,19 +33,7 @@
+  run_one build_bend bash "$F/build_bend.sh"
+  build_latest
+  stage_stencil
+- export MF11_IPA="${MF11_IPA:-$O/raw/ipa-986c1838.tar.gz}"
+- if [[ ! -f "$MF11_IPA" ]];then
+-   if [[ "$MF11_IPA" != "$O/raw/ipa-986c1838.tar.gz" ]];then
+-     echo "Missing specified MF11_IPA file" >&2;return 1
+-   fi
+-   mkdir -p "$O/raw"
+-   run_one ipa_source curl -fLsS --retry 2 --connect-timeout 10 --max-time 240 \
+-    'https://codeload.github.com/ipa320/ipa_coverage_planning/tar.gz/986c18384ed884dadd3bc857cd0c47c13b7d4716' \
+-    --output "$MF11_IPA.part"
+-   mv "$MF11_IPA.part" "$MF11_IPA"
+- fi
+- # Strict SHA-256 is checked on every read, and no archive path is extracted.
+- run_one ipa_inputs "$P" -u "$F/ipa11.py" freeze test
++ prepare_ipa
+  pinned ipa_count "$F/ipa_stats11.py" count
+  for k in window route;do
+    pinned "ipa_$k" "$F/ipa11.py" "$k"
+@@ -71,3 +59,39 @@
+    pinned rooms_extended_targets "$F/targets11.py"
+  fi
+ }
++
++prepare_ipa(){
++ export MF11_IPA="${MF11_IPA:-$O/raw/ipa-986c1838.tar.gz}"
++ if [[ ! -f "$MF11_IPA" ]];then
++   if [[ "$MF11_IPA" != "$O/raw/ipa-986c1838.tar.gz" ]];then
++     echo "Missing specified MF11_IPA file" >&2;return 1
++   fi
++   mkdir -p "$O/raw"
++   run_one ipa_source curl -fLsS --retry 2 --connect-timeout 10 --max-time 240 \
++    'https://codeload.github.com/ipa320/ipa_coverage_planning/tar.gz/986c18384ed884dadd3bc857cd0c47c13b7d4716' \
++    --output "$MF11_IPA.part"
++   mv "$MF11_IPA.part" "$MF11_IPA"
++ fi
++ # Strict SHA-256 is checked on every read, and no archive path is extracted.
++ run_one ipa_inputs "$P" -u "$F/ipa11.py" freeze test
++}
++stage_order(){
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ prepare_bonn
++ run_one laser_new_queries "$P" -u "$F/laserhold11.py" freeze test
++ prepare_ipa
++ pinned order_test "$F/ordering11.py" test fine stress
++ pinned preview_test "$F/subset_screen11.py" test fine stress
++ certify_file_groups axial 'fine ordering_fine order2_fine' 'stress ordering_stress order2_stress'
++ local name
++ for name in ros2 bonn laserhold ipa;do
++  pinned "preview_$name" "$F/subset_screen11.py" "$name"
++  certify_file_groups axial "$name order2_$name"
++ done
++ pinned preview_audits "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned preview_book "$F/verify_book11.py"
++  pinned preview_targets "$F/targets11.py"
++ fi
++}
+--- a/laserwork11.sh
++++ b/laserwork11.sh
+@@ -12,16 +12,7 @@
+  pinned fourth_inputs "$F/even4.py"
+  pinned factorial "$F/factor11.py" test dev original even4
+  certify_file_groups axial 'dev factor_dev' 'original factor_original' 'even4 factor_even4'
+- export MF11_BONN="${MF11_BONN:-$O/raw/2dslam.zip}"
+- if [[ ! -f "$MF11_BONN" ]]; then
+-  if [[ "$MF11_BONN" != "$O/raw/2dslam.zip" ]];then
+-   echo "Missing supplied MF11_BONN file" >&2;return 1
+-  fi
+-  mkdir -p "$O/raw"
+-  run_one archive_bonn curl -fL -C - --retry 3 'https://www.ipb.uni-bonn.de/html/projects/kuang2023ral/2dslam.zip' -o "$MF11_BONN"
+- fi
+- # The reader validates SHA-256 before decoding any archive entry.
+- run_one laser_inputs "$P" -u "$F/bonn11.py" freeze test
++ prepare_bonn
+  pinned laser_open "$F/bonn11.py" window route
+  certify_file_groups axial 'bonn bonn_window bonn_route'
+  run_one laser_outer "$P" -u "$F/bonn_bounds11.py" classify book
+@@ -68,3 +59,16 @@
+    pinned laser_extended_targets "$F/targets11.py"
+  fi
+ }
++
++prepare_bonn(){
++ export MF11_BONN="${MF11_BONN:-$O/raw/2dslam.zip}"
++ if [[ ! -f "$MF11_BONN" ]]; then
++  if [[ "$MF11_BONN" != "$O/raw/2dslam.zip" ]];then
++   echo "Missing supplied MF11_BONN file" >&2;return 1
++  fi
++  mkdir -p "$O/raw"
++  run_one archive_bonn curl -fL -C - --retry 3 'https://www.ipb.uni-bonn.de/html/projects/kuang2023ral/2dslam.zip' -o "$MF11_BONN"
++ fi
++ # The reader validates SHA-256 before decoding any archive entry.
++ run_one laser_inputs "$P" -u "$F/bonn11.py" freeze test
++}
+--- a/late11.sh
++++ b/late11.sh
+@@ -9,6 +9,7 @@
+  pinned entry "$F/test_entry11.py"
+  pinned entry_gate "$F/test_oneclock11.py"
+  pinned buffer_api "$F/test_buffer11.py"
++ pinned order_api "$F/test_local_cut11.py"
+  pinned chord_check "$F/chord11.py" test
+  pinned frame_tests "$F/test_frame11.py"
+  pinned example "$F/example11.py"
+--- a/pack11.py
++++ b/pack11.py
+@@ -48,7 +48,7 @@
+     files.extend([o/"frozen.csv",o/"bracket_audit.csv",o/"portable/evidence/checks.csv",o/"portable/mf10_front.csv",o/"portable/start/checks.csv",o/"portable/after/checks.csv",o/"portable/mf10_public.csv.gz",o/"portable/alias_edge/checks.csv",o/"portable/components/checks.csv",o/"portable/transition/checks.csv"])
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","order","reserve_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+     for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","even5","tables/before","tables/exposure","tables/after"):
+         files.extend((o/sub).glob("*.json"))
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -146,6 +146,7 @@
+  jointcover) stage_data;stage_train;stage_jointcover;;
+  lasers) stage_data;stage_train;stage_lasers;;
+  rooms) stage_data;stage_train;stage_rooms;;
++ order) stage_data;stage_order;;
+  reserve) stage_data;stage_train;stage_reserve;;
+  handoff) stage_data;stage_train;stage_handoff;;
+  full|complete)
+@@ -161,5 +162,6 @@
+    stage_handoff
+    stage_reserve_history
+    stage_reserve
++   stage_order
+   fi;;
+ esac
+--- a/reader11.py
++++ b/reader11.py
+@@ -219,6 +219,10 @@
+         for stem, title, methods, n, note in [
+             ("ipa_window", "室内布局  ·  首窗", "detour_joint base_joint", 1775, GATE),
+             ("ipa_route", "室内布局  ·  整路", "compact_demand16 compact_diagonal", 2059, FULL),
++            ("order2_ros2","检查次序  ·  ROS 2 地图","crop_joint detour_joint",169,GATE+" · 使用原图和相同优化约束"),
++            ("order2_bonn","检查次序  ·  Bonn 首批","crop_joint detour_joint",415,GATE+" · 使用原图和相同优化约束"),
++            ("order2_laserhold","检查次序  ·  Bonn 新查询","crop_joint detour_joint",556,GATE+" · 使用原图和相同优化约束"),
++            ("order2_ipa","检查次序  ·  IPA","crop_joint detour_joint",1775,GATE+" · 每个视图共享物理结构，按布局聚类"),
+             ("reserve_original", "附加净空  ·  原首窗", "high_joint gate_joint", 3050, GATE+" · 仍按 90 mm 计成功，额外余量审计另见 margin_counts.csv"),
+             ("reserve_even5", "附加净空  ·  第五组新查询", "high_joint gate_joint", 1572, GATE+" · 同图不同端点。额外余量仅事后核验"),
+             ("referral_original", "点验后补救  ·  原首窗", "resume reset", 3050, GATE+" · C6 与补救共享八步。gate 另允许窗内重构"),
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|reserve|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff reserve complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|reserve|order|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff reserve order complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+--- /dev/null
++++ b/test_local_cut11.py
+@@ -0,0 +1,41 @@
++"""Restrict the optional filters to validated map types. None may allow a plan."""
++import numpy as np
++from unittest.mock import patch
++from entry11 import World, footprint
++from protocol import OUT,write
++from test_entry11 import refused
++
++def test():
++    name=footprint([[-.25,-.22],[.25,-.22],[.25,.22],[-.25,.22]])
++    a=np.zeros((200,248),bool)
++    # The straight trajectory collides, the obstacle can be passed laterally.
++    a[76:79,116:121]=True
++    q=np.linspace([2.,4.,0.],[9.,4.,0.],11)
++    t=np.full(10,2.6)
++    source=World(a,.05)
++    large=World(a,.1)
++    circles=World(a,.05,cylinders=True)
++    a[80,40]=True
++    blocked=World(a,.05)
++    rows=[]
++    for policy in ['pin','defer','crop']:
++        kw=dict(strategy=policy,review='joint')
++        for w in (large,circles):
++            refused(w.repair,name,q,t,**kw)
++        refused(source.repair,name,q,t,strategy=policy)
++        for w,expect in ((source,True),(blocked,False)):
++            sol=w.repair(name,q,t,cap_ms=1200.,**kw)
++            assert bool(sol.stats['success'])==(sol.plan is not None)==expect
++            if expect:
++                assert not sol.plan.coefficients.flags.writeable
++                assert sol.stats['integer_code']==1 and sol.stats['veto_code']=='ok'
++                with patch('jointcover11.combined',return_value=('unresolved',{})):
++                    reject=w.repair(name,q,t,cap_ms=1200.,**kw)
++                    assert reject.plan is None and reject.stats['reason']=='veto_unresolved'
++            rows.append(dict(policy=policy,**sol.stats))
++            expired=w.repair(name,q,t,cap_ms=1.e-9,**kw)
++            assert not expired.stats['success']and expired.plan is None
++    write(OUT/'ordered_api_tests.csv',rows)
++    print('review/crop API checks',len(rows))
++
++if __name__=='__main__':test()

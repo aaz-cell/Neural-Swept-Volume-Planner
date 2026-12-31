@@ -1,0 +1,298 @@
+--- a/close11.sh
++++ b/close11.sh
+@@ -6,3 +6,7 @@
+  printf '%s joint_%s\n' "$(date -u +%FT%TZ)" "$split"
+  taskset -c "$cpu" "$P" -u "$F/bracket11.py" "$split" >> "$O/logs/joint_$split.log" 2>&1
+ done
++for split in original unseen;do
++ printf '%s cross_%s\n' "$(date -u +%FT%TZ)" "$split"
++ taskset -c "$cpu" "$P" -u "$F/cross11.py" "$split" >> "$O/logs/cross_$split.log" 2>&1
++done
+--- /dev/null
++++ b/cross11.py
+@@ -0,0 +1,130 @@
++"""Factorial ablation. Same QP, duration, knot support and verification gates.
++Geometry used to propose rows and access to a failed proof are separate switches.
++A point-only proposal can never bypass the closed-region gate.
++"""
++from repair11 import *
++from trial11 import check_lock
++from run11 import summary
++STYLES=('proxy','proxy_cut','solid','solid_cut','escalate')
++
++def cross(g,sc,style,cap=35.,trace=None):
++ start=now()
++ assert style in STYLES
++ name,q,t,o=sc
++ config=cfg('fast_base')
++ b=partition(name)[0];s=Solid(b,g,gate=1)
++ proposal=s if style.startswith('solid') else Solid(b,dots=o,gate=1)
++ feedback=style.endswith('_cut') or style=='escalate'
++ v=collections.Counter()
++ c=coeff(q,t)
++ cache=np.empty((0,13));J=None
++ why='endpoint' if min(s.query(q[[0,-1]],.1)[:,0])<SAFE else ''
++ lo=hi=None
++ if not why:
++  for j in range(config.steps+1):
++   if ms(start)>cap:why='timeout';break
++   tic=now()
++   status,w,score,_=s.check(c,t)
++   v['area_ms']+=ms(tic);v['area_checks']+=1
++   why={-2:'invalid',-1:'unresolved',0:'witness',1:'ok'}[status]
++   if trace is not None:trace.append(dict(i=j,c=c.copy(),t=t.copy(),w=w.copy(),code=status))
++   if status==-2:break
++   tic=now()
++   h=contacts(proposal,c,t,config.band,config.bins,config.neighbors,config.refine,config.merge)
++   if len(cache):h=np.vstack((h,refresh(s,c,cache)))
++   v['events_ms']+=ms(tic)
++   ready=np.min(h[:,0],initial=config.band)>=SAFE
++   # An actual point pass is measured at all proposed terminations, including
++   # the last step. The true-area test has already been run on that same c.
++   if ready or status==1 or j==config.steps:
++    tic=now()
++    passed,cost=points(sc,c);v['point_calls']+=cost;v['point_ms']+=ms(tic)
++    v['point_checks']+=1
++    if passed:
++     if v['point_ok']==0:
++      v['first_leak']=int(status==0);v['first_pending']=int(status<0)
++     v['point_ok']+=1;v['point_leak']+=int(status==0)
++    if status==1:
++     lo,hi=score[:2]
++     tic=now();valid=valid_dynamics(c,t);v['dyn_ms']+=ms(tic)
++     if not valid:why='dynamics'
++     elif not passed:why='point_unresolved'
++     break
++   if j==config.steps:break
++   if ready:
++    # The no-feedback control stops when its proxy is clear and the full
++    # verifier disagrees. Every other operation is the same in the four arms.
++    if not feedback or w[ENTITY]==-10:break
++    if style=='escalate' and proposal is not s:
++     v['proxy_queries']=proposal.counts()['pairs'];proposal=s
++     v['escalations']+=1
++     tic=now()
++     h=contacts(s,c,t,config.band,config.bins,config.neighbors,config.refine,config.merge)
++     v['events_ms']+=ms(tic)
++    h=np.vstack((w,h));v['new_witness']+=1
++    cache=np.vstack((w,cache[~((cache[:,SEG]==w[SEG])&(abs(cache[:,TIME]-w[TIME])<1.e-3))]))[:16]
++   if not len(h):break
++   if trace is not None:trace[-1]['h']=h.copy()
++   if ms(start)>cap:why='timeout';break
++   tic=now()
++   if J is None:J=control(t)
++   c,info=step(c,t,J,s,h,config,j=j)
++   v['qp_ms']+=ms(tic)
++   v['steps']+=1;v['constraints']+=len(h);v['active']+=info['active']
++   if info['step_norm']<1.e-9:why='stalled';break
++ if proposal is not s:v['proxy_queries']=proposal.counts()['pairs']
++ elapsed=ms(start)
++ if elapsed>cap:why='timeout'
++ counts=s.counts()
++ r=dict(reason=why,success=int(why=='ok'),wrong=0,ms=elapsed,audit_ms=0.,over=max(0.,elapsed-cap),
++  queries=counts['pairs']+int(v['proxy_queries'])+int(v['point_calls']),area_lower=lo,area_upper=hi,
++  **counts,**{k:v[k] for k in 'point_checks point_calls proxy_queries point_ok point_leak first_leak first_pending steps area_ms area_checks events_ms qp_ms point_ms dyn_ms new_witness constraints active escalations'.split()})
++ if r['success']:
++  tic=now();other,values=audit(g,sc,c)
++  r.update(values,audit_ms=ms(tic))
++  if other!='ok':r.update(reason='audit_'+other,success=0,wrong=int(other in ('witness','independent')))
++ return r,c if r['success'] else None
++
++def inputs(split):
++ if split=='unseen':
++  from bracket11 import heldout,cache,load_new
++  for i,job in enumerate(heldout()):
++   g,_=load_new(job)
++   yield i,g,cache(job)
++  return
++ allowed={e['uid'] for e in read(OUT/'frozen.csv') if e['front']=='repair' and (split=='original' or e['dev']=='1')}
++ for i,j in enumerate(old.spec()):
++  if split=='dev' and j[0]=='barn' and j[1]%5!=2:continue
++  g,data=load(j)
++  yield i,g,[(dict(m,uid=key(m)),sc)for m,sc in data if key(m) in allowed]
++def run(split):
++ check_lock()
++ assert split in ('dev','original','unseen')
++ cpu=pin();tag='cross_'+split;root=OUT/tag
++ cfgpath=root/'settings.json'
++ config=dict(split=split,cap=35.,steps=8,cpu=cpu,styles=list(STYLES))
++ if cfgpath.exists():assert json.loads(cfgpath.read_text())==config
++ dump(cfgpath,config)
++ rows=[];warm=False
++ for i,g,cases in inputs(split):
++  path=root/f'{i}.csv'
++  if not path.exists():
++   out=[]
++   for m,sc in cases:
++    if sc is None:continue
++    if not warm:
++     for k in STYLES:cross(g,sc,k)
++     warm=True
++    for k in np.random.default_rng(113300+i*100+int(m['id'])).permutation(STYLES):
++     r,c=cross(g,sc,k)
++     assert r['steps']<=8 and (c is not None)==bool(r['success'])
++     if c is not None:assert r['lower']>=SAFE and r['point_ok'] and r['ms']<=35.
++     out.append(dict(uid=m['uid'],method=str(k),dataset=m['dataset'],map=m['map'],name=m['name'],**r))
++   write(path,out)
++  rows.extend(read(path))
++  if i%25==0 or i>=300:print(i,len(rows),flush=True)
++ assert len(rows)==len(STYLES)*{'dev':327,'original':3050,'unseen':833}[split]
++ write(OUT/(tag+'.csv'),rows)
++ summary(rows)
++if __name__=='__main__':
++ for split in sys.argv[1:]:run(split)
+--- /dev/null
++++ b/replay11.py
+@@ -0,0 +1,152 @@
++"""Third checker for the rest-to-rest alternate front end. No calls to the
++native planner, its Taylor certificate, or MF10's temporal sampler. Uses the
++chord error of each swept edge on a monotone progress interval.
++"""
++from protocol import *
++import shapely as sh
++
++def clearance(grid,geom):
++ lo=sh.bounds(geom)
++ d=np.minimum(lo[:,:2],grid.size-lo[:,2:]).min(1)
++ if len(grid.ij):
++  x,v=grid.tree.query_nearest(geom,return_distance=True,all_matches=False)
++  assert len(x[0])==len(geom) and len(np.unique(x[0]))==len(geom)
++  d[x[0]]=np.minimum(d[x[0]],v-(grid.r/2 if grid.discs else 0.))
++ if not np.isfinite(d).all():raise ValueError('invalid geometry')
++ return d
++
++def vertices(g,body,p):
++ a=p[:,2]-g.origin[2];co=np.cos(a);si=np.sin(a)
++ B=np.stack((co,-si,si,co),axis=1).reshape(-1,2,2)
++ return body@B.transpose(0,2,1)+g.local(p[:,:2])[:,None,:]
++def check(g,body,c,t,ep,depth=17):
++ if not np.isfinite(c).all() or len(t)<1 or not np.all(np.isfinite(t)&(t>0)):raise ValueError('invalid plan')
++ assert c.shape==(len(t),6,3)
++ power=c*t[:,None,None]**np.arange(6)[None,:,None]
++ # Reconstruct the exact nominal curve from the start and cubic term.
++ # Sum of power-coefficient norms bounds discrepancy everywhere on [0,1].
++ p=power[:,0];v=.1*power[:,3]
++ R=np.max(np.linalg.norm(body,axis=1))
++ resid=power[:,1:].copy()
++ resid[:,2:]-=np.array([10.,-15.,6.])[None,:,None]*v[:,None,:]
++ bound=(np.linalg.norm(resid[:,:,:2],axis=2)+R*abs(resid[:,:,2])).sum(1)+3.e-8
++ assert np.max(bound)<1e-6
++ ends=np.vstack((p[0],power[-1].sum(0)))
++ assert np.max(abs(ends[:,:2]-ep[:,:2]))<1.e-7 and np.max(abs(np.exp(1j*(ends[:,2]-ep[:,2]))-1))<1.e-7
++ mismatch=0.
++ for a in range(3):
++  factor=np.ones(6)
++  for j in range(a):factor*=np.arange(6)-j
++  b=(power*factor[None,:,None]/t[:,None,None]**a)
++  e=b.sum(1);u=b[:,a]
++  mismatch=max(mismatch,np.max(abs(e[:-1]-u[1:]),initial=0.))
++  if a:mismatch=max(mismatch,max(abs(u[0])),max(abs(e[-1])))
++ assert mismatch<1.e-7
++ # Check continuous dynamic extrema of the rest profile; include residuals.
++ ratios=[]
++ for j,T in [(1,1.875),(2,10/np.sqrt(3.))]:
++  k=np.arange(1,6)
++  h=k if j==1 else k*(k-1)
++  for r,D in enumerate([(1.25,1.55),(2.1,4.5)]):
++   main=np.linalg.norm(v[:,:2],axis=-1) if not r else abs(v[:,2])
++   err=np.linalg.norm(resid[:,:,:2],axis=-1) if not r else abs(resid[:,:,2])
++   ratios.append(max(((T*main+err@h)/t**j+1.e-9)/D[j-1]))
++ assert max(ratios)<1.
++ lo=np.inf
++ calls=0;arcs=0
++ left=p;right=p+v
++ for d in range(depth+1):
++  x=vertices(g,body,left);y=vertices(g,body,right)
++  pts=np.concatenate([x,y],axis=1)
++  pad=bound+R*np.square(left[:,2]-right[:,2])/8
++  val=clearance(g,sh.convex_hull(sh.multipoints(pts)))-pad
++  calls+=len(left)
++  near=val<SAFE
++  if near.any():
++   # Initial interiors plus the swept boundary suffice to rule out
++   # containment at a later time. Enclose the ruled chord of EACH edge.
++   a=x[near];b=y[near]
++   box=np.stack((a,b,np.roll(a,1,axis=1),np.roll(b,1,axis=1)),axis=2)
++   solids=sh.convex_hull(sh.multipoints(box.reshape(-1,4,2)))
++   edges=clearance(g,solids).reshape(len(a),len(body)).min(1)
++   start=clearance(g,sh.polygons(a))
++   val[near]=np.minimum(edges,start)-pad[near]
++   calls+=len(a)+len(solids);arcs+=len(a)
++  ok=val>=SAFE
++  lo=min(lo,val[ok].min(initial=np.inf))
++  if ok.all():return dict(code='proved',lower=lo,checked=calls,levels=d,n=len(t),arcs=arcs,join=mismatch,upper_dynamic=max(ratios))
++  mid=(left[~ok]+right[~ok])*.5
++  witness=clearance(g,sh.polygons(vertices(g,body,mid)))
++  calls+=len(mid)
++  if np.any(witness+bound[~ok]<SAFE):return dict(code='witness',checked=calls)
++  if len(mid)>50000:break
++  left,right=np.vstack((left[~ok],mid)),np.vstack((mid,right[~ok]))
++  bound=np.tile(bound[~ok],2)
++ return dict(code='unresolved',checked=calls)
++
++def test():
++ from front11 import profile
++ # Rectangle with identical valid start/end orientation separated by pi.
++ # A small cell touched exclusively by the middle of the turn.
++ a=np.zeros((60,60),bool);a[40,30]=1
++ g=Grid(a,.05).setup()
++ b=partition('long')[0]
++ p=np.array([[1.5,1.5,0.],[1.5,1.5,np.pi]])
++ c,t=profile(p)
++ assert min(g.distances(b,p))>SAFE
++ assert check(g,b,c,t,p)['code']=='witness'
++ assert check(g,b,c,t,p,depth=0)['code']=='witness'
++ a[:]=False;a[43,30]=1
++ g=Grid(a,.05).setup()
++ d=check(g,b,c,t,p)
++ assert d['code']=='witness'
++ a[:]=False;a[46,30]=1
++ g=Grid(a,.05).setup()
++ assert check(g,b,c,t,p,depth=0)['code']=='unresolved'
++ assert check(g,b,c,t,p)['code']=='proved'
++ # A small rectangle in the notch, inside the convex hull, must not
++ # become an obstacle through convexification during the final replay.
++ g=Grid(np.zeros((150,150),bool),.02)
++ g.a[75,75]=True;g.setup()
++ p=np.array([[1.50,1.40,0.],[1.48,1.41,0.]])
++ c,t=profile(p)
++ d=check(g,partition('U')[0],c,t,p)
++ assert d['code']=='proved' and d['arcs']>0,d
++ print('rest profile independent sweep: hidden rotation, undecided and concave clearance checks OK')
++def rerun(split):
++ from bracket11 import scenes
++ tag='joint_'+split
++ root=OUT/tag
++ table=OUT/'replay'/tag
++ v=read(OUT/(tag+'.csv'))
++ expected={r['uid']:[] for r in v}
++ for row in v:expected[row['uid']].append(row)
++ out=[]
++ for idx,g,parts in scenes(split):
++  file=table/f'{idx}.csv'
++  if not file.exists():
++   rows=[]
++   with np.load(root/f'accepted_{idx}.npz',allow_pickle=False) as store:
++    for m,task in parts:
++     ep=np.c_[g.world(np.array(task[1:3])),np.full(2,np.pi/2 if g.discs else g.origin[2])]
++     body=partition(m['name'])[0]
++     bound=clearance(g,sh.polygons(vertices(g,body,ep))).min()
++     assert (bound<SAFE)==(m['front']=='endpoint'),m['uid']
++     for r in expected[m['uid']]:
++      if r['success']!='1':continue
++      c=store[r['record']+'_c'];t=store[r['record']+'_t']
++      assert r['coef_sha']==hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++      st=time.perf_counter()
++      diag=check(g,body,c,t,ep)
++      rows.append(dict(uid=m['uid'],method=r['method'],dataset=m['dataset'],name=m['name'],map=m['map'],sha=r['coef_sha'],ms=1000*(time.perf_counter()-st),**diag))
++   write(file,rows)
++  out.extend(read(file))
++  if idx%40==0:print(idx,len(out),flush=True)
++ target={(r['uid'],r['method'],r['coef_sha']) for r in v if r['success']=='1'}
++ assert target=={(r['uid'],r['method'],r['sha']) for r in out} and len(target)==len(out)
++ write(OUT/f'interval_{split}.csv',out)
++ print(split,len(out),collections.Counter(r['code']for r in out))
++ assert all(x['code']=='proved' for x in out)
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ for x in sys.argv[1:]:rerun(x)

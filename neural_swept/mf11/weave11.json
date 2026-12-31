@@ -1,0 +1,15 @@
+{
+ "version":"11.130",
+ "hypothesis":"Residual violations cluster on a few chords. Can new contact constraints alone fix the sampled fit, or does locally inserting rest knots before correction help more?",
+ "scope":"Only unresolved strand path proposals. Paired by source graph and original UID, no running-clock or out-of-distribution claim.",
+ "seed":121300,
+ "target":0.09020,
+ "coarse_target":0.09065,
+ "cutoff":0.035,
+ "halo":4,
+ "max_extra":5,
+ "passes":5,
+ "steps":100,
+ "trust":0.08,
+ "methods":["retain","insert"]
+}

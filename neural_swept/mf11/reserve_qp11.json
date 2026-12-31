@@ -1,0 +1,15 @@
+{
+ "version":"11.176",
+ "hypothesis":"A shared bounded reduction of an extra geometric buffer inside the proposal QP can preserve the nominal 90 mm success of gate_joint while raising its verified 20 mm supplementary reserve. Test against the simpler constant-buffer variant and the wider L-BFGS proposal. No change to any verification rule.",
+ "budget_ms":35,
+ "seed":121760,
+ "buffer_m":0.138,
+ "floor_m":0.094,
+ "coupling":0.25,
+ "justification":"Same internal 138 mm target as existing L-BFGS wide; 94 mm fallback floor as the walls correction. The 1/4 common relaxation coefficient makes one metre of shared deficit cost as much as four metres of a normalized motion component before saturation. It is not a physical disturbance model.",
+ "methods":["gate_joint","refine_wide_joint","high_joint","allow_joint"],
+ "contrasts":[["allow_joint","gate_joint"],["high_joint","gate_joint"],["allow_joint","high_joint"],["allow_joint","refine_wide_joint"],["high_joint","refine_wide_joint"]],
+ "safety":"All methods run from identical initial conditions. Prove 90 mm before recording any success. Recheck the exact archive for greater margins without allowing retries or deciding the primary metric from the archive.",
+ "additional":"The primary reserve effect is at 20 mm beyond nominal. Use 5 mm as descriptive secondary, all remaining cutoffs as sensitivity. Original tasks are diagnostic. No use of even-5 labels to choose a setting. Test 1 pp non-inferiority at nominal clearance and report map clustering.",
+ "trial":["dev","original","even5"]
+}

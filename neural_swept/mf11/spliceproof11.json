@@ -1,0 +1,8 @@
+{
+ "version":"11.134",
+ "hypothesis":"Restore continuous yaw in the lifted box chain and recover local witnesses by signed projection; many missing local trajectories need simultaneous rotation and translation. Keep every fixed endpoint, allowed speed, acceleration, clearance, and total window time.",
+ "budget":"offline only; none of the resulting rows enter any planning or repair rate",
+ "rates":[1.25,2.1,1.55,4.5],
+ "guard":1.001, "seed":121340,
+ "sample":"Both refinement levels, all .132 open windows and routes. Preserve unsolved cases for analysis. Test both levels even if the first one is successful."
+}

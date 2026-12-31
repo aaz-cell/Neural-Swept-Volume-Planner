@@ -1,0 +1,306 @@
+--- /dev/null
++++ b/build_rowrequest.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/rowrequest11.cpp" -o "$O/rowrequest11.so.tmp"
++mv "$O/rowrequest11.so.tmp" "$O/rowrequest11.so"
+--- /dev/null
++++ b/rowrequest11.cpp
+@@ -0,0 +1,177 @@
++// MF11.139. Same quotient as phase11. Materialise orientation templates and
++// eroded rows only on first access. Use physical (yaw,row,column) order
++// rather than allocation order for ties; no change to the priority policy.
++#include "phase11.cpp"
++#include <deque>
++#include <tuple>
++namespace mf11::stripes {
++struct Band {
++ int offset=-1;
++ Row r;
++ template<class Fn>
++ void each(int lo,int hi,Fn fn)const{
++   auto it=std::lower_bound(r.begin(),r.end(),lo,[](Span s,int x){return s.hi<=x;});
++   for(;it!=r.end()&&it->lo<hi;++it)
++      fn(offset+int(it-r.begin()),std::max(it->lo,lo),std::min(it->hi,hi));
++ }
++ int find(int x)const{
++   int id=-1;
++   each(x,x+1,[&](int i,int,int){id=i;});
++   return id;
++ }
++};
++
++struct Demand:Plane{
++ using Table=std::vector<std::vector<Link>>;
++ // Deque references into the discovered state set survive lazy insertion.
++ std::deque<Node> labels;
++ std::vector<Band> memo;
++ std::vector<Table> masks;
++ Row tmp;
++ int nmasks=0;
++ int nrows=0;
++ Demand(Scene&world,int f,int a,double seconds)
++    :Plane(world,f,a,seconds),memo(size_t(k)*2*h),masks(k*2){
++    diagonal=upgraded=true;
++    for(int i=0;i<s.rows;i++){
++      int l=-1;
++      for(int j=0;j<=s.cols;++j){
++        if(j<s.cols&&!s.grid[size_t(i)*s.cols+j]){
++          if(l<0)l=j;
++        }else if(l>=0){free[i].push_back({l*f,j*f});l=-1;}
++      }
++      if(!(i&127))tick();
++    }
++ }
++ const Band& get(int y,int a,bool turn=false){
++   int slot=2*a+int(turn);
++   Band& result=memo[size_t(slot)*h+y];
++   if(result.offset>=0)return result;
++   if(!(nrows++&63))tick();
++   Table& table=masks[slot];
++   if(table.empty()){
++      table=group_table(mask(a,turn),factor);
++      ++nmasks;
++   }
++   auto& cur=result.r;
++   result.offset=int(labels.size());
++   cur.push_back({0,w});
++   for(const auto& e:table[y%factor]){
++     if(cur.empty())break;
++     if(y+e.y<0||y+e.y>=h){cur.clear();break;}
++     const auto& line=free[(y+e.y)/factor];
++     tmp.clear();
++     size_t i=0,j=0;
++     while(i<cur.size()&&j<line.size()){
++       ++intersections;
++       int l=line[j].lo-e.lo,r=line[j].hi-e.hi+1;
++       int left=std::max(cur[i].lo,l),right=std::min(cur[i].hi,r);
++       if(left<right)tmp.push_back({left,right});
++       bool advance=cur[i].hi<=r,move=r<=cur[i].hi;
++       i+=advance;j+=move;
++     }
++     cur.swap(tmp);
++   }
++   nruns+=cur.size();
++   if(nruns>max_runs)throw std::bad_alloc();
++   if(!turn)for(size_t j=0;j<cur.size();++j)labels.push_back(Node{y,a});
++   return result;
++ }
++ Span interval(int id){
++    auto& n=labels[id];
++    const Band& row=get(n.y,n.a);
++    return row.r[id-row.offset];
++ }
++ template<class Fn>void adjacent(int i,Fn visit){
++   const Node& n=labels[i];
++   Span z=interval(i);
++   for(int y:{n.y-1,n.y+1}){
++     if(y<0||y>=h)continue;
++     const auto& row=get(y,n.a);
++     row.each(z.lo,z.hi,[&](int j,int lo,int hi){visit(j,lo,hi,false);});
++     for(int dx:{-1,1}){
++       int x=dx<0?z.lo-1:z.hi;
++       if(x<0||x>=w)continue;
++       int j=row.find(x);
++       if(j<0)continue;
++       auto t=row.r[j-row.offset];
++       if(t.lo<z.hi&&z.lo<t.hi)continue;
++       if(gap_clear(n.y,x-dx,n.a,y-n.y,dx))visit(j,x,x+1,false);
++     }
++   }
++   if(k>1)for(int sign:{-1,1}){
++     int next=(n.a+sign+k)%k;
++     get(n.y,sign<0?next:n.a,true).each(z.lo,z.hi,[&](int,int lo,int hi){
++       get(n.y,next).each(lo,hi,[&](int j,int l,int r){visit(j,l,r,true);});
++     });
++   }
++ }
++ int search(int sy,int sx,int gy,int gx,Pose*out,int limit){
++    const int u=get(sy,0).find(sx),v=get(gy,0).find(gx);
++    if(u<0||v<0)return 0;
++    using Item=std::tuple<int,int,int>;
++    std::priority_queue<Item> q;
++    q.emplace(0,0,u);labels[u].dist=0;
++    const int penalty=k==1?0:std::max(1,int(std::round(.7*s.radius*Lattice::tau/k/pitch)));
++    if(penalty>128)throw std::bad_alloc();
++    while(!q.empty()){
++       if(!(visited&127))tick();
++       int i=std::get<2>(q.top());q.pop();
++       Node& n=labels[i];
++       if(n.closed)continue;
++       n.closed=true;++visited;
++       if(i==v)break;
++       adjacent(i,[&](int j,int l,int r,bool rotate){
++         ++arcs;
++         Node& other=labels[j];
++         const int d=n.dist+(rotate?penalty:1);
++         if(other.closed||other.dist<=d)return;
++         other.dist=d;other.parent=i;
++         other.lo=l;other.hi=r;
++         int price=d+std::abs(other.y-gy)+penalty*std::min(k-other.a,other.a);
++         // In one (angle,row) group lazy indices still increase with x.
++         q.emplace(-price,other.a*h+other.y,j);
++       });
++    }
++    if(!labels[v].closed)return 0;
++    int x=gx,count=0;
++    for(int i=v;i>=0;i=labels[i].parent){
++       auto& n=labels[i];
++       if(count>=limit)return -2;
++       out[count++]=position(n.y,x,n.a);
++       int from=n.parent<0?sx:std::clamp(x,n.lo,n.hi-1);
++       if(from!=x){
++          if(count>=limit)return -2;
++          out[count++]=position(n.y,from,n.a);
++          x=from;
++       }
++       if(n.parent>=0){
++          if(labels[n.parent].a!=n.a)++turns;
++          auto z=interval(n.parent);
++          x=std::clamp(x,z.lo,z.hi-1);
++       }
++    }
++    return count;
++ }
++};
++}
++extern "C" int rowrequest11(Scene*s,int sy,int sx,int gy,int gx,int k,double yaw,int factor,
++                         Pose*out,int limit,double sec,double*info,int test,double*counts){
++ using namespace mf11::stripes;
++ if(!s||s->rows<2||s->cols<2||s->discs||s->origin.a!=yaw||factor<1||factor>7||factor%2==0||
++      k<1||k>64||(k>1&&k<4)||limit<2||!out||!info||!counts||!std::isfinite(sec)||test!=6||
++      s->rows>20000/factor||s->cols>20000/factor||s->r<.01||s->r>1.||
++      unsigned(sy)>=unsigned(s->rows)||unsigned(sx)>=unsigned(s->cols)||
++      unsigned(gy)>=unsigned(s->rows)||unsigned(gx)>=unsigned(s->cols))return -2;
++ if(sec<=0.)return -1;
++ try{
++   Demand g(*s,factor,k,sec);
++   int b=factor/2;
++   int n=g.search(sy*factor+b,sx*factor+b,gy*factor+b,gx*factor+b,out,limit);
++   info[0]=double(g.visited);info[1]=double(g.arcs);
++   info[2]=double(g.nmasks);info[3]=double(g.tests);info[4]=double(g.nrows);
++   counts[0]=double(g.nruns);counts[1]=double(g.intersections);
++   counts[2]=double(g.parts);counts[3]=double(g.turns);
++   return n;
++ }catch(const Late&){return -1;}catch(...){return -2;}
++}
+--- /dev/null
++++ b/rowrequest11.json
+@@ -0,0 +1,6 @@
++{
++ "version":"11.139","test_seed":121391,"repeat_seed":121392,
++ "question":"Can lazy evaluation of free rows retain the exact tie order and improve full search on larger 5cm grids? No reuse between queries. No safety decisions rely on graph connectivity.",
++ "controls":"288 random small tasks compare generated path, visited, arcs, and exact dyadic validation on each connected path; 16 floor plans x four settings compare all 64 aligned timings and identify label-limit rows.",
++ "rule":"Retain as a candidate for an online comparison only if exact, median costs on the 1024/2048 maps decrease for the 3x spatial and 32-angle graph, and no new memory limit is hit on previously successful tasks."
++}
+--- /dev/null
++++ b/rowrequest11.py
+@@ -0,0 +1,106 @@
++"""Demand evaluation vs eager construction in the same contracted graph."""
++import sys,ctypes as ct,json,time
++import numpy as np
++from pathlib import Path
++from stencil_cost11 import plans,S as PROFILE
++from protocol import OUT,read,write,group,pin,Grid,partition
++from phase11 import fast,invoke,queries,shapes,compact,profile
++from dyadic11 import verify
++
++selected=ct.CDLL(str(OUT/'rowrequest11.so')).rowrequest11
++selected.argtypes=fast.argtypes
++selected.restype=fast.restype
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++def audit(g,b,ep,m,k,f,j,rng,*,strict=True):
++    rows={}
++    jobs=list(m.items())
++    rng.shuffle(jobs)
++    for name,fun in jobs:
++        tick=time.perf_counter()
++        counts={}
++        length,path,work=invoke(g,b,ep,k,queries(counts,[f],test=6,binding=fun),watch=30.)
++        ms=(time.perf_counter()-tick)*1.e3
++        if strict and length<0:raise ValueError((j,name,length))
++        if not strict and length<0 and length!=-2:raise ValueError('unexpected limit')
++        row=dict(j=j,size=g.a.shape[0],k=k,f=f,code=length,method=name,
++                 elapsed=ms,visited=work[0],edges=work[1],templates=work[2],
++                 pairs=work[3],loaded=work[4],**counts)
++        rows[name]=row,path
++    control,p=rows['eager']
++    ok=control['code']>=0
++    for name,(a,q)in rows.items():
++        if ok and (not np.array_equal(q,p)or
++                 any(a[l]!=control[l]for l in ['code','visited','edges','band_turns'])):
++            raise AssertionError((j,a,control))
++        if (strict or not ok) and a['code']>0 and name!='eager':
++            z=q.copy();z[:,2]=np.unwrap(z[:,2])
++            u,t=profile(compact(z))
++            assert verify(g,b,u,t,limit=10000000)['status']=='ok'
++    return [row for row,p in rows.values()]
++
++def small(seed,count=288):
++    rng=np.random.default_rng(seed)
++    shapes()
++    for j in range(count):
++        b=partition(['rect','U','T','circle','jackal','recess11','chisel11','hook','L','long'][j%10])[0]
++        r=rng.choice([.085,.125,.18,.24])
++        n=int(np.ceil((np.linalg.norm(b,axis=1).max()+.09)/r))+1
++        h=4*n+int(rng.integers(12,27))
++        w=7*n+int(rng.integers(8,23))
++        a=rng.random((h,w))<rng.uniform(.002,.052)
++        ep=[(n,n),(h-1-n,w-n-1)]
++        if j%9!=0:
++            for y,x in ep:a[y-n:y+n+1,x-n:x+n+1]=False
++        g=Grid(a,r,(*rng.uniform(-2,2,2),rng.uniform(-4,4))).setup()
++        k=[1,4,8,12,16,24][(j//4+j)%6]
++        f=[1,3,5,7][j%4]
++        yield j,g,b,ep,k,f
++
++def book(tag,methods,phase,rows):
++    write(OUT/(tag+'_'+phase+'.csv'),rows)
++    records=[]
++    for (f,k,n),block in group(rows,'f','k','size').items():
++        sizes=[r for r in block if r['method']=='eager']
++        if phase=='small':continue
++        for name in methods:
++            v=[r for r in block if r['method']==name]
++            assert len(v)==len(sizes)
++            selected={r['j']for r in sizes if r['code']>=0}
++            part=[r for r in v if r['j']in selected]
++            rec=dict(arm=name,f=f,k=k,n=n,inputs=len(v),accepted=sum(r['code']>0 for r in v),
++                     controls=len(part),limit=sum(r['code']<0 for r in v),
++                     ms_all=np.mean([r['elapsed']for r in v]))
++            if part:
++                rec.update(ms=np.mean([r['elapsed'] for r in part]),
++                     median=np.median([r['elapsed']for r in part]),
++                     work=np.mean([r['band_ops']for r in part]),runs=np.mean([r['band_runs']for r in part]))
++            records.append(rec)
++    if records:write(OUT/'tables'/(tag+'_dev.csv'),records)
++    print(tag,phase,len(rows),[(i,sum(r['method']==i and r['code']>0 for r in rows)) for i in methods],flush=True)
++
++def experiment(tag,cfg,methods,phase):
++    pin()
++    st=cfg['test_seed']
++    rng=np.random.default_rng(cfg['repeat_seed'])
++    if phase=='small':
++        rows=[r for j,g,b,ep,k,f in small(st) for r in audit(g,b,ep,methods,k,f,j,rng)]
++    elif phase=='dev':
++        rows=[]
++        for j,name,g,b,ep in plans():
++            for f,k in PROFILE['regimes']:
++                x=OUT/tag/f'{j}_{f}_{k}.csv'
++                if x.exists():
++                    v=read(x)
++                    assert set(methods)=={r['method']for r in v}
++                    for d in v:
++                        for key in set(d)-{'method'}:d[key]=float(d[key])
++                else:
++                    v=audit(g,b,ep,methods,k,f,j,rng,strict=False)
++                    write(x,v)
++                rows+=v
++            print('elapsed',j,[(v['method'],int(v['elapsed']),v['code'])for v in rows[-len(methods):]],flush=True)
++    else:raise ValueError(phase)
++    book(tag,methods,phase,rows)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:experiment('rowrequest',S,dict(eager=fast,demand=selected),op)

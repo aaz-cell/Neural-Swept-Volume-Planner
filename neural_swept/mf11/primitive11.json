@@ -1,0 +1,16 @@
+{
+  "version": "11.156",
+  "hypothesis": "Restoring omitted enclosed BARN cylinders preserves passage, although generating a new proposal may change if the optimizer encounters an infeasible pose. Replacing the same disks with closed square cells changes the free space. Can those failures actually be repaired?",
+  "scope": "Secondary map-model sensitivity check only. All 274 frozen first repair windows; same Q, times, Jackal, 35 ms, gate_joint and independent replay. Other rows stay in the original manifest. Never replaces world geometry or the primary score. No retuning based on altered solids.",
+  "cap": 35,
+  "seed": 121560,
+  "n": 274,
+  "arms": [
+    "xml",
+    "reinsert",
+    "square"
+  ],
+  "method": "gate_joint",
+  "bootstrap": 10000,
+  "protocol": "Use maps in original order. Permute treatment order separately per map. Rebuild spatial indices before timing, initial input, footprint and boundary conditions identical. One attempt per geometry per task, verify archives against original BARN and against the corresponding primitive. Report strictly validated paths and non-successful attempts."
+}

@@ -1,0 +1,196 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "base",
+    "base_joint",
+    "gate",
+    "gate_joint",
+    "detour",
+    "detour_joint"
+  ],
+  "route": false,
+  "seed": 121120,
+  "spec": {
+    "experiment": {
+      "cap": 35,
+      "cohorts": {
+        "even4": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "refine_wide_joint",
+              "refine_wide"
+            ],
+            [
+              "gate_joint",
+              "base_joint"
+            ],
+            [
+              "gate_joint",
+              "refine_wide_joint"
+            ]
+          ],
+          "methods": [
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "refine_wide",
+            "refine_wide_joint"
+          ],
+          "n": 1496
+        },
+        "original": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "refine_wide_joint",
+              "refine_wide"
+            ],
+            [
+              "gate_joint",
+              "B2_joint"
+            ],
+            [
+              "gate_joint",
+              "C6_joint"
+            ],
+            [
+              "gate_joint",
+              "B5_joint"
+            ],
+            [
+              "gate_joint",
+              "base_joint"
+            ],
+            [
+              "gate_joint",
+              "refine_wide_joint"
+            ],
+            [
+              "base_joint",
+              "B2_joint"
+            ]
+          ],
+          "methods": [
+            "B2_joint",
+            "B3_joint",
+            "B5_joint",
+            "C0_joint",
+            "C5_joint",
+            "C6_joint",
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "refine_wide",
+            "refine_wide_joint"
+          ],
+          "n": 3050
+        },
+        "ros2": {
+          "contrasts": [
+            [
+              "gate_joint",
+              "gate"
+            ],
+            [
+              "base_joint",
+              "base"
+            ],
+            [
+              "detour_joint",
+              "detour"
+            ],
+            [
+              "detour_joint",
+              "gate_joint"
+            ]
+          ],
+          "methods": [
+            "base",
+            "base_joint",
+            "gate",
+            "gate_joint",
+            "detour",
+            "detour_joint"
+          ],
+          "n": 169
+        }
+      },
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ],
+        [
+          "detour_joint",
+          "detour"
+        ],
+        [
+          "detour_joint",
+          "gate_joint"
+        ]
+      ],
+      "history": "Do not add these cases to the earlier test denominators. Repeated transfer and timing on frozen inputs. One deadline per attempt. No early prediction. All geometric checks charged except the extra veto-only archival replays.",
+      "methods": [
+        "base",
+        "base_joint",
+        "gate",
+        "gate_joint",
+        "detour",
+        "detour_joint"
+      ],
+      "n": 169,
+      "scope": "Second clock study after positive development pilot. Gate, base and the independent L-BFGS proposal with the same reconstruction fallback are tested against their paired two-traversal veto. Each MF9/MF10 method in original has the new veto. No other online work or budget is removed. Record all failures, independent unaccelerated replay, and additional replay with both separate GEOS predicates.",
+      "seed": 121120,
+      "version": "11.112",
+      "watch": "If both arms succeed they should have identical support times and coefficients. Report every discrepancy even when time-dependent. Do not report query savings based only on fewer GEOS polygons."
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    }
+  },
+  "split": "ros2"
+}

@@ -1,0 +1,17 @@
+{
+  "version":"11.13",
+  "primary_solver":{"solid":"fast_base","point":"fast_bandcoarse-2"},
+  "main_time_ms":35,
+  "step_limit":8,
+  "contact_trials":["fast_face","paired"],
+  "reference":"fast_bandcoarse-2",
+  "learned":["fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
+  "local_public":["fast_base","fast_face","paired","fast_bandcoarse-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
+  "independent_public":["B2","B3","B5","C6","fast_base","fast_bandcoarse-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
+  "transfer":["B2","B5","C6","fast_base","fast_bandcoarse-2","fast_policy1-1101"],
+  "synthetic":["B2","B3","B5","C0","C5","C6","fast_base","fast_bandcoarse-2","fast_bandhand-2","fast_bandrand-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"],
+  "split_counts":{"independent":1600,"shapes":400,"test":500},
+  "public_manifest":["confirm","scale","barnshape","ros2"],
+  "controls":{"steps":[4,8,16],"queries":[300,1000],"deadline_ms":[5,10,35],"diagnostic_steps":16},
+  "statistics":{"bootstrap":10000,"grouping":"map for transfer, scene for synthetic","seed":112027,"noninferiority_delta":0.01,"benefit":"success +3pp or noninferior with time -15% or noninferior with pair queries -25% and no time increase","test":"exact paired two sided and Holm within primary contrasts, one method per seed, no pooling repeated runs as independent trials"}
+}

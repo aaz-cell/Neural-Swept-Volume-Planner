@@ -1,0 +1,166 @@
+--- /dev/null
++++ b/angular11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.125",
++ "seed":121250,
++ "test_seed":121251,
++ "hypothesis":"Time alone did not close the fine-grid search gap. Test extra headings and translations separately, only when the base native graph cannot connect the two endpoints. Every action has exactly the same first two native passes and uses one final path. Rerun on every valid endpoint task, without selecting examples by failure labels.",
++ "control":["x3a16","x3a32","x5a16","x5a32"],
++ "hypotheses":[["x3a32","x3a16"],["x5a16","x3a16"],["x5a32","x3a32"],["x5a32","x5a16"]],
++ "case_counts":{"bonn":469,"ros2":339},
++ "wall_ms":60000,
++ "scope":"Offline resolution diagnostic. Same per-query occupancy snapshot, no paid preprocessing reused. 60 s watchdog to catch bugs. Scores are not 500 ms outcomes. Failure under this finite graph is not a negative path certificate. World boundaries and all occupied areas remain closed."
++}
+--- /dev/null
++++ b/angular11.py
+@@ -0,0 +1,92 @@
++"""Separate spatial from angular resolution on all finite-horizon tasks."""
++import json,sys,time,ctypes as ct
++from pathlib import Path
++from functools import partial
++from collections import Counter
++import numpy as np
++from protocol import OUT,pin,partition,Grid,read,write,group
++from solid11 import ptr
++from confirm11 import shapes
++from pages11 import invoke
++from phase11 import queries,fast
++from guard11 import solve,audit
++from bands_route11 import run
++from front11 import profile,compact
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++def recipe(arm,usage):
++    factor,levels=[int(s)for s in arm[1:].split('a')]
++    native=queries(usage,[1],test=6,binding=fast)
++    extra=queries(usage,[factor],test=6,binding=fast)
++    def search(s,a,b,c,d,k,yaw,skip,p,n,cap,info):
++        start=time.perf_counter()
++        result=native(s,a,b,c,d,k,yaw,skip,p,n,cap,info)
++        if k!=16 or result:return result
++        usage['high']=1
++        store=np.zeros(5)
++        cost=cap-(time.perf_counter()-start)
++        if cost<=0:return -1
++        code=extra(s,a,b,c,d,levels,yaw,skip,p,n,cost,ptr(store))
++        base=np.ctypeslib.as_array(ct.cast(info,ct.POINTER(ct.c_double)),shape=(5,))
++        base+=store
++        return code
++    return search
++
++def attempt(g,task,name,method,cap):
++    return solve(g,task,name,'compact_'+method,cap,selector=recipe)
++
++def test():
++    from dyadic11 import verify
++    pin();shapes()
++    rng=np.random.default_rng(S['test_seed'])
++    rows=[]
++    for j in range(80):
++        name=['recess11','chisel11','rect','hook','L'][j%5]
++        b=partition(name)[0]
++        r=.145
++        shape=(24,54)
++        a=np.zeros(shape,bool)
++        # The barrier is an adversarial test of disconnected and very narrow openings.
++        gap=int(rng.integers(3,11))
++        a[:,27]=True;a[7:7+gap,27]=False
++        g=Grid(a,r,(*rng.normal(size=2),rng.uniform(-4.,4.)))
++        ends=((7,10),(15,45))
++        arm=S['control'][j%4]
++        usage={}
++        n,p,charges=invoke(g,b,ends,16,recipe(arm,usage))
++        x,k=[int(s)for s in arm[1:].split('a')]
++        used=bool(usage.get('high'))
++        assert usage['heading_count']==(k if used else 16)
++        assert usage['scale_used']==(x if used else 1)
++        ref,raw,v=invoke(g,b,ends,k if used else 16,queries({},[x if used else 1],test=6,binding=fast))
++        assert ref>=0 and n==ref and np.array_equal(raw,p)
++        if n:
++            p[:,2]=np.unwrap(p[:,2])
++            c,t=profile(compact(p))
++            assert verify(g,b,c,t,limit=10_000_000)['status']=='ok'
++        rows.append(dict(i=j,arm=arm,high=int(used),success=int(n>0),gap=gap,expanded=int(charges[0])))
++    assert all(any(x['high']and x['arm']==a for x in rows)for a in S['control'])
++    assert any(not x['high']and x['success']for x in rows)
++    write(OUT/'angular_tests.csv',rows)
++    print(Counter((r['high'],r['success'])for r in rows))
++
++def inspect(split):
++    tag='angular_'+split+'_route'
++    audit(tag)
++    rows=[r for r in read(OUT/(tag+'.csv')) if r['front']!='endpoint']
++    if any(r['reason']=='timeout'for r in rows):raise ValueError('offline watchdog exceeded')
++    matrix=[]
++    for (uid,),grp in sorted(group(rows,'uid').items()):
++        state={int(r.get('high') or 0)for r in grp}
++        assert len(state)==1
++        if state=={0}:assert len({r.get('coef_sha')for r in grp})==1
++        matrix.append(dict(uid=uid,map=grp[0]['map'],name=grp[0]['name'],high=state.pop(),
++             **{r['method']:int(r['success'])for r in grp}))
++    print(Counter(tuple(x[k]for k in S['control'])for x in matrix if x['high']),flush=True)
++    write(OUT/'tables'/tag/'resolution.csv',matrix)
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        if split=='test':test()
++        else:
++            run(split,S,attempt,'angular')
++            inspect(split)
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -104,7 +104,8 @@
+  pinned loose_relax "$F/kin_bound11.py" 24 128 0
+  pinned minimum24 "$F/kin_bound11.py" 24 128
+  pinned minimum48 "$F/kin_bound11.py" 48 256
+- pinned span "$F/span11.py"
++ # The later MAPF diagnostic uses span11.py and maps2_late/report.csv.
++ pinned span "$F/span_original11.py"
+  pinned ramp "$F/ramp11.py" --study
+  pinned overlap "$F/overlap11.py" --study
+  pinned centre48 "$F/center11.py" 48 256 12
+--- /dev/null
++++ b/span_original11.py
+@@ -0,0 +1,42 @@
++"""Diagnostic only. Search beyond the initial trajectory's cropped bounding box.
++The extra locations describe an extent to the graph. The path verifier and
++dynamics use only the original state, time and geometry.
++"""
++from within11 import *
++
++def enlarged(s,q,g,extra):
++    # In SparseLift::visit the interior input locations enter ONLY the AABB.
++    # Preserve the two physical endpoints exactly.
++    local=g.local(q[:,:2])
++    xy=np.array([local.min(0)-extra,local.max(0)+extra])
++    limits=np.c_[xy@old.rot(g.origin[2]).T+g.origin[:2],np.zeros(2)]
++    return np.vstack([q[0],limits,q[1:]])
++
++def rerun():
++    unknown={r['uid']for r in read(OUT/'within_summary.csv')if not int(r['original'])}
++    results=[]
++    for job in old.spec():
++        if not any(u.startswith(f'{job[0]}.{job[1]}.')for u in unknown):continue
++        g,tasks=load(job)
++        for m,sc in tasks:
++            uid=key(m)
++            if uid not in unknown:continue
++            name,q,t,o=sc
++            for sub,k,pad in [(2,8,18.),(4,16,18.),(8,32,12.)]:
++                s=Solid(partition(name)[0],g,gate=1)
++                tic=now()
++                code,p,stats=lookup(s,enlarged(s,q,g,pad),sub,k,1,True,8000.,limit=600000)
++                row=dict(uid=uid,f=sub,k=k,expansion_m=pad,status='limit' if code<0 else 'exhausted',code=code,ms=ms(tic),queries=s.counts()['pairs'],**stats)
++                if p is not None:
++                    assert np.allclose(q[[0,-1]],p[[0,-1]])
++                    row.update(examine(g,sc,p))
++                    row['length']=np.linalg.norm(np.diff(p[:,:2],axis=0),axis=1).sum()
++                    if row['status']=='duration':
++                        row['relaxed']=examine(g,sc,p,False)['status']
++                    buf=io.BytesIO();np.savez_compressed(buf,path=p)
++                    atomic(OUT/'span'/f'{uid}_{sub}.npz',buf.getvalue())
++                results.append(row)
++                print(uid,sub,round(row['ms'],3),row['status'],row.get('rest_s'),flush=True)
++                write(OUT/'span.csv',results)
++    assert len(results)==3*len(unknown)
++if __name__=='__main__':rerun()

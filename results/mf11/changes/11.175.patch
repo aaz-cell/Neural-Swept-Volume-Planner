@@ -1,0 +1,492 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms'}:
+-        raise ValueError('expected references, capacity, subcover, jointcover, lasers or rooms')
++    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff'}:
++        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms or handoff')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -20,6 +20,8 @@
+     tags=sorted(TAGS+['uniform_boxes'])
+     if mode=='capacity':
+         tags+=['capacity_original','capacity_even4']
++    if mode=='handoff':
++        tags=['referral_dev','referral_original','referral_even4']
+     if mode=='subcover':
+         tags=['subcover_dev','subcover_original','subcover_even4']
+     if mode=='jointcover':
+@@ -114,7 +116,7 @@
+     for source in sources:
+         atomic(root/source.name,source.read_bytes())
+     for k in tags:
+-        for label in ['map_signs','summary','scale_shape','by_design','identity','counters']:
++        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared']:
+             p=w/'tables'/k/(label+'.csv')
+             if p.exists():atomic(root/k/p.name,p.read_bytes())
+     summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
+@@ -132,7 +134,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover','jointcover','lasers','rooms']:
++    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- a/depthband11.py
++++ b/depthband11.py
+@@ -16,7 +16,7 @@
+ require(0==min(levels) and levels==sorted(set(levels)) and levels[-1]==P['SAFETY'],'level order')
+ last=len(levels)-1
+ 
+-def shape(body,p,g,component="all"):
++def shape(body,p,g,component="all",*,padding=None):
+     # Same affine Taylor enclosure as the positive verifier. Retain the
+     # uncertainty radius separately for the opposite witness inequality.
+     rows,pitch,w,h,discs,o=g
+@@ -31,7 +31,9 @@
+         v=hull((x+a-(z*d//U),y+d+(z*a//U)) for x,y,z in b for a,d in piece)
+         x,y=zip(*v)
+         edge=min(min(x),min(y),w-max(x),h-max(y))
+-        pad=levels[-1]+err
++        # The optional extension is used for reserve diagnostics only.
++        if padding is not None:require(padding>=levels[-1],'invalid broad phase')
++        pad=(levels[-1] if padding is None else padding)+err
+         if component!='cells' and edge<=pad:yield 'wall',edge,err
+         if component=='boundary':continue
+         for i in range(max(0,(min(y)-pad-1)//pitch),min(len(rows),(max(y)+pad)//pitch+1)):
+--- a/late11.sh
++++ b/late11.sh
+@@ -229,3 +229,20 @@
+   pinned barn_alternate "$F/square11.py" test run
+  fi
+ }
++stage_handoff(){
++ # Same first-state and wall clock for return-to-input and C6 continuation.
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ pinned handoff_pilot "$F/referral11.py" test dev
++ pinned handoff_confirm "$F/referral11.py" original even4
++ certify_file_groups axial 'dev referral_dev' 'original referral_original' 'even4 referral_even4'
++ pinned handoff_archive "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned handoff_ledger "$F/verify_book11.py"
++  pinned handoff_targets "$F/targets11.py"
++ fi
++}
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -146,6 +146,7 @@
+  jointcover) stage_data;stage_train;stage_jointcover;;
+  lasers) stage_data;stage_train;stage_lasers;;
+  rooms) stage_data;stage_train;stage_rooms;;
++ handoff) stage_data;stage_train;stage_handoff;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+   if [[ "$mode" == complete ]];then
+@@ -156,10 +157,6 @@
+    run_one exposure_full "$P" -u "$F/exposure11.py"
+    pinned exposure_tables "$F/exposure_table11.py"
+    pinned initial_figures "$F/migration_plot11.py"
+-   pinned handoff_pilot "$F/referral11.py" test dev
+-   pinned handoff_confirm "$F/referral11.py" original even4
+-   certify_file_groups axial 'dev referral_dev' 'original referral_original' 'even4 referral_even4'
+-   pinned handoff_archive "$F/dyadic11.py" summary
+-   pinned handoff_ledger "$F/verify_book11.py"
++   stage_handoff
+   fi;;
+ esac
+--- a/reader11.html
++++ b/reader11.html
+@@ -117,6 +117,14 @@
+  <label id="ledgerLabel">离线可行性证据<select id="ledger"></select></label>
+  <button id="all">恢复全组</button>
+ </div>
++<div id="diagnosis" hidden>
++ <div class="fields">
++  <label>原始输入的区域诊断<select id="inputStatus"></select></label>
++  <label>历史 C6 点验后的区域复核<select id="legacyStatus"></select></label>
++ </div>
++ <small>这里按离线证据分层。历史 C6 复算与本次计时相互独立。补充证据不会改变计时结果。</small>
++ <p id="witnessed" aria-live="polite"></p>
++</div>
+ <div id="scores" aria-live="polite" aria-atomic="true"></div>
+ <section>
+  <div class="row"><h2>同一批任务的严格通过率</h2><div class="legend" id="legend"></div></div>
+@@ -156,7 +164,7 @@
+ <script>
+ "use strict";
+ const by=id=>document.getElementById(id);
+-const names={B2:"Row8",B3:"A3",B5:"Long",C0:"C0",C5:"C5",C6:"C6",base:"原支撑点",gate:"实体修复",detour:"细格绕行",memo:"记忆复用",levels:"分层检查",axial:"原搜索",heap:"堆队列",bucket:"桶队列",lift:"投影恢复",hybrid:"组合",proxy:"点提议",proxy_cut:"点与反馈",solid:"实体提议",solid_cut:"实体与反馈",fast_base:"直接校正","fast_bandcoarse-2":"五档解析","fast_bandhand-2":"手工","fast_bandrand-2":"随机",full:"连续八步",four:"固定四步",random:"随机",rule:"规则",depth:"深度"};
++const names={resume:"保留 C6 轨迹",reset:"退回原始轨迹",gate_joint:"窗内重构",base_joint:"原支撑点",detour_joint:"细格绕行",refine_wide_joint:"L-BFGS 与重构",B2_joint:"Row8",B3_joint:"A3",B5_joint:"Long",C0_joint:"C0",C5_joint:"C5",C6_joint:"C6",B2:"Row8",B3:"A3",B5:"Long",C0:"C0",C5:"C5",C6:"C6",base:"原支撑点",gate:"实体修复",detour:"细格绕行",memo:"记忆复用",levels:"分层检查",axial:"原搜索",heap:"堆队列",bucket:"桶队列",lift:"投影恢复",hybrid:"组合",proxy:"点提议",proxy_cut:"点与反馈",solid:"实体提议",solid_cut:"实体与反馈",fast_base:"直接校正","fast_bandcoarse-2":"五档解析","fast_bandhand-2":"手工","fast_bandrand-2":"随机",full:"连续八步",four:"固定四步",random:"随机",rule:"规则",depth:"深度"};
+ const status={feasible:"有验证构造",fixed_endpoint:"端点违反",duration:"时长不足",geometry_path:"通道隔断",nav_ball:"内圆隔断"};
+ const display={barn:"BARN",room:"Room",maze:"Maze",random:"Random",street:"Street",nav:"Nav2"};
+ const name=k=>names[k]||k;
+@@ -193,6 +201,9 @@
+ let DB,group,ia,ib,base=[],detail=[],page=0,slide=0;
+ const fields=["dataset","map","body","ledger"];
+ const pageSize=10;
++const dxNames={verified:"可证安全",knot:"支撑点有违反",interior:"仅段内违反",no_point_pass:"点验未通过"};
++const dxFields=["inputStatus","legacyStatus"];
++function dx(){return DB.history && group.data[0][4] ? DB.history.rows : null;}
+ function fill(start,refresh){
+  let keep=group.data;
+  fields.forEach((field,z)=>{
+@@ -206,6 +217,17 @@
+   if(val)keep=keep.filter(r=>r[z+1]===val);
+  });
+  by("ledgerLabel").hidden=!group.data[0][4];
++ const history=dx();
++ by("diagnosis").hidden=!history;
++ if(history){
++  dxFields.forEach((id,j)=>{
++   const cur=refresh?"":by(id).value;
++   const statuses=unique(keep.map(r=>history[r[0]][j]));
++   options(id,[["","全部"],...statuses.map(k=>[k,dxNames[k]])],cur);
++   const val=by(id).value;
++   if(val)keep=keep.filter(r=>history[r[0]][j]===val);
++  });
++ }
+  base=keep;
+  render();
+ }
+@@ -224,6 +246,12 @@
+  const ka=by("armA").value,kb=by("armB").value;
+  ia=group.methods.indexOf(ka)+5;ib=group.methods.indexOf(kb)+5;
+  const a=measure(base,ia),b=measure(base,ib),n=base.length;
++ const history=dx();
++ if(history){
++  const originallyUnsafe=base.filter(r=>history[r[0]][0]!=="verified");
++  const fixed=k=>originallyUnsafe.filter(r=>r[k][0]).length;
++  by("witnessed").textContent="有输入违反见证 "+originallyUnsafe.length+" / "+n+"　实际消除违反　A "+fixed(ia)+"　B "+fixed(ib);
++ }
+  const common=base.filter(r=>classify(r,ia,ib)==="both");
+  const p=a.ok-common.length,m=b.ok-common.length,v=100*(p-m)/n;
+  let interval="所选分组为描述性比较";
+@@ -272,7 +300,8 @@
+ function list(){
+  const before=page*pageSize,shown=detail.slice(before,before+pageSize);
+  const label=m=>m[0]?"通过":m[1]||"拒绝";
+- table("tasktable",["原任务 UID","轮廓","A","A ms","B","B ms","离线证据"],shown.map(r=>[r[0],r[3],label(r[ia]),fixed(r[ia][2]),label(r[ib]),fixed(r[ib][2]),status[r[4]]||"—"]));
++ const history=dx();
++ table("tasktable",["原任务 UID","轮廓","A","A ms","B","B ms","离线证据",...(history?["输入","历史 C6"]:[])],shown.map(r=>[r[0],r[3],label(r[ia]),fixed(r[ia][2]),label(r[ib]),fixed(r[ib][2]),status[r[4]]||"—",...(history?history[r[0]].map(k=>dxNames[k]):[])]));
+  by("prev").disabled=!page;
+  by("next").disabled=before+pageSize>=detail.length;
+  by("extract").disabled=!detail.length;
+@@ -280,9 +309,9 @@
+ }
+ function download(){
+  const columns=["success","reason","ms","audit_ms","lower","queries","steps","length","jerk"];
+- const head=["trial","uid","dataset","map","body","evidence","A","B",...columns.map(x=>"A_"+x),...columns.map(x=>"B_"+x)];
++ const head=["trial","uid","dataset","map","body","evidence","input_audit","historic_C6_replay","A","B",...columns.map(x=>"A_"+x),...columns.map(x=>"B_"+x)];
+  const cell=x=>'"'+String(x??"").replace(/"/g,'""')+'"';
+- const csv=[head,...detail.map(r=>[group.tag,...r.slice(0,5),by("armA").value,by("armB").value,...r[ia],...r[ib]])].map(a=>a.map(cell).join(",")).join("\r\n");
++ const csv=[head,...detail.map(r=>[group.tag,...r.slice(0,5),...(dx()?dx()[r[0]]:["",""]),by("armA").value,by("armB").value,...r[ia],...r[ib]])].map(a=>a.map(cell).join(",")).join("\r\n");
+  const url=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
+  const a=document.createElement("a");
+  a.href=url;
+@@ -310,6 +339,7 @@
+  by("armA").onchange=by("armB").onchange=render;
+  by("swap").onclick=()=>{const a=by("armA"),b=by("armB");[a.value,b.value]=[b.value,a.value];render()};
+  fields.forEach((k,i)=>by(k).onchange=()=>fill(i+1,false));
++ dxFields.forEach(id=>by(id).onchange=()=>fill(fields.length,false));
+  by("all").onclick=()=>fill(0,true);
+  by("prev").onclick=()=>{page--;list()};
+  by("next").onclick=()=>{page++;list()};
+--- a/reader11.py
++++ b/reader11.py
+@@ -216,6 +216,20 @@
+                     clock=GATE if prefix!="capacity" else "诊断 · 无 35 ms 限制，原迭代量 · 额外复核另列"
+                     blocks.append((tag,label+"  ·  "+title,pair,n,
+                                    clock+" · gate 以及 refine 允许重构，原始固定支撑组另列"))
++        for stem, title, methods, n, note in [
++            ("ipa_window", "室内布局  ·  首窗", "detour_joint base_joint", 1775, GATE),
++            ("ipa_route", "室内布局  ·  整路", "compact_demand16 compact_diagonal", 2059, FULL),
++            ("referral_original", "点验后补救  ·  原首窗", "resume reset", 3050, GATE+" · C6 与补救共享八步。gate 另允许窗内重构"),
++            ("referral_even4", "点验后补救  ·  同图新查询", "resume reset", 1496, GATE+" · 不同端点与轮廓，不用旧表决策"),
++        ]:
++            if (out/(stem+".csv")).is_file():
++                blocks.append((stem,title,methods,n,note))
++        for part,title,n in [("ros2","ROS 2",339),("bonn","激光地图",469),("laserhold","新端点",589),("ipa","室内布局",2059)]:
++            for key,suffix,arms in [("activegraph","按需建图","compact_demand32 compact_eager32"),
++                    ("shellgraph","余转角检验","compact_shell32 compact_demand32")]:
++                tag=key+"_"+part+"_route"
++                if (out/(tag+".csv")).is_file():
++                    blocks.append((tag,title+"  ·  "+suffix,arms,n,FULL))
+         for key,title in [("k4","4 步"),("k8","8 步"),("k16","16 步"),
+                           ("q300","300 次"),("q1000","1,000 次"),("timed","35 ms")]:
+             tag="resource_"+key
+@@ -224,8 +238,23 @@
+                 desc=GATE if key=="timed" else ("无 35 ms 截止 · 旧版为点查询，新版为实体对 · 原生批次超限拒绝"
+                      if key[0]=="q" else "无 35 ms 截止 · 固定支撑 · gate 单列允许内部换段")
+                 blocks.append((tag,"资源对照  ·  "+title,policy,3050,desc))
++        if (out/"jointcover_original.csv").is_file():
++            blocks=[("jointcover_original","推荐  ·  同一时钟的首窗对照","gate_joint B2_joint",3050,
++                GATE+" · 试验中带 joint 后缀的方法合并独立几何判据的时间遍历，gate 允许窗内重构")]+[
++                    x for x in blocks if x[0]!="jointcover_original"]
+     doc = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
+     package=dict(tests=[series(out,x,closure)for x in blocks],cases=assets(out))
++    diag=out/"tables/after/launch.csv"
++    if not preview and diag.is_file():
++        # Only the MF10 fixed local problems are joined, never the same UID in another protocol.
++        links={}
++        for r in rows(diag):
++            if r["uid"] in links or r["uid"] not in closure:
++                raise ValueError("historical join not one-to-one")
++            links[r["uid"]]=[r["initial"],r["after"] or "no_point_pass"]
++        if set(links)!=set(closure):
++            raise ValueError("incomplete input status ledger")
++        package["history"]=dict(rows=links,sha=digest(diag))
+     body=json.dumps(package,allow_nan=False,separators=(",",":"),ensure_ascii=False).replace("<","\\u003c")
+     if doc.count("__LOCAL_EVIDENCE__")!=1:
+         raise ValueError("bad template")
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+--- /dev/null
++++ b/reserve11.json
+@@ -0,0 +1,16 @@
++{
++"version":"11.175",
++"question":"At unchanged 90 mm acceptance, how much additional geometric error can the archived curves tolerate? Is the success advantage over the old frozen input and action baselines confined to arbitrarily small positive reserve?",
++"scope":"Descriptive secondary robustness audit of every original strict success in jointcover_original. No re-solve or replanning. Include unchanged task denominator and common-success cohort. Use original exact bytes and the same obstacles. This does not relax the protocol, estimate physical tracking error or change any decision.",
++"units":"Extra translation reserve in micrometres above 90 mm. One-sided proof for whole intervals, strict adverse witnesses, report identical-threshold uncertainty separately.",
++"pilot":"Up to two original development successes per map, selected by uid without looking at reserve. Test all returned arms on that subset.",
++"seed":121750,
++"replicates":6000,
++"levels":[0,100,500,1000,2000,5000,10000,20000,50000],
++"max_level":21,
++"max_nodes":4000,
++"tag":"jointcover_original",
++"arms":["B2_joint","B3_joint","B5_joint","C0_joint","C5_joint","C6_joint","base_joint","gate_joint","refine_wide_joint"],
++"paired":["B2_joint","C6_joint","base_joint","refine_wide_joint"],
++"timing":"All cost here is supplemental offline audit. These constraints are not used to reclassify nominal scores or pick an online winner."
++}
+--- /dev/null
++++ b/reserve11.py
+@@ -0,0 +1,179 @@
++"""Extra geometric reserve of released curves, in the frozen physical model.
++
++Only CPython's stdlib is used. The nominal 90 mm condition is a prerequisite
++from a separate positive proof for this exact trajectory, not a variable.
++"""
++import argparse,base64,csv,gzip,json,math,multiprocessing,runpy,struct
++from collections import Counter
++from fractions import Fraction as Q
++from pathlib import Path
++
++here=Path(__file__).resolve().parent
++spec=json.loads((here/'reserve11.json').read_text())
++D=runpy.run_path(str(here/'depthband11.py'))
++P,S,U,require=[D[k] for k in ('P','S','U','require')]
++digest=P['digest']
++levels=spec['levels']
++thresholds=[P['SAFETY']+i*(U//1_000_000)for i in levels]
++require(levels==sorted(set(levels))and levels[0]==0 and P['SAFETY']==9*U//100,'levels')
++ceiling=thresholds[-1]
++
++def bounds(name,v,g):
++    """v consists of exact world-space Bernstein controls. index 0 certified upstream."""
++    upper=len(levels)
++    # A witness is a point on the actual trajectory; no hull vertex at a
++    # non-endpoint can serve as a witness.
++    hit={}
++    def sample(i,f,x):
++        nonlocal upper
++        for key,dist,err in D['shape'](name,[x],g,padding=ceiling):
++            while upper and D['below'](key,dist,err,thresholds[upper-1]):
++                upper-=1
++                hit.update(marker=key,piece=i,numerator=f.numerator,denominator=f.denominator)
++        require(upper>0,'nominal safety contradiction')
++    for i,p in enumerate(v):
++        sample(i,Q(0),p[0])
++        sample(i,Q(1),p[-1])
++    endpoint_hi=upper
++    count=Counter()
++    limit=upper-1
++    def visit(i,p,l,depth):
++        nonlocal limit
++        limit=min(limit,upper-1)
++        if not limit:return
++        if count['nodes']>=spec['max_nodes']:
++            limit=0
++            count['exhausted']+=1
++            return
++        count['nodes']+=1
++        count['depth']=max(count['depth'],depth)
++        def proven(m):
++            for key,dist,err in D['shape'](name,p,g,padding=ceiling):
++                if key=='wall':
++                    if dist-err<thresholds[m]:return False
++                elif not P['separated'](dist[0],thresholds[m]+dist[1]+err):return False
++            return True
++        if proven(limit):return
++        a,b=P['halves'](p)
++        sample(i,Q(2*l+1,2<<depth),b[0])
++        limit=min(limit,upper-1)
++        if not limit:return
++        # If the threshold lies on an exact tie, record a bracket rather than
++        # lowering a safety margin to pass it. Continue looking for a witness.
++        if depth>=spec['max_level'] or all(x==p[0] for x in p[1:]):
++            while limit and not proven(limit):limit-=1
++            count['stalls']+=1
++            return
++        visit(i,a,2*l,depth+1)
++        visit(i,b,2*l+1,depth+1)
++    for i,p in enumerate(v):visit(i,p,0,0)
++    require(0<=limit<upper,'non-overlapping reserve bracket')
++    return dict(lower_um=levels[limit],upper_um=levels[upper]if upper<len(levels)else '',
++                knots_upper_um=levels[endpoint_hi]if endpoint_hi<len(levels)else '',
++                undecided=upper-limit-1,nodes=count['nodes'],depth=count['depth'],
++                exhausted=count['exhausted'],stalls=count['stalls'],**hit)
++
++def test():
++    zero=P['ZERO']
++    # 'long' extends exactly +/-0.60 m nominally. Use an analytic wall gap
++    # constructed from the actual footprint, including binary64 rounding.
++    g=([bytearray(10)for _ in range(10)],U,10*U,10*U,False,zero)
++    radius=max(Q(x)for x,y in P['LOCK']['bodies']['long'])
++    a=Q(0),Q(4),Q(0)
++    def line(vals):return [(radius+Q(x),a[1],a[2])for x in vals]
++    for i in range(len(levels)):
++        dx=Q(90000+levels[i]+1,1000000)
++        r=bounds('long',[line([dx]*6)],g)
++        require(r['lower_um']==levels[i]and not r['undecided'],'translation bracket')
++    r=bounds('long',[line(['.091']*6)],g)
++    require(r['undecided']==1 and r['lower_um']==500,'do not decide a tie')
++    # Endpoints have >50 mm spare, the interior passes much closer to the wall.
++    r=bounds('long',[line(['.15','.092','.092','.092','.092','.15'])],g)
++    require(r['knots_upper_um']=='' and r['upper_um']==10000,'continuous gap')
++    try:bounds('long',[line(['.089']*6)],g)
++    except (ValueError,AssertionError):pass
++    else:raise ValueError('missed nominal contradiction')
++    print('translation and continuous interval checks passed',flush=True)
++
++def job(args):
++    grid,definition,items,raw,file,stamp=args
++    if file.exists():
++        record=json.loads(file.read_bytes())
++        require(record['stamp']==stamp and record['grid']==grid,'old checkpoint')
++        return record['rows']
++    g=P['raster'](raw,grid,definition)
++    rows=[]
++    for uid,name,k,encoded,methods in items:
++        buf=base64.b64decode(encoded,validate=True)
++        require(digest(buf)==k and len(buf)%(19*8)==0,'changed data')
++        n=len(buf)//(19*8)
++        v=struct.unpack('<'+str(19*n)+'d',buf)
++        require(all(map(math.isfinite,v)) and min(v[-n:])>0,'invalid polynomial')
++        poly=[P['controls']([tuple(map(Q,v[s:s+3]))for s in range(j,j+18,3)],Q(t),0)
++              for j,t in zip(range(0,18*n,18),v[-n:])]
++        info=bounds(name,poly,g)
++        rows.append(dict(uid=uid,grid=grid,name=name,sha=k,arms=','.join(sorted(methods)),segments=n,**info))
++    tmp=file.with_suffix('.part')
++    tmp.write_text(json.dumps(dict(stamp=stamp,grid=grid,rows=rows),sort_keys=True))
++    tmp.replace(file)
++    return rows
++
++def run(o,raw,workers,pilot):
++    area=o/'portable'
++    mode='reserve_pilot'if pilot else 'reserve'
++    dest=area/mode
++    path=dest/'maps'
++    path.mkdir(exist_ok=True,parents=True)
++    source=gzip.decompress((area/'capsule_full.json.gz').read_bytes())
++    doc=json.loads(source)
++    groups=P['validate'](doc,raw,None)
++    passed=S['readfile'](area/'full/checks.csv')
++    nominal={(r['uid'],r['sha']) for r in passed if r['status']=='verified'}
++    require(len(nominal)==len(passed)==doc['unique'],'nominal proofs missing')
++    dev={r['uid'] for r in S['readfile'](o/'frozen.csv')if r['dev']=='1'and r['front']=='repair'}
++    require(len(dev)==327,'development set')
++    deps=['reserve11.py','reserve11.json','depthband11.py','after11.py','start11.py','verify_capsule11.py',
++          'scope11.py','notch_cert11.py','corner_proof11.py','proof_inputs11.json']
++    stamp=digest(source)+digest(b''.join((here/f).read_bytes()for f in deps))
++    jobs=[]
++    expected=set()
++    for key,entries in groups.items():
++        items=[]
++        chosen=0
++        for uid,r in sorted(entries):
++            if pilot and (uid not in dev or chosen>=2):continue
++            by={}
++            for arm in spec['arms']:
++                _,k=r['status'][spec['tag']][arm]
++                if not k:continue
++                require((uid,k) in nominal,'no nominal certificate')
++                by.setdefault(k,[]).append(arm)
++                expected.add((uid,arm))
++            chosen+=bool(by)
++            items.extend((uid,r['name'],k,r['plans'][k],methods) for k,methods in by.items())
++        if items:jobs.append((key,doc['grids'][key],items,raw,path/(digest(key.encode())+'.json'),stamp))
++    jobs.sort(key=lambda x:-len(x[2]))
++    rows=[]
++    with multiprocessing.Pool(workers)as pool:
++        for i,r in enumerate(pool.imap_unordered(job,jobs),1):
++            rows.extend(r)
++            if not i%50:print('maps',i,'records',len(rows),flush=True)
++    actual=[(r['uid'],m)for r in rows for m in r['arms'].split(',')]
++    require(len(actual)==len(expected) and set(actual)==expected,'coverage')
++    rows.sort(key=lambda r:(r['uid'],r['sha']))
++    S['writefile'](dest/'checks.csv',rows)
++    rec=dict(stamp=stamp,records=len(rows),approvals=len(actual),unique=len({r['uid']for r in rows}),
++             unresolved=sum(bool(r['undecided'])for r in rows),exhausted=sum(r['exhausted']for r in rows),
++             visited=sum(r['nodes']for r in rows),bands=Counter(r['lower_um']for r in rows))
++    (dest/'summary.json').write_text(json.dumps(rec,indent=2,sort_keys=True)+'\n')
++    print(rec,flush=True)
++
++if __name__=='__main__':
++    ap=argparse.ArgumentParser(description=__doc__)
++    ap.add_argument('goal',choices=['test','pilot','full'])
++    ap.add_argument('--root',type=Path,default=Path('results/mf11'))
++    ap.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    ap.add_argument('--workers',type=int,default=1)
++    a=ap.parse_args()
++    test()
++    if a.goal!='test':run(a.root,a.raw,a.workers,a.goal=='pilot')
+--- a/test_reader11.cjs
++++ b/test_reader11.cjs
+@@ -68,6 +68,24 @@
+   get("search").dispatchEvent(new win.Event("input"));
+   assert.equal(get("extract").disabled,true);
+ }
++const diagnosis=JSON.parse(get("db").textContent).history;
++if(diagnosis){
++  const t=tests[0];
++  assert.equal(t.tag,"jointcover_original");
++  select("protocol",0);
++  assert.equal(get("diagnosis").hidden,false);
++  for (const code of ["verified","interior","knot"]){
++    select("inputStatus",code);
++    const expected=t.data.filter(r=>diagnosis.rows[r[0]][0]===code);
++    checkSummary(t,expected);
++    if(code==="verified")assert.ok(get("witnessed").textContent.includes("A 0　B 0"));
++    get("all").click();
++  }
++  select("legacyStatus","interior");
++  checkSummary(t,t.data.filter(r=>diagnosis.rows[r[0]][1]==="interior"));
++  select("protocol",tests.findIndex(x=>x.tag==="maps2_window_fresh"));
++  assert.equal(get("diagnosis").hidden,true);
++}
+ let clips=0;
+ for(let j=0;j<12;j++){
+   select("casepick",j);

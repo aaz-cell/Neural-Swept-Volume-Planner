@@ -1,0 +1,788 @@
+--- a/cases11.py
++++ b/cases11.py
+@@ -56,7 +56,7 @@
+  if np.max(np.abs(np.clip(h[:,0],0,.5)-np.clip(d,0,.5)))>2.e-7:
+   raise RuntimeError('case playback did not match independent geometry')
+  k=int(np.argmin(h[:,0]))
+- return dict(sample_index=k,clearance=h[k,0],unsigned=d.min(),normal=h[k,2:4].tolist(),
++ return dict(sample_index=k,clearance=h[k,0],unsigned=max(0.,float(d.min())),normal=h[k,2:4].tolist(),
+    body_point=h[k,4:6].tolist(),obstacle_point=h[k,6:8].tolist())
+ def replay(entry):
+  uid=entry['uid'];case=entry['kind']
+--- a/ceiling11.py
++++ b/ceiling11.py
+@@ -37,7 +37,7 @@
+  for fam in ['original','barnshape']:
+   if fam=='original':
+    manifest=read(OUT/'frozen.csv')
+-   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16']
++   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original']
+    routes_=['route_original','route_front','flow_public','route_recovery','joint_original']
+   else:
+    for name in ('chisel11','recess11','jackal'):
+--- a/close11.sh
++++ b/close11.sh
+@@ -21,3 +21,8 @@
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
+  taskset -c "$cpu" "$P" -u "$F/local11.py" "$tag" "$split" walls phase screen >> "$O/logs/$tag.log" 2>&1
+ done
++for split in test public;do
++ tag=late_${split}
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "$cpu" "$P" -u "$F/terminal_test11.py" "$split" >> "$O/logs/$tag.log" 2>&1
++done
+--- /dev/null
++++ b/draw11.py
+@@ -0,0 +1,176 @@
++"""MF11 paper plots, actual trial values only. Warnings and failed rows stay in frame."""
++from protocol import *
++import matplotlib as mpl
++mpl.use('Agg')
++from matplotlib import pyplot as plt
++from matplotlib.patches import Rectangle,Circle,Polygon,FancyBboxPatch
++from matplotlib.collections import PatchCollection,LineCollection,PolyCollection
++from matplotlib.lines import Line2D
++from matplotlib.ticker import MaxNLocator
++from matplotlib.colors import LinearSegmentedColormap
++from PIL import Image
++from residual11 import sample
++from cases11 import lookup
++
++INK='#163044';MUTED='#526981';SEA='#027E74';CYAN='#118AB2';SKY='#B0DEEB'
++RUST='#C04E30';GOLD='#D99B32';PURPLE='#6852A3';FOG='#E8EEF2';PAPER='#FFFFFF';GREY='#9BA9B3'
++FIG=OUT/'figures'
++def style():
++ mpl.rcParams.update({'font.family':'DejaVu Sans','font.size':9,'axes.spines.top':False,'axes.spines.right':False,
++ 'axes.edgecolor':'#9DABB4','axes.titleweight':'bold','axes.labelcolor':INK,'text.color':INK,'ytick.color':MUTED,
++ 'xtick.color':MUTED,'axes.labelsize':9,'axes.grid':False,'axes.titlesize':10,'axes.titlepad':8,
++ 'xtick.labelsize':8,'ytick.labelsize':8,'legend.fontsize':8,'legend.frameon':False,'pdf.fonttype':42,
++ 'svg.fonttype':'none','svg.hashsalt':'mf11','savefig.facecolor':'white','figure.facecolor':'white','axes.axisbelow':True})
++style()
++def finish(fig,name):
++ root=FIG/name
++ root.parent.mkdir(parents=True,exist_ok=True)
++ for fmt in ['svg','pdf','png']:
++  fig.savefig(root.with_suffix('.'+fmt),bbox_inches='tight',pad_inches=.12,dpi=270,metadata={'Creator':'MF11 draw11'}if fmt!='png'else None)
++ plt.close(fig)
++def title(fig,k,heading,sub):
++ fig.text(.055,.95,k.upper(),ha='left',va='top',fontsize=8,color=SEA,fontweight='bold')
++ fig.text(.055,.895,heading,ha='left',va='top',fontsize=16,color=INK,fontweight='bold')
++ fig.text(.055,.813,sub,ha='left',va='top',fontsize=9,color=MUTED)
++def panel(ax,txt='',ylabel=None):
++ if txt:ax.set_title(txt,loc='left')
++ ax.grid(axis='y',color=FOG,linewidth=.8)
++ if ylabel:ax.set_ylabel(ylabel)
++def load_case(kind):
++ p=OUT/'cases'/kind
++ cfg=json.loads((p/'case.json').read_text())
++ uid=cfg['uid'];g,m,sc=lookup(uid)
++ rows=read(p/'trace.csv')
++ with np.load(p/'trace.npz',allow_pickle=False)as data:
++  frames={}
++  for r in rows:
++   k=r['frame'];c=data[k+'_c'];t=data[k+'_t']
++   f=sample(c,t,96)
++   frames[k]=dict(c=c,t=t,p=f,meta=r,xy=g.local(f[:,:2]))
++ return cfg,g,sc,rows,frames
++def footprint(g,b,p):
++ return b@old.rot(float(p[2])-g.origin[2]).T+g.local(p[:2])
++def scene(ax,g,xy,margin=.9):
++ u=np.maximum(xy.min(0)-margin,0);v=np.minimum(xy.max(0)+margin,g.size)
++ if g.discs:
++  shapes=[Circle(((j+.5)*g.r,(i+.5)*g.r),g.r*.5)for i,j in g.ij if u[0]-g.r<=j*g.r<=v[0] and u[1]-g.r<=i*g.r<=v[1]]
++  ax.add_collection(PatchCollection(shapes,facecolor='#94A6AF',edgecolor='#60788C',linewidth=.25,alpha=.95))
++ else:
++  a,j0=np.floor(u/g.r).astype(int);c,j1=np.ceil(v/g.r).astype(int)
++  img=np.asarray(g.a[j0:j1,a:c],int)
++  if img.size:
++   ax.imshow(img,cmap=mpl.colors.ListedColormap(['#F6F9FA','#778D9C']),extent=(a*g.r,c*g.r,j0*g.r,j1*g.r),
++      origin='lower',interpolation='none',vmin=0,vmax=1,rasterized=True)
++ ax.set_facecolor('#F6F9FA')
++ ax.set_aspect('equal')
++ ax.set_xlim(u[0],v[0]);ax.set_ylim(u[1],v[1])
++ ax.xaxis.set_major_locator(MaxNLocator(nbins=5,steps=[1,2,5,10]))
++ ax.yaxis.set_major_locator(MaxNLocator(nbins=5,steps=[1,2,5,10]))
++ ax.set_xlabel('Map x  (m)');ax.set_ylabel('Map y  (m)')
++def path(ax,g,b,state,color,style='-',outlines=True,contact=True):
++ row=state['meta'];pts=state['xy']
++ if outlines:
++  ix=np.linspace(0,len(pts)-1,32,dtype=int)
++  polys=[footprint(g,b,state['p'][i])for i in ix]
++  ax.add_collection(PolyCollection(polys,facecolor=mpl.colors.to_rgba(color,.045),edgecolor=mpl.colors.to_rgba(color,.35),linewidth=.38))
++ ax.plot(*pts.T,style,color=color,lw=1.45)
++ ax.plot(*pts[0],marker='o',ms=4,color=INK);ax.plot(*pts[-1],marker='s',ms=4,color=INK)
++ if contact:
++  k=int(row['sample_index'])
++  poly=footprint(g,b,state['p'][k])
++  ax.add_patch(Polygon(poly,facecolor=mpl.colors.to_rgba(color,.30),edgecolor=color,lw=1.2))
++  bx=g.local(np.array(json.loads(row['body_point'])))
++  ox=g.local(np.array(json.loads(row['obstacle_point'])))
++  norm=np.array(json.loads(row['normal']))@old.rot(g.origin[2])
++  ax.plot(*ox,marker='x',color=INK,ms=4,mew=1.2,zorder=4)
++  ax.annotate('',bx+.54*norm,bx,arrowprops=dict(arrowstyle='->',color=INK,lw=1.2),zorder=6)
++  ax.plot(*bx,'o',color=color,mec='white',mew=.6,ms=4,zorder=5)
++CASES={
++ 'point_region':'A passing point proxy can miss the obstacle surface',
++ 'feedback':'An unresolved collision check returns a new constraint',
++ 'row_only':'Row8 succeeds where the solid update stalls',
++ 'solid_only':'Contact with the entire wall guides the repair',
++ 'insert_win':'An extra support unlocks a narrow passage',
++ 'insert_loss':'Additional degrees of freedom can also hurt',
++ 'stopped':'The learned handoff abandons a recoverable path',
++ 'portal':'A disconnected channel blocks the local repair',
++ 'fixed':'A fixed endpoint already violates clearance',
++ 'narrow':'Opposing walls limit the optimizer’s extra buffer',
++ 'exchange':'The verifier supplies a missing solid constraint',
++ 'lift':'A new heading path inside the fixed time window'}
++LABELS={'initial':'Input','C6':'C6 point proposal','B2':'Row8','proxy':'Point rows','proxy_cut':'Point + feedback','base':'Solid','bridge':'Extra supports','walls':'Paired walls','screen':'New path','paired':'Dual checks','net1101':'Learned stop'}
++def case_plot(kind):
++ cfg,g,sc,rows,frames=load_case(kind)
++ b=partition(sc[0])[0]
++ series={k[0]:p for k,p in group(rows,'method').items()}
++ ends={k:frames[p[-1]['frame']] for k,p in series.items()}
++ colors={'initial':MUTED}
++ for k,v in ends.items():
++  if k!='initial':colors[k]=SEA if int(v['meta']['accepted']) else RUST
++ if len(ends)>2 and len(set(colors.values()))<len(ends):
++  colors[list(ends)[1]]=CYAN
++ key=list(ends)
++ if len(key)>2:key=key[1:]
++ xy=np.vstack([f['xy']for f in ends.values()])
++ fig=plt.figure(figsize=(10.6,5.2))
++ title(fig,'MF11   /   '+kind.replace('_',' '),CASES[kind],
++  f"{cfg['uid']}    ·    {cfg['name']}    ·    Numerical replay of a recorded case    ·    90 mm gate")
++ axes=fig.subplots(1,3,gridspec_kw={'width_ratios':[1,1,1.06]})
++ fig.subplots_adjust(left=.065,right=.98,top=.685,bottom=.205,wspace=.35)
++ for ax,k in zip(axes[:2],key):
++  scene(ax,g,xy)
++  if k!='initial':path(ax,g,b,ends['initial'],MUTED,':',False,False)
++  path(ax,g,b,ends[k],colors[k])
++  r=ends[k]['meta']
++  status='verified' if int(r['accepted']) else 'rejected' if k!='initial'else 'unsafe'
++  ax.set_title(LABELS[k]+'  /  '+status,loc='center',fontsize=9)
++ ax=axes[2]
++ panel(ax,'Clearance by iteration','Sampled distance  (mm)')
++ ax.axhline(90,color=INK,lw=1,ls='--',label='90 mm threshold')
++ for k,p in series.items():
++  if k=='initial':continue
++  ax.plot([int(e['iteration']) for e in p],[1000*float(e['clearance'])for e in p],'-o',color=colors[k],ms=4,lw=1.5,label=LABELS[k])
++ ax.set_xlabel('Correction step');ax.xaxis.set_major_locator(MaxNLocator(integer=True))
++ ax.legend(loc='lower center',bbox_to_anchor=(.5,-.48),ncol=2,fontsize=7,columnspacing=.8)
++ fig.text(.06,.052,'Footprints and normals are samples. Negative values denote penetration or an escape estimate.\nOnly a continuous certificate plus independent replay permits release.',color=MUTED,fontsize=7.8)
++ finish(fig,'cases/'+kind)
++
++def animation(kind):
++ cfg,g,sc,rows,frames=load_case(kind);b=partition(sc[0])[0]
++ fig=plt.figure(figsize=(8.4,5.0),dpi=110)
++ ax=fig.add_axes([.075,.15,.56,.69])
++ xy=np.vstack([f['xy']for f in frames.values()])
++ scene(ax,g,xy,.82)
++ fig.text(.055,.933,'MF11    /    LOCAL REPAIR REPLAY',fontweight='bold',fontsize=9,color=SEA)
++ fig.text(.055,.87,cfg['uid']+'     ·     '+sc[0],fontweight='bold',fontsize=13)
++ fig.text(.675,.79,'90 mm continuous gate',weight='bold',fontsize=11)
++ fig.text(.675,.265,'The moving outlines show samples.\nOnly a complete proof and replay\nauthorize a verified trajectory.',fontsize=9,color=MUTED,linespacing=1.5)
++ photos=[]
++ from solid11 import Solid
++ s=Solid(b,g,gate=1)
++ for groupid,(k,),v in [(i,k,v) for i,(k,v)in enumerate(group(rows,'method').items()) if k!=('initial',)]:
++  e=v[-1];f=frames[e['frame']];ok=int(e['accepted'])
++  color=SEA if ok else RUST
++  label=fig.text(.675,.67,LABELS[k],fontsize=12,fontweight='bold',color=color)
++  status=fig.text(.675,.60,'Verified'if ok else 'Rejected',color=color,fontsize=11)
++  line=ax.plot(*f['xy'].T,color=color,lw=1.4)[0]
++  trace=ax.plot(*frames['initial_0']['xy'].T,color=MUTED,ls=':',lw=1.0)[0]
++  indices=np.unique(np.r_[np.linspace(0,len(f['xy'])-1,45,dtype=int),int(e['sample_index'])])
++  values=s.query(f['p'][indices],2.5)
++  for k0,h in zip(indices,values):
++   shape=ax.add_patch(Polygon(footprint(g,b,f['p'][k0]),facecolor=color,edgecolor=INK,alpha=.83,lw=.8))
++   txt=fig.text(.675,.44,'This sample\n'+f'{1000*h[0]:.1f} mm',color=INK,fontsize=12,linespacing=1.4)
++   fig.canvas.draw()
++   z=Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[:,:,:3].copy()).convert('P',palette=Image.Palette.ADAPTIVE)
++   photos.append(z)
++   if k0==int(e['sample_index']):photos.extend([z]*9)
++   shape.remove();txt.remove()
++  label.remove();status.remove();line.remove();trace.remove()
++ p=FIG/'cases'/(kind+'.gif');p.parent.mkdir(exist_ok=True,parents=True)
++ photos[0].save(p,save_all=True,append_images=photos[1:],loop=0,duration=92)
++ plt.close(fig)
++if __name__=='__main__':
++ for k in sys.argv[1:] or list(CASES):
++  if (OUT/'cases'/k/'trace.csv').exists():
++   print(k,flush=True);case_plot(k)
++   if k in ('point_region','insert_win','stopped','lift'):animation(k)
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -74,6 +74,25 @@
+      variants.append(r)
+  write(TABLES/'transfers.csv',variants)
+ def process(tag):
++ if tag.startswith('late_'):
++  opts=json.loads((Path('models/mf11')/'terminal.json').read_text())
++  fixed=opts['fixed']
++  cond=['sel1101','sel1102','sel1103']
++  pairs=[(m,b)for m in cond for b in (fixed,'heuristic','random','none')]
++  pairs.extend([(fixed,b)for b in ('axis','phase','heuristic','none','B2','B5','C6') if b!=fixed])
++  evidence(tag,[tag],pairs)
++  r=load([tag]);out=[]
++  for (k,),a in group(r,'method').items():
++   if k in ('B2','B5','C6'):continue
++   d=[x for x in a if int(value(x,'decision',0))]
++   tried=[x for x in d if x['choice']!='none']
++   out.append(dict(method=k,n=len(a),eligible=len(d),retries=len(tried),recovered=int(sum(arr(tried,'success'))),
++                   action_counts=json.dumps(collections.Counter(x['choice']for x in d),sort_keys=True),
++                   additional_time=measure(d,'decision_ms'),decision_net=measure(d,'nn_ms'),feature=measure(d,'feature_ms')))
++  write(TABLES/tag/'secondary.csv',out)
++  return
++ if tag.startswith('local_') or tag=='portal_dev' or tag=='lift_dev':
++  return evidence(tag,[tag],[('screen','phase'),('screen','walls'),('phase','walls'),('phase','axis'),('phase','eight'),('phase','together'),('censor','walls')])
+  if tag.startswith('cross_'):
+   return evidence(tag,[tag],[('solid_cut','proxy'),('solid_cut','solid'),('solid','proxy'),('proxy_cut','proxy'),('solid_cut','proxy_cut'),('solid_cut','escalate')])
+  if tag.startswith('margin'):
+--- a/lift11.py
++++ b/lift11.py
+@@ -51,12 +51,21 @@
+  config=cfg('fast_bridge',cap=cap)
+  name,q,t0,o=sc
+  a=collections.Counter()
+- r,c=plan(g,sc,config,solution=out,correction=model('walls',a))
++ policy=variant if callable(variant) else None
++ r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy)
+  first=r['reason']
+  r.update(initial=first,repair_front=0,front_ms=0.,found=0,expanded=0,graph_edges=0,stop_count=0)
+- if first in ('endpoint','timeout') or c is not None or variant=='walls':
++ if first in ('endpoint','timeout') or c is not None:
+   if record is not None:record.update(out)
+   return r,c
++ if policy is not None:
++  variant=policy(r,g,sc)
++  r.update(policy.record)
++  if variant=='walls':
++   elapsed=ms(start)
++   r.update(ms=elapsed,over=max(0.,elapsed-cap),reason='timeout' if elapsed>cap else 'no_retry',audit_ms=0.)
++   return r,None
++ elif variant=='walls':return r,None
+  # Include any previous unsuccessful audit and every failed branch.
+  if ms(start)>=cap:
+   r.update(reason='timeout',ms=ms(start),over=ms(start)-cap)
+--- a/local11.py
++++ b/local11.py
+@@ -6,12 +6,12 @@
+  start=now()
+  negative=False;extra={}
+  name,q,t,o=sc
+- if method in ('screen','censor','precheck'):
++ if callable(method) or method in ('screen','censor'):
+   if g.r<=.5:
+    s=Solid(partition(name)[0],g,gate=1)
+    code,extra=screen(s,q[[0,-1]])
+    negative=code==0
+-  variant='walls' if method=='censor' else 'phase'
++  variant=method if callable(method) else ('walls' if method=='censor' else 'phase')
+  else:raise ValueError(method)
+  inspection=ms(start)
+  if negative or inspection>=cap:
+--- /dev/null
++++ b/rescue_oracle11.py
+@@ -0,0 +1,51 @@
++"""Counterfactual search costs for a new local-segment path after QP failure.
++All oracle calls are offline and are never returned as actions or motions.
++"""
++from local11 import *
++from solid_data11 import samples
++
++def estimate(split,n):
++ pin()
++ raw=[]
++ for index,(g,m,sc) in enumerate(samples(split,n)):
++  p0,_=pipeline(g,sc,'censor')
++  # The fixed end state or a portal cut is shared across all schedules.
++  records={'decline':p0}
++  if not p0['success'] and p0['reason'] not in ('timeout','endpoint','disconnected'):
++   for k in np.random.default_rng(110037+index).permutation(['axis','eight','phase','together']):
++    k=str(k)
++    r,_=rescue(g,sc,k)
++    records[k]=r
++  for k,v0 in records.items():
++   raw.append(dict(uid=m['uid'],map=m['map'],name=m['name'],dataset=m['dataset'],method=k,**v0))
++  if index%100==0:print(index,len(raw),flush=True)
++ write(OUT/f'selection_{split}.csv',raw)
++def report(split):
++ v=read(OUT/f'selection_{split}.csv')
++ out=[];sizes=collections.Counter()
++ byid=group(v,'uid')
++ choices=['decline','axis','eight','phase','together']
++ for method in choices+['ideal','ideal_queries','allow_all']:
++  a=[]
++  for uid,part in byid.items():
++   cand={r['method']:r for r in part}
++   if method=='decline'and len(part)>1:
++    sizes[tuple(k for k in choices if int(cand[k]['success']))]+=1
++   if len(cand)==1:r=part[0]
++   elif method in ('ideal','ideal_queries','allow_all'):
++    r=min(part,key=lambda x:(-int(x['success']),float(x['queries' if method=='ideal_queries' else 'ms'])))
++   else:r=cand[method]
++   if method=='allow_all':
++    r=dict(r,ms=sum(float(x['ms'])for x in part),queries=sum(int(x['queries'])for x in part),audit_ms=sum(float(x['audit_ms'])for x in part))
++   a.append(r)
++  d=dict(method=method,n=len(a),ok=sum(int(x['success'])for x in a),only_if_failed=sum(int(x['repair_front'])for x in a))
++  for k in ['ms','queries','audit_ms']:
++   d[k]=np.mean([float(x[k])for x in a])
++  out.append(d)
++  print(d)
++ print('patterns',sizes)
++ write(OUT/f'selection_{split}_summary.csv',out)
++if __name__=='__main__':
++ k=sys.argv[1]
++ if not (OUT/f'selection_{k}.csv').exists():estimate(k,dict(pilot=300,oracle=900)[k])
++ report(k)
+--- a/stats11.py
++++ b/stats11.py
+@@ -9,6 +9,7 @@
+ K=['queries','steps','area_checks','constraints','active','splits','poses','inserted','inner','expanded','refit_ms','ribbon_ms','features','feature_ms','inference','decoder_ms','qp_ms','model_ms','events','events_ms','area_ms','point_ms','dyn_ms','front_ms','fit_ms','verify_ms','windows','solved','attempts','turns']
+ K+=['patterns','tested','templates','links','tile4_ms','tile8_ms','turn_ms','derivative_upper','mixed_edges','second_try','dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
+ K+=['adapted','dual_warning','proxy_queries','new_witness','escalations']
++K+=['repair_front','portal_ms','portal_cells','portal_edges','portal_pairs','stop_count','new_knots']
+ def value(r,k,empty=np.nan):
+  x=r.get(k)
+  return float(x) if x is not None and x!='' else empty
+--- /dev/null
++++ b/terminal11.json
+@@ -0,0 +1,21 @@
++{
++ "version":"11.37",
++ "question":"Can prediction of a certified restart after exhausted local updates reduce geometry pair evaluations without losing >1 percentage point?",
++ "protocol":"35 ms per window including prior 8 updates, conservative disc portals at cell size <=0.5 m, exact frame endpoints, and at most one local reseed.",
++ "candidates":["axis","eight","phase"],
++ "oracle_split":"oracle",
++ "oracle_data":"selection_oracle_summary.csv",
++ "features":"Online QP and contact diagnostics only. Never pass a scene ID, solver label or future search into inference.",
++ "train":[["train",1163,4800],["aug37",37112,4800]],
++ "validation":[["val",1164,1800],["cal37",37113,1800]],
++ "test":[["test37",37114,3600]],
++ "public":{"room":6,"maze":10,"random":10,"street":6,"tasks_each":24,"shapes":["U","long","stair11"],"resolution":1.0,"street_resolution_tag":"_512.map"},
++ "methods":["none","axis","eight","phase","heuristic","random","sel1101","sel1102","sel1103"],
++ "seeds":[1101,1102,1103],
++ "primary":"sel1101",
++ "controls":"Maximize fixed validation success first, then minimize entity pairs. Also compare to all other fixed choices and calibrated single feature heuristic.",
++ "training":"MLP predicts binary strict rescue and log(1+additional pairs) for each of three continuations, with a fourth stop choice. Hyperparameters fixed. CKPT by validation loss. Choose threshold by minimum projected calls at <= 0.3 percent points loss vs fixed validation control.",
++ "inference":"Any unverified outcome is failure. All proposals share one budget. Separate off-clock audit.",
++ "noninferiority":0.01,
++ "qualification":"Prespecified -1pp clustered paired 95% lower bound and >=25% paired query reduction, or >=15% lower runtime. Report all other changes."
++}
+--- /dev/null
++++ b/terminal11.py
+@@ -0,0 +1,153 @@
++"""Forecast which local heading lattice can help after real optimizer failure.
++
++No input uses a future result, a map identity, a footprint ID, or a task index.
++"""
++from local11 import *
++from terminal_data11 import ROOT,PREF,MODEL,set_seeds,ds,scene_hash
++import shapely as sh
++CAND=PREF['candidates']
++FLAGS=['extent','area_ratio','width','breadth','n','time','cell','packed','distance','detour',
++       'yawspan','turn','speed','near','nsteps','low','flags','inserted','constraints','collisions','reserve']
++EV=['hits','organisms','support','spread','deep','mean','rate','neg','closing','arm','stiff','lower','gap','normal','mass','active','saturation','prediction']
++FIELDS=FLAGS+[k+'_'+s for k in ('early','late')for s in EV]+['new','old','drift','score','change']
++def encode(sc,g,rows,result):
++ n,q,t,o=sc
++ b=partition(n)[0]
++ R=np.max(np.linalg.norm(b,axis=1))
++ w=np.ptp(b,0)
++ a=abs(b[:,0]@np.roll(b[:,1],1)-b[:,1]@np.roll(b[:,0],1))*.5
++ path=np.linalg.norm(np.diff(q[:,:2],axis=0),axis=1)
++ angle=np.diff(q[:,2])
++ dist=np.linalg.norm(q[0,:2]-q[-1,:2])
++ x=[R,a/(R*R),w.min()/R,w.max()/R,len(t),t.sum(),g.r/R,float(g.discs),dist/R,
++  path.sum()/max(.1,dist),np.ptp(q[:,2]),np.abs(angle).sum(),np.max(path/t),len(o)/max(1,len(t)),result['steps'],
++  float(result['reason']=='stalled'),float(result['reason']=='dynamics'),result['inserted'],result['constraints'],result['active'],
++  result['new_witness']]
++ ids=[];m=[];pos=[]
++ for row in (rows[:1],rows[-1:]):
++  if not row:
++   x.extend(np.zeros(len(EV)));m.append(0.);ids.append(set());pos.append(np.zeros(2));continue
++  witness,h,l=row[0]
++  d=h[:,0];z=np.maximum(0.,SAFE-d)
++  N=h[:,2:4];cos=N@N.T
++  maxgap=z.max()
++  i=int(d.argmin());j=np.argmin(cos[i])
++  ids.append(set(h[:,1]))
++  m.append(maxgap)
++  pos.append(h[i,4:6])
++  x.extend([len(h),len(ids[-1]),len(np.unique(h[:,SEG])),np.ptp(h[:,SEG]),
++         maxgap/R,z.mean()/R,np.mean(d<SAFE),np.mean(d<0.),max(0.,-cos[i,j]),
++         np.mean(abs(h[:,8]))/R,np.mean(cos<-.6),d.min()/R,(d[i]+d[j])/R,np.linalg.norm(N.mean(0)),
++         np.linalg.norm(N.T@z)/max(1.e-7,z.sum()),l['active'],l['step_norm']/R,l['pred']/R])
++ x.extend([len(ids[1]-ids[0]),len(ids[0]-ids[1]),np.linalg.norm(pos[0]-pos[1])/R,m[1]/max(.01,m[0]),(m[1]-m[0])/R])
++ a=np.asarray(x,dtype=np.float64)
++ assert a.shape==(len(FIELDS),)and np.isfinite(a).all()
++ return a
++
++def forward(z,m):
++ x=(z-m['mean'])*m['inv']
++ for i in range(2):x=np.maximum(x@m[f'w{i}']+m[f'b{i}'],0)
++ y=x@m['w2']+m['b2']
++ return y
++
++@functools.lru_cache(None)
++def params(seed):
++ with np.load(MODEL/f'sel{seed}.npz',allow_pickle=False)as a:return {k:a[k].copy()for k in a}
++@functools.lru_cache(None)
++def tuning():
++ return json.loads((MODEL/'terminal.json').read_text())
++def neural_decide(raw,input_c):
++ logit=raw[:,:3]
++ prob=1./(1+np.exp(-np.clip(logit,-30.,30.)))
++ score=prob-input_c['tradeoff']*np.minimum(1.,np.exp(np.clip(raw[:,3:],0.,14.))/15000.)
++ choice=score.argmax(1)
++ return score.max(1),choice
++class Selector:
++ def __init__(self,method):
++  self.method=method;self.rows=[]
++  self.record=dict(choice='none',decision=0,decision_ms=0.,nn_ms=0.,feature_ms=0.)
++ def consider(self,j,w,evidence,st,start,s):
++  self.rows=evidence
++  return False
++ def __call__(self,r,g,sc):
++  a=now()
++  k=self.method
++  x=None;inference=0.;score=0.;feature=0.
++  if k in ('none',*CAND):choice=k
++  else:
++   if k!='random':
++    x=encode(sc,g,self.rows,r)
++    self.vector=x;feature=ms(a)
++   if k=='sample':choice='none'
++   elif k=='random':
++    u=hashlib.sha256(sc[1].tobytes()+b'rescue11_37').digest()
++    choice=CAND[u[0]%3] if int.from_bytes(u[1:5],'little')/(1<<32)<tuning()['rate'] else 'none'
++   elif k=='heuristic':
++    p=tuning()[k]
++    score=float(p['sign']*x[p['index']])
++    choice=p['mode'] if score>=p['threshold'] else 'none'
++   elif k.startswith('sel'):
++    p=tuning()[k]
++    tic=now()
++    score,idx=neural_decide(forward(x,params(int(k[3:])))[None],p)
++    score=float(score[0])
++    choice=CAND[int(idx[0])] if score>=p['threshold'] and np.isfinite(score) else tuning()['fixed']
++    if np.isfinite(score) and score<p['threshold']:choice='none'
++    inference=ms(tic)
++   else:raise KeyError(k)
++  self.record.update(choice=choice,decision=1,decision_ms=ms(a),feature_ms=feature,nn_ms=inference,score=score)
++  return choice if choice!='none' else 'walls'
++
++def execute(g,sc,method,cap=35.):
++ start=now()
++ choice=Selector(method)
++ r,c=pipeline(g,sc,choice,cap)
++ elapsed=ms(start)-r['audit_ms']
++ r.update(choice.record)
++ r.update(ms=elapsed,over=max(0.,elapsed-cap))
++ # Explicit veto even when only the last timing check exceeded the limit.
++ if elapsed>cap:
++  r.update(reason='timeout',success=0)
++  return r,None
++ return r,c
++
++def teacher(entry):
++ m,sc=entry
++ if sc is None:return None
++ part=m['split']
++ g,_,_,_=ds.arena(part,m['map'])
++ # Symmetric branch budgets during offline data generation. No reward for
++ # an unobserved convergence after the finite expansion horizon.
++ a=Selector('sample')
++ r,_=pipeline(g,sc,a,cap=500.)
++ r0=dict(uid=m['uid'],success=r['success'],queries=r['queries'],why=r['reason'],decision=a.record['decision'])
++ if not r0['decision']:return r0
++ r0.update(dict(zip(FIELDS,a.vector)))
++ for variant in CAND:
++  s,_=execute(g,sc,variant,cap=500.)
++  assert s['decision']==1 and s['reason']!='timeout'
++  r0.update({variant+'_ok':s['success'],variant+'_pairs':max(0,s['queries']-r['queries']),variant+'_why':s['reason']})
++ return r0
++
++def labels(k):
++ assert k in ('train','validation')
++ set_seeds()
++ path=ROOT/('labels_'+k)
++ check={m['uid']:m for m in read(ROOT/(k+'.csv'))}
++ rows=[]
++ for split,i,n in PREF[k]:
++  a=ds.collection(split,n,False)
++  for start in range(0,n,100):
++   f=path/f'{split}_{start}.csv'
++   if not f.exists():
++    batch=a[start:start+100]
++    assert all(sc is None or scene_hash(sc)==check[m['uid']]['input_sha']for m,sc in batch)
++    raw=parallel(teacher,batch)
++    write(f,[r for r in raw if r])
++   rows+=read(f)
++   if start%1000==0:print(k,split,start,len(rows),flush=True)
++ assert len(rows)==sum(m['front']=='repair' for m in check.values())
++ write(ROOT/f'labels_{k}.csv',rows)
++ print(k,len(rows),sum(int(r['decision'])for r in rows),flush=True)
++if __name__=='__main__':
++ for k in sys.argv[1:]:labels(k)
+--- /dev/null
++++ b/terminal_data11.py
+@@ -0,0 +1,75 @@
++"""Frozen, disjoint procedural splits and new archive members. No timing labels here."""
++import solid_data11 as ds
++from bracket11 import heldout,outline_jobs,register,scene_hash
++from confirm11 import *
++from predict11 import MODEL
++PARAM=Path(__file__).with_name('terminal11.json')
++PREF=json.loads(PARAM.read_text())
++ROOT=OUT/'late'
++def set_seeds():
++ for k in ('train','validation','test'):
++  for s,seed,n in PREF[k]:
++   assert s not in ds.SPLITS or ds.SPLITS[s]==seed
++   ds.SPLITS[s]=seed
++ assert len(set(ds.SPLITS.values()))==len(ds.SPLITS)
++def generate_proc(k):
++ set_seeds()
++ rows=[]
++ for s,seed,n in PREF[k]:
++  a=ds.collection(s,n)
++  for m,sc in a:
++   r=dict(m)
++   if sc is not None:r['input_sha']=scene_hash(sc)
++   rows.append(r)
++ print(k,len(rows),collections.Counter(r['front'] for r in rows),flush=True)
++ p=ROOT/(k+'.csv')
++ if p.exists():assert [r.get('input_sha','') for r in rows]==[r['input_sha'] for r in read(p)]
++ else:write(p,rows)
++def public_jobs():
++ used={j[1]for j in old.spec()}|{j[1]for j in jobs('confirm')}|{j[1]for j in outline_jobs()}|{j[1]for j in heldout()}
++ conf=PREF['public']
++ for d in ('room','maze','random','street'):
++  with ZipFile(raw/(d+'-map.zip'))as z:
++   files=[f for f in sorted(z.namelist()) if f.endswith('.map')and f not in used and (d!='street'or f.endswith(conf['street_resolution_tag']))]
++  selected=[files[i]for i in np.linspace(0,len(files)-1,conf[d],dtype=int)]
++  assert len(set(selected))==conf[d],(d,len(files))
++  for f in selected:
++   for n in conf['shapes']:yield d,f,n,conf['resolution']
++def public_job(job):
++ register()
++ return generate(job)
++def public_prepare():
++ register()
++ jobs0=list(public_jobs())
++ print('archive members',len(jobs0),flush=True)
++ data=parallel(public_job,jobs0)
++ rows=[]
++ for job,ls in zip(jobs0,data):
++  assert len(ls)==PREF['public']['tasks_each']
++  for m,sc in ls:
++   r={k:v for k,v in m.items() if k!='front_ms'}
++   if sc is not None:r['input_sha']=scene_hash(sc)
++   rows.append(r)
++ assert len(rows)==len({r['uid']for r in rows})==2304
++ p=ROOT/'public.csv'
++ if p.exists():assert [r.get('input_sha','')for r in rows]==[r['input_sha']for r in read(p)]
++ else:write(p,rows)
++ print(len(rows),collections.Counter(r['front']for r in rows),flush=True)
++def freeze():
++ files=[ROOT/(k+'.csv')for k in ('train','validation','test','public')]
++ h=set()
++ for p in files:
++  u={r['input_sha'] for r in read(p) if r['input_sha']}
++  assert not u&h,'identical problem in more than one split'
++  h.update(u)
++ files.extend([PARAM,MODEL/'terminal.json',*[MODEL/f'sel{i}.npz'for i in PREF['seeds']]])
++ hashes={str(f):sha(f)for f in files}
++ p=ROOT/'lock.json'
++ if p.exists():assert json.loads(p.read_text())==hashes
++ else:dump(p,hashes)
++ print('lock',sha(p),flush=True)
++if __name__=='__main__':
++ for k in sys.argv[1:]:
++  if k=='public':public_prepare()
++  elif k=='freeze':freeze()
++  else:generate_proc(k)
+--- /dev/null
++++ b/terminal_fit11.py
+@@ -0,0 +1,101 @@
++"""Small three-seed counterfactual predictors. Training and tuning use synthetic maps only."""
++from terminal11 import *
++import torch
++from torch import nn
++from torch.nn import functional as loss
++torch.set_num_threads(1)
++def matrix(split):
++ if split not in ('train','validation'):raise ValueError('no public or final observations')
++ rows=read(ROOT/f'labels_{split}.csv')
++ core=[r for r in rows if int(r['decision'])]
++ x=np.asarray([[float(r[k])for k in FIELDS] for r in core])
++ y=np.asarray([[int(r[k+'_ok'])for k in CAND]for r in core])
++ q=np.asarray([[int(r[k+'_pairs'])for k in CAND]for r in core])
++ print(split,len(rows),len(x),y.sum(0),y.max(1).sum(),flush=True)
++ return len(rows),x,y,q
++
++def train(seed,x,y,q,test):
++ p,b,c=test
++ torch.manual_seed(seed)
++ net=nn.Sequential(nn.Linear(len(FIELDS),48),nn.ReLU(),nn.Linear(48,32),nn.ReLU(),nn.Linear(32,6))
++ opt=torch.optim.AdamW(net.parameters(),lr=.003,weight_decay=.006)
++ z=torch.Tensor(x);target=torch.Tensor(y);counts=torch.Tensor(np.log1p(q))
++ u=torch.Tensor(p);t=torch.Tensor(b);pairs=torch.Tensor(np.log1p(c))
++ mean=z.mean(0);inv=1./z.std(0).clamp(min=.02)
++ z=(z-mean)*inv;u=(u-mean)*inv
++ check=MODEL/f'sel{seed}.last.pt'
++ export=MODEL/f'sel{seed}.npz'
++ signature=[sha(ROOT/f'labels_{k}.csv')for k in ('train','validation')]
++ if check.exists():
++  state=torch.load(check,map_location='cpu',weights_only=True)
++  assert state['signature']==signature
++  opt.load_state_dict(state['opt']);net.load_state_dict(state['net'])
++  best=state['best'];history=state['history'];torch.set_rng_state(state['rng'])
++ else:history=[];best=1.e30
++ def score(pred,label,cost):
++  return loss.binary_cross_entropy_with_logits(pred[:,:3],label)+.09*loss.smooth_l1_loss(pred[:,3:],cost)
++ for epoch in range(len(history),60):
++  for idx in torch.randperm(len(z)).split(64):
++   e=score(net(z[idx]),target[idx],counts[idx])
++   opt.zero_grad();e.backward();opt.step()
++  with torch.no_grad():
++   pred=net(u)
++   v=score(pred,t,pairs).item()
++   history.append(dict(seed=seed,epoch=epoch,train_loss=score(net(z),target,counts).item(),val_loss=v,
++        brier=float(((pred[:,:3].sigmoid()-t)**2).mean()),log_mae=float(abs(pred[:,3:]-pairs).mean())))
++   if v<best:
++    best=v
++    model=dict(epoch=epoch,mean=mean.numpy().astype(float),inv=inv.numpy().astype(float))
++    for j in range(3):
++     model[f'w{j}']=net[2*j].weight.numpy().T.astype(float)
++     model[f'b{j}']=net[2*j].bias.numpy().astype(float)
++    assert np.max(np.abs(forward(p,model)-pred.numpy()))<.0002
++    bfr=io.BytesIO();np.savez(bfr,**model);atomic(export,bfr.getvalue())
++   buf=io.BytesIO();torch.save(dict(signature=signature,opt=opt.state_dict(),net=net.state_dict(),best=best,history=history,rng=torch.get_rng_state()),buf)
++   atomic(check,buf.getvalue())
++  write(ROOT/f'fit_{seed}.csv',history)
++ return params(seed)
++def calibrate(s,idx,y,q,req):
++ a=np.arange(len(s));ok=y[a,idx];calls=q[a,idx]
++ order=np.argsort(-s);r=s[order]
++ valid=(np.cumsum(ok[order])>=req)&np.r_[r[1:]!=r[:-1],True]
++ if not valid.any():return None
++ i=np.flatnonzero(valid)[0];keep=s>=r[i]
++ assert ok[keep].sum()>=req
++ return dict(threshold=float(r[i]),n=len(s),success=int(ok[keep].sum()),used=int(keep.sum()),extra=int(calls[keep].sum()))
++def fit():
++ n,x,y,q=matrix('train');m,p,b,c=matrix('validation')
++ tol=int(.003*m)
++ j=min(range(3),key=lambda j:(-b[:,j].sum(),c[:,j].sum()))
++ req=int(b[:,j].sum()-tol)
++ fixed={k:dict(success=int(b[:,i].sum()),extra=int(c[:,i].sum()))for i,k in enumerate(CAND)}
++ cfg=dict(fixed=CAND[j],validation=fixed,required=req,features=FIELDS,labels={k:sha(ROOT/f'labels_{k}.csv')for k in ('train','validation')})
++ print('Target',req,'fixed',cfg['fixed'],fixed)
++ # A fairly tuned single-feature rule. Every eligible action and sign is allowed.
++ g=[]
++ for i,k in enumerate(FIELDS):
++  for sign in (-1,1):
++   for z,mode in enumerate(CAND):
++    a=calibrate(p[:,i]*sign,np.full(len(p),z),b,c,req)
++    if a:g.append(dict(index=i,key=k,sign=sign,mode=mode,**a))
++ write(ROOT/'rule_thresholds.csv',g)
++ def best(ls):return min(ls,key=lambda a:(a['extra'],-a['success']))
++ cfg['heuristic']=best(g)
++ print('rule',cfg['heuristic'])
++ for seed in PREF['seeds']:
++  model=train(seed,x,y,q,(p,b,c))
++  pred=forward(p,model)
++  t=[]
++  for u in (0.,.05,.15,.3):
++   conf,idx=neural_decide(pred,dict(tradeoff=u))
++   fit=calibrate(conf,idx,b,c,req)
++   if fit:t.append(dict(tradeoff=u,**fit))
++  if not t:
++   raise ValueError('No acceptable model on validation. Do not touch test labels.')
++  cfg[f'sel{seed}']=dict(epoch=int(model['epoch']),**best(t))
++  print(seed,cfg[f'sel{seed}'],flush=True)
++ cfg['rate']=cfg['sel1101']['used']/len(p)
++ p=MODEL/'terminal.json'
++ if p.exists():assert cfg==json.loads(p.read_text())
++ else:dump(p,cfg)
++if __name__=='__main__':fit()
+--- /dev/null
++++ b/terminal_test11.py
+@@ -0,0 +1,76 @@
++"""Frozen local fallback test. Every method has its own, single 35 ms clock."""
++from terminal11 import *
++from terminal_data11 import public_jobs,public_job,setup,register
++from frozen_base import baseline
++from trial11 import startup,check_lock
++def stream(split):
++ if split=='test':
++  for k,seed,n in PREF['test']:
++   a=ds.collection(k,n,False)
++   for j in range(0,len(a),24):
++    def samples_(v):
++     for m,sc in v:
++      if sc is not None:yield ds.arena(k,m['map'])[0],m,sc
++    yield j//24,samples_(a[j:j+24])
++ elif split=='public':
++  for i,job in enumerate(public_jobs()):
++   g,_=setup(job)
++   yield i,((g,m,sc)for m,sc in public_job(job) if sc is not None)
++ elif split=='pilot':
++  a=ds.collection(split,300,False)
++  for j in range(0,len(a),24):
++   def pilot_(v):
++    for m,sc in v:
++     if sc is not None:yield ds.arena('pilot',m['map'])[0],m,sc
++   yield j//24,pilot_(a[j:j+24])
++ else:raise KeyError(split)
++
++def run(split):
++ set_seeds();check_lock();register()
++ for p,h in json.loads((ROOT/'lock.json').read_text()).items():assert sha(p)==h
++ methods=list(PREF['methods'])
++ if split=='public':methods+=['B2','B5','C6']
++ expected=None if split=='pilot'else{r['uid']:r for r in read(ROOT/(split+'.csv')) if r['front']=='repair'}
++ cpu=startup(methods)
++ for seed in PREF['seeds']:params(seed)
++ tuning()
++ tag='late_'+split
++ root=OUT/tag;f=root/'config.json'
++ opts=dict(cap=35.,cpu=cpu,split=split,locked=sha(ROOT/'lock.json'),methods=methods)
++ if f.exists():assert json.loads(f.read_text())==opts
++ dump(f,opts)
++ rows=[];count=0;warmup=False
++ for i,batch in stream(split):
++  path=root/f'{i}.csv'
++  if not path.exists():
++   out=[]
++   for j,(g,m,sc) in enumerate(batch):
++    if expected is not None:assert scene_hash(sc)==expected[m['uid']]['input_sha']
++    if not warmup:
++     for k in methods:
++      if k not in BASES:execute(g,sc,k)
++     warmup=True
++    for k0 in np.random.default_rng(17114+i*100+j).permutation(methods):
++     k=str(k0)
++     if k in BASES:r,c=baseline(g,sc,k)
++     else:r,c=execute(g,sc,k)
++     assert (c is not None)==bool(r['success'])
++     if c is not None:
++      assert r['audit_ms']>0 and r['ms']<=35.
++      if k not in BASES:assert min(r['area_lower'],r['lower'])>=SAFE
++      r['coef_sha']=hashlib.sha256(c.tobytes()).hexdigest()
++     out.append(dict(uid=m['uid'],name=m['name'],dataset=m['dataset'],map=m['map'],method=k,**r))
++   write(path,out)
++  rows+=read(path)
++  if i%5==0:print(i,len(rows),flush=True)
++ by=group(rows,'uid')
++ if expected is not None:assert set(k[0]for k in by)==set(expected)
++ for uid,v in by.items():
++  assert len(v)==len(set(r['method'] for r in v))==len(methods)
++  # Shared successful decisions must return the same trajectory.
++  for _,grp in group([r for r in v if int(r['success']) and r['method']not in BASES],'choice').items():
++   assert len({e['coef_sha']for e in grp})==1
++ write(OUT/(tag+'.csv'),rows)
++ for (m,),v in group(rows,'method').items():
++  print(m,len(v),sum(int(r['success'])for r in v),np.mean([float(r['ms'])for r in v]),np.mean([float(r['queries'])for r in v]),collections.Counter(r.get('choice')for r in v),flush=True)
++if __name__=='__main__':run(sys.argv[1])

@@ -1,0 +1,129 @@
+--- /dev/null
++++ b/compare11.py
+@@ -0,0 +1,12 @@
++from protocol import *
++from stats11 import paired
++def common(tag,base):
++ data=read(OUT/(tag+'.csv'))
++ by={k[0]:v for k,v in group(data,'method').items()}
++ rows=[]
++ for m,v in sorted(by.items()):
++  stat=paired(v,by[base],reps=2000)
++  rows.append(stat)
++  print(m,stat['ok'],stat['win'],stat['loss'],*[round(stat['common_'+k]/max(1.e-10,stat['common_ref_'+k]),3) for k in ('length','jerk','lateral','queries','ms')])
++ write(OUT/'progress'/(tag+'_quality.csv'),rows)
++if __name__=='__main__':common(*sys.argv[1:])
+--- /dev/null
++++ b/elastic11.hpp
+@@ -0,0 +1,42 @@
++// Reallocate excess clearance of the selected chordal poses. The envelope
++// bounds position changes at every pricing pose, not between those poses.
++extern "C" void elastic11(Scene*s,const Pose*q,const V*dir,Pose*out,int n,double target,double lambda,double beta,int passes,double*info){
++ std::vector<double> x(n+1),d(n+1,3.),lo(n+1),hi(n+1),w(n+1);
++ double maxold=0;
++ for(int i=0;i<=n;i++){
++  x[i]=(out[i].p-q[i].p).dot(dir[i]);
++  maxold=std::max(maxold,std::abs(x[i]));
++  Hit h;
++  s->query(out[i],3.+target,&h,1);
++  d[i]=std::min(d[i],std::max(0.,h.d-target));
++  if(i>0){
++   s->query((out[i-1]+out[i])*.5,3.+target,&h,1);
++   double a=std::max(0.,h.d-target);
++   d[i-1]=std::min(d[i-1],a);d[i]=std::min(d[i],a);
++  }
++ }
++ for(int j=0;j<=n;j++){lo[j]=x[j]-d[j];hi[j]=x[j]+d[j];}
++ // 0.5 magnitude^2 + lambda/2 |D x|^2 + beta/2 |D^2 x|^2.
++ // Include zero slope outside endpoints by ghost zeros. Fixed x0=xn=0.
++ double lr=1./(1.+4.*lambda+16.*beta);
++ auto get=[&](int i){return i<=0||i>=n?0.:x[i];};
++ auto score=[&](){
++  double value=0;
++  for(int j=0;j<=n;++j){
++   double a=get(j)-get(j-1),b=get(j+1)-2*get(j)+get(j-1);
++   value+=.5*(x[j]*x[j]+lambda*a*a+beta*b*b);
++  }
++  return value;
++ };
++ info[0]=score();
++ for(int k=0;k<passes;++k){
++  for(int i=1;i<n;i++){
++   double a=get(i-1)+get(i+1),b=get(i-2)+get(i+2);
++   double grad=x[i]+lambda*(2*x[i]-a)+beta*(6*x[i]-4*a+b);
++   w[i]=std::clamp(x[i]-lr*grad,lo[i],hi[i]);
++  }
++  x.swap(w);
++ }
++ info[1]=score();info[2]=maxold;
++ for(int j=1;j<n;j++)out[j].p=q[j].p+dir[j]*x[j];
++}
+--- /dev/null
++++ b/elastic11.py
+@@ -0,0 +1,38 @@
++from strip11 import *
++smooth=define('elastic11',None,P,P,P,P,I,D,D,D,I,P)
++
++def refine(s,q,z,v,mode):
++ z=arr(z.copy());q=arr(q);v=arr(v)
++ assert z.shape==q.shape and q.shape==(len(v),3) and v.shape==(len(q),2) and np.max(np.linalg.norm(v,axis=1))<=1+1e-10
++ info=np.empty(3)
++ smooth(s.handle,ptr(q),ptr(v),ptr(z),len(q)-1,.133,5.,2.,48,ptr(info))
++ return z,info
++
++def propose(s,q,t,mode,stat,trace=None):
++ v=normals(q)
++ z,score=prior(s,q,'bandcoarse-2',stat)
++ if mode=='elastic':
++  y,info=refine(s,q,z,v,mode)
++ elif mode=='polish':
++  center=np.rint(((z[:,:2]-q[:,:2])*v).sum(1)*9/(s.radius*2+.52)).astype(np.int32)
++  y,info=project(s,q,v,np.ones(2*len(t),np.uint8),rad=2,center=center)
++ else:raise KeyError(mode)
++ if trace is not None:trace[-1].update(raw_seed=z,refinement=info)
++ return y
++def test():
++ from synthetic11 import synth
++ rows=[]
++ for i in range(160):
++  sc,m=synth('dev',i)
++  n,q,t,o=sc
++  s=Solid(partition(n)[0],dots=o,gate=1)
++  v=normals(q)
++  z,_=prior(s,q,'bandcoarse-2',collections.Counter())
++  r,info=refine(s,q,z,v,'elastic')
++  def get(x):return s.query(np.vstack((x,(x[1:]+x[:-1])*.5)),.133)[:,0]
++  diff=get(z)-get(r)
++  assert np.max(diff)<1e-8
++  assert np.array_equal(z[[0,-1]],r[[0,-1]]) and info[1]<=info[0]+1e-7
++  rows.append([*info,diff.max()])
++ print('checked cost + pricing pose bounds',len(rows),'average cost',np.mean(rows,0))
++if __name__=='__main__':test()
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -6,6 +6,9 @@
+  if method.startswith('policy'):
+   from predict11 import predict
+   return predict(s,q,t,method,stat,trace)
++ if method in ('elastic','polish'):
++  from elastic11 import propose
++  return propose(s,q,t,method,stat,trace)
+  if method.startswith('pose'):
+   from pose11 import propose
+   return propose(s,q,t,method,stat,trace)
+@@ -13,7 +16,7 @@
+ def settings(method):
+  if method in ('base','face','reserve','corridor','insert','split','tight','adapt','critical','bridge'):return 'none'
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+- if method.startswith(('policy','pose')):return method
++ if method.startswith(('policy','pose','elastic','polish')):return method
+  raise ValueError(method)
+ def plan(g,sc,conf,trace=None):
+  start=now();st=collections.Counter()
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -372,3 +372,4 @@
+ #include "observe11.hpp"
+ #include "front11.hpp"
+ #include "collector11.hpp"
++#include "elastic11.hpp"

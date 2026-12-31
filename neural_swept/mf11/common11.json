@@ -1,0 +1,8 @@
+{
+ "version":"11.66",
+ "seed":116601,"cap":35,
+ "anchor":"gate",
+ "methods":["B2","B3","B5","C0","C5","C6","base","axial","batch","gate"],
+ "primary":[["gate","B2"],["gate","B3"],["gate","B5"],["gate","C0"],["gate","C5"],["gate","C6"],["base","B2"],["gate","base"],["batch","axial"],["gate","batch"]],
+ "role":"Re-measure all frozen point baselines and entity exchange with fused interval screening, dense checks, dynamics and independent dyadic proof in one call. Axial retains unfused calls for isolation. Extra historical GEOS replays are vetoes. No selection on sealed or other external sets."
+}

@@ -1,0 +1,18 @@
+{
+  "version":"11.77",
+  "question":"Test transfer of compressed fine-grid checks, free yaw and a full rectangle detour on different fixed endpoints and footprint combinations. Same previously inspected map images, no new map claim.",
+  "scenes":["glass","warehouse"],
+  "names":["U","long","notch11"],
+  "seed":117701,
+  "measurement_seed":117702,
+  "n":96,
+  "nearest_pixel_m":0.56,
+  "length_m":[1.2,20],
+  "methods":["B2","B5","C6","regular","retry","sweep","detour"],
+  "window_comparisons":[["detour","regular"],["detour","sweep"],["detour","B2"],["detour","C6"],["retry","regular"],["sweep","retry"]],
+  "routes":["raster","corners","hybrid"],
+  "route_comparisons":[["hybrid","raster"],["corners","raster"]],
+  "window_cap":35,
+  "route_cap":500,
+  "note":"Entire archives checked with a separate dyadic sweep. Keep all failed tasks. Data from these two images are not counted as independent maps for significance."
+}

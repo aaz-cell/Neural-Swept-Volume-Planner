@@ -1,0 +1,13 @@
+{
+  "rate_mean": [
+    "crop_joint"
+  ],
+  "rate_mean_p95_audit": [
+    "crop_joint",
+    "defer_joint",
+    "pin_joint"
+  ],
+  "rate_with_audit": [
+    "crop_joint"
+  ]
+}

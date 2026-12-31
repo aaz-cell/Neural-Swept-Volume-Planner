@@ -1,0 +1,473 @@
+--- a/city11.py
++++ b/city11.py
+@@ -110,7 +110,7 @@
+         integer11.audit_route if isroute else integer11.audit_window,stamp=SET,
+         source=lambda:stream(isroute),population=population)
+ def report(part):
+-    import evidence11 as evidence
++    import paired_report11 as evidence
+     tag='city_'+part
+     pairs=SET[part]['primary']
+     evidence.evidence(tag,[tag],pairs)
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -18,11 +18,22 @@
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose','elastic','polish')):return method
+  raise ValueError(method)
+-def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None,correction=step,geometry=Solid):
++def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None,correction=step,geometry=Solid,initial=None):
+  start=now();st=collections.Counter()
+  name,q,t,o=sc;n=len(t);body=partition(name)[0]
+  s=geometry(body,g,None if g is not None else o,gate=conf.gate)
+- c=coeff(q,t)
++ if initial is None:
++  c=coeff(q,t)
++ else:
++  # An inherited point-safe iterate may have non-global MINCO derivatives.
++  # Keep its polynomial coefficients. Never infer a plan from knots alone.
++  c=np.array(initial,copy=True,dtype=np.float64,order='C')
++  if (conf.name!='fast_base' or c.shape!=(len(t),6,3) or not np.isfinite(c).all()):
++   raise ValueError('unexpected handoff')
++  from block import joints as join_at
++  ep=join_at(c,t);bc=bc0(q)
++  if max(np.max(abs(ep[0,-1]-bc[3:])),np.max(abs(ep[1,0]-bc[:3])))>1.e-7:
++   raise ValueError('handoff endpoints')
+  J=None;cache=np.empty((0,13))
+  evidence=[] if decide is not None else None
+  why='endpoint' if s.query(q[[0,-1]],.1)[:,0].min()<SAFE else 'init'
+--- a/historical_points11.py
++++ b/historical_points11.py
+@@ -91,7 +91,7 @@
+     print('verified rows',len(data),flush=True)
+ 
+ def report():
+-    from evidence11 import evidence
++    from paired_report11 import evidence
+     # Independent scenes, with the same paired CI as for point-set transfer.
+     evidence(tag,[tag],D['contrasts'])
+ 
+--- a/junction11.py
++++ b/junction11.py
+@@ -200,11 +200,11 @@
+                      oneclock11.control,stamp=design,source=stream,population=n)
+ 
+ def report():
+-    import evidence11
++    import paired_report11
+     import stats11
+     stats11.K.extend(k for k in ('junction_shifts','junction_proposals','junction_pairs',
+       'junction_result','junction_review_ms','integer_ms','veto_ms') if k not in stats11.K)
+-    evidence11.evidence(tag,[tag],design['contrasts'])
++    paired_report11.evidence(tag,[tag],design['contrasts'])
+     index={r['uid']:r for r in read(root/'tasks.csv')}
+     stats=[]
+     for r in read(OUT/(tag+'.csv')):
+--- a/maps2.py
++++ b/maps2.py
+@@ -183,7 +183,7 @@
+         wave11.evaluate if route else measure,integer11.audit_route if route else oneclock11.control,
+         stamp=spec,source=lambda:stream(route),population=n)
+ def report():
+-    import evidence11 as ev
++    import paired_report11 as ev
+     from stats11 import K
+     K.extend(k for k in ('integer_ms','integer_pairs','veto_ms','before_veto_ms','veto_polygons','veto_scheduled')if k not in K)
+     fresh={r['file']for r in read(root/'maps.csv')if not r['repeated']}
+--- /dev/null
++++ b/migration_plot11.py
+@@ -0,0 +1,80 @@
++"""Spatial versus temporal blind spots, with an independently bracketed example."""
++from indoor_plot11 import page,finish,ink,light,orange,navy,teal,gray,pale,blue,panel,plt,rot,OUT,read,Polygon,Rectangle,sh,np
++import json,sys
++from protocol import old,load,coeff,partition,basis
++
++def alias():
++    proof=OUT/'portable/alias_edge'
++    z=json.loads((proof/'summary.json').read_text());settings=z['settings']
++    timing=read(proof/'checks.csv')
++    job=next(x for x in old.spec()if x[1]==settings['case'].split('.',1)[-1].rsplit('.',1)[0])
++    g,cases=load(job)
++    n,q,t,ob=next(sc for m,sc in cases if int(m['id'])==int(settings['case'].rsplit('.',1)[-1]))
++    b=partition(n)[0];c=coeff(q,t);i=settings['segment']
++    tw=z['witness_s'];ss=t[:i].sum()
++    u=t[i]*settings['fraction'][0]/settings['fraction'][1]
++    seconds=u+np.arange(-120,121)*t[i]/(256*100)
++    p=basis(seconds)@c[i]
++    d=g.distances(b,p)*1000
++    now=p[120];w=b@rot(now[-1])+now[:2]
++    a=sh.Polygon(w)
++    pt=sh.points(ob)
++    k=sh.distance(a,pt).argmin()
++    line=sh.get_coordinates(sh.shortest_line(a,g.tree.geometries[g.tree.nearest(a)]))
++    linept=sh.get_coordinates(sh.shortest_line(a,pt[k]))
++    assert abs(tw-ss-u)<1e-10 and d[120]<settings['witness_ceiling_um']/1000 and min(d[20],d[220])>=settings['sample_floor_um']/1000
++    rows=[dict(panel='time',t_s=ss+x,distance_mm=y,sampled=int(j in (20,220)),witness=int(j==120)) for j,(x,y)in enumerate(zip(seconds,d))]
++    rows.extend(dict(panel='brackets',**r)for r in timing)
++    for kind,v in [('robot',w),('point',linept),('solid',line)]:
++        rows.extend(dict(panel='map',component=kind,x_m=x,y_m=y)for x,y in v)
++    rows.extend(dict(panel='levels',**r)for r in read(OUT/'tables/before/sampling.csv')if r['dataset']=='all')
++    f=page('A 19 ms violation between two clear samples',
++           'MovingAI Street   /   Milan_2_256, scenario 636    •    original trajectory    •    1.20 × 0.50 m footprint    •    90 mm required',
++           'The line in B is a GEOS reconstruction for illustration. The time bracket and the continuous point-cloud result use independent enclosures.',6.1)
++    ax=f.add_axes([.067,.231,.237,.491])
++    panel(ax,'A   The wall corner')
++    x0,y0=settings['corner']
++    ax.set(xlim=(-.185,.106),ylim=(-.152,.151),aspect='equal')
++    ax.add_patch(Rectangle((0,0),1,1,color=gray))
++    ax.add_patch(Polygon(w-[x0,y0],facecolor='#b3dad4',edgecolor=teal,lw=1.5))
++    ax.plot(*(linept-[x0,y0]).T,color=navy,lw=1.7,ls='--')
++    ax.plot(*(line-[x0,y0]).T,color=orange,lw=2.0)
++    ax.scatter(*(linept[-1]-[x0,y0]),color=navy,s=29,zorder=3)
++    ax.scatter(*(line-[x0,y0]).T,color=orange,s=22,zorder=4)
++    ax.text(-.169,.109,'Body',weight='bold',color=teal)
++    ax.text(.018,.10,'Solid',weight='bold')
++    ax.annotate('Point set',xy=(.0,.072),xytext=(.017,.049),size=9,color=navy,va='center')
++    ax.annotate(f'{1000*a.distance(pt[k]):.1f} mm',xy=(-.035,.023),xytext=(-.143,.065),
++        arrowprops=dict(arrowstyle='-',color=navy),color=navy,weight='bold',size=9)
++    ax.annotate(f'{d[120]:.3f} mm',xy=(-.044,-.022),xytext=(-.046,-.09),color=orange,weight='bold',size=9,
++        arrowprops=dict(arrowstyle='-',color=orange))
++    ax.set_xlabel('Offset from corner (m)')
++    ax.set_xticks([-.15,-.10,-.05,0,.05,.10]);ax.set_yticks([-.1,0,.1]);ax.tick_params(labelsize=8.5)
++    ax=f.add_axes([.395,.236,.282,.48])
++    panel(ax,'B   Inside one sampling gap')
++    x=(seconds-u)*1000
++    lower=1000*(min(float(r['t0'])for r in timing if r['state']=='strict')-tw)
++    upper=1000*(max(float(r['t1'])for r in timing if r['state']=='strict')-tw)
++    ax.axvspan(lower,upper,facecolor='#fbe4dc')
++    ax.axhline(90,color=ink,ls='--',lw=1)
++    ax.plot(x,d,color=navy,lw=1.9)
++    ax.fill_between(x,d,90,where=d<90,color=orange,alpha=.3,interpolate=True)
++    ax.scatter(x[[20,220]],d[[20,220]],edgecolors='white',color=navy,s=56,zorder=4)
++    ax.scatter(0,d[120],s=30,color=orange,zorder=4)
++    ax.set(xlim=(-18,18),ylim=(89.72,90.73),xlabel='Time from 41.31015625 s (ms)',ylabel='Area clearance (mm)')
++    ax.set_xticks([-15,-10,-5,0,5,10,15]);ax.tick_params(labelsize=8.8)
++    ax.text(-16,90.60,'128 subintervals per segment',size=9.4,weight='bold',color=navy)
++    ax.annotate(f'{d[20]:.3f}',xy=(x[20],d[20]),xytext=(-16.2,90.23),size=9,color=navy)
++    ax.annotate(f'{d[220]:.3f}',xy=(x[220],d[220]),xytext=(6.2,90.43),size=9,color=navy)
++    ax.annotate('',xy=(lower,89.8),xytext=(upper,89.8),arrowprops=dict(arrowstyle='<->',color=orange,lw=1.5))
++    ax.text((lower+upper)/2,89.74,f'{(upper-lower):.4f} ms',ha='center',color=orange,weight='bold',size=9.5)
++    ax=f.add_axes([.733,.238,.231,.49]);ax.axis('off')
++    panel(ax,'C   Independent checks')
++    for j,(label,num,cc)in enumerate([('108 points, all times','≥ 90 mm',teal),('Full area at sample times','≥ 90.069 mm',teal),
++                   ('Full area at witness','< 89.858 mm',orange),('Time below 90 mm',f"{z['violation_lower_ns']/1e6:.6f}–{z['violation_upper_ns']/1e6:.6f} ms",orange)]):
++        y=.93-.253*j
++        ax.text(.005,y,label,color=light,transform=ax.transAxes,fontsize=9.9)
++        ax.text(.005,y-.105,num,color=cc,transform=ax.transAxes,fontsize=12 if j<3 else 10.8,weight='bold')
++        if j<3:ax.plot([0,1],[y-.16]*2,color=gray,transform=ax.transAxes,lw=.8)
++    f.text(.045,.093,'This was the sole confirmed initial deficit missed at 128 subdivisions among the 3,044 unsafe launches. The reconstruction uses unrounded poses.',size=9.4,color=light)
++    finish(f,'24_milan',rows)
+--- /dev/null
++++ b/paired_report11.py
+@@ -0,0 +1,134 @@
++"""Metrics for the added ablations. Paired CIs always resample task or map."""
++from stats11 import *
++from pathlib import Path
++def evidence(tag,tags,pairs,detailed=True):
++ v=load(tags)
++ sizes=[len(s) for s in group(v,'method').values()]
++ assert len(set(sizes))==1 and len(v)==len({(a['uid'],a['method'])for a in v})
++ h=summaries(v,tag)
++ rows=[x for x in h if x['dataset']=='all']
++ dump(TABLES/tag/'frontier.json',dict(rate_mean_p95_audit=frontier(rows),rate_mean=frontier(rows,('ms',)),rate_with_audit=frontier(rows,('with_audit',))))
++ contrasts(v,tag,pairs,detailed)
++def budgets():
++ rows=[];effects=[]
++ for k in ['points','grid']:
++  for knob in ['k4','k8','k16','q300','q1000','t5','t10','t35']:
++   tag=k+'_'+knob;v=load([tag])
++   a={key[0]:part for key,part in group(v,'method').items()}
++   primary='fast_base' if k=='grid' else 'fast_bandcoarse-2'
++   for method,g in a.items():
++    x=metrics11(g)
++    key=dict(scope=k,knob=knob)
++    e=arr(g,'success')==1
++    kq=int(knob[1:])
++    if knob[0]=='q':assert np.all(arr(g,'queries')[e]<=kq)
++    if knob[0]=='t':assert np.all(arr(g,'ms')[e]<=kq+1e-8)
++    if knob[0]=='k':assert np.all(arr(g,'steps')<=kq)
++    rows.append(dict(**key,method=method,quota=sum('query' in r['reason'] for r in g),**x))
++    if method==primary:continue
++    effects.append(dict(**key,**paired(a[primary],g)))
++ write(TABLES/'budgets'/'summary.csv',rows)
++ write(TABLES/'budgets'/'paired.csv',holm(effects))
++def risk(tag):
++ names=['net1101','net1102','net1103','depth','rule','random','four']
++ pairs=[(m,'full') for m in names]+[(m,b)for m in names[:3]for b in ['four','rule']]
++ if tag=='risk_challenge':pairs.extend([('full',m)for m in ['B2','B5','C6']])
++ evidence(tag,[tag],pairs)
++ v=load([tag]);ref={r['uid']:r for r in v if r['method']=='full'}
++ perf=[]
++ for (m,),a in group(v,'method').items():
++  if m not in names:continue
++  moving=arr(a,'decision',0)>0
++  pred=arr(a,'handoff',0)>0
++  truth=np.array([int(ref[r['uid']]['success']) for r in a],bool)
++  valid=np.array([ref[r['uid']]['reason']!='timeout' for r in a])
++  perf.append(dict(method=m,n=len(a),engaged=moving.sum(),handoff=pred.sum(),no_solution_handoff=(~truth&pred&valid).sum(),lost_to_prediction=(pred&truth).sum(),
++    unknown_timeout=(pred&~valid).sum(),discretionary_saves=((~truth)&moving).sum(),
++    predict_ms=measure([r for r in a if value(r,'decision',0)],'decision_ms'),forward_ms=measure([r for r in a if value(r,'decision',0)],'nn_ms')))
++ write(TABLES/tag/'handoff.csv',perf)
++def extra():
++ a=load(['eval_scale','eval_confirm','extra_scale','extra_confirm'])
++ groupby={}
++ for r in a:
++  if r['name']!='rect':continue
++  key=(r['dataset'],r['map'],r['uid'].split('.rect.')[0],r['method'])
++  groupby.setdefault(key,{})[float(r['resolution'])]=r
++ common=[v for v in groupby.values() if len(v)==3]
++ rows=[g[f] for g in common for f in (.8,1.,1.25)]
++ out=[]
++ for (m,s),b in group(rows,'method','resolution').items():
++  out.append(dict(method=m,resolution=s,**metrics11(b)))
++ write(TABLES/'matched_scales.csv',out)
++ variants=[]
++ for d in ('confirm','scale','ros2','barnshape'):
++  f=read(OUT/(d+'_manifest.csv'))
++  t=load(['eval_'+d,'extra_'+d])
++  for (m,),a in group(t,'method').items():
++   for axes in (['name','resolution'],['dataset','name','resolution']):
++    for label,part in group(f,*axes).items():
++     ids={z['uid'] for z in part if z['front']=='repair'}
++     w=[z for z in a if z['uid'] in ids]
++     assert len(w)==len(ids)
++     r=dict(split=d,method=m,**dict(zip(axes,label)),raw=len(part),direct=sum(z['front']=='direct' for z in part),endpoint=sum(z['front']=='endpoint' for z in part))
++     if w:r.update(metrics11(w))
++     variants.append(r)
++ write(TABLES/'transfers.csv',variants)
++def process(tag):
++ if tag.startswith('sealed_'):
++  scope=tag.split('_')[1]
++  cfg=json.loads(Path(__file__).with_name('final_holdout11.json').read_text())[scope]
++  return evidence(tag,[tag],cfg['primary']+cfg['secondary'])
++ if tag.startswith('parity_'):
++  cfg=json.loads(Path(__file__).with_name('parity11.json').read_text())
++  evidence(tag,[tag],cfg['primary'])
++  v=load([tag]);rows=[]
++  for (m,),a in group(v,'method').items():
++   if m in ('memo','base'):continue
++   rows.append(dict(method=m,n=len(a),legacy_clock_passes=int(arr(a,'legacy_ok').sum()),all_checks=int(arr(a,'success').sum()),legacy_ms=measure(a,'legacy_ms'),wall_ms=measure(a,'ms')))
++  write(TABLES/tag/'clocks.csv',rows)
++  return
++ if tag.startswith('allroute_'):
++  cfg=json.loads(Path(__file__).with_name('route_clock11.json').read_text())
++  return evidence(tag,[tag],cfg['primary'])
++ if tag.startswith('clock_'):
++  cfg=json.loads(Path(__file__).with_name('timebox11.json').read_text())
++  return evidence(tag,[tag],cfg['primary'])
++ if tag.startswith('late_'):
++  opts=json.loads((Path(os.getenv('MF11_MODEL','models/mf11'))/'terminal.json').read_text())
++  fixed=opts['fixed']
++  cond=['sel1101','sel1102','sel1103']
++  pairs=[(m,b)for m in cond for b in (fixed,'heuristic','random','none')]
++  pairs.extend([(fixed,b)for b in ('axis','phase','heuristic','none','B2','B5','C6') if b!=fixed])
++  evidence(tag,[tag],pairs)
++  r=load([tag]);out=[]
++  for (k,),a in group(r,'method').items():
++   if k in ('B2','B5','C6'):continue
++   d=[x for x in a if int(value(x,'decision',0))]
++   tried=[x for x in d if x['choice']!='none']
++   out.append(dict(method=k,n=len(a),eligible=len(d),retries=len(tried),recovered=int(sum(arr(tried,'success'))),
++                   action_counts=json.dumps(collections.Counter(x['choice']for x in d),sort_keys=True),
++                   additional_time=measure(d,'decision_ms'),decision_net=measure(d,'nn_ms'),feature=measure(d,'feature_ms')))
++  write(TABLES/tag/'secondary.csv',out)
++  return
++ if tag.startswith('cert_'):return evidence(tag,[tag],[('dual_memo','dual_base'),('dual_memo','hull_memo'),('dual_memo','triple_memo')])
++ if tag.startswith('raster_'):return evidence(tag,[tag],[('port','turn'),('fine16','turn'),('fine16','port'),('port','raster')])
++ if tag.startswith('memo_'):return evidence(tag,[tag],[('memo','screen'),('memo','eager'),('eager','screen')])
++ if tag.startswith('local_') or tag=='portal_dev' or tag=='lift_dev':
++  return evidence(tag,[tag],[('screen','phase'),('screen','walls'),('phase','walls'),('phase','axis'),('phase','eight'),('phase','together'),('censor','walls')])
++ if tag.startswith('cross_'):
++  return evidence(tag,[tag],[('solid_cut','proxy'),('solid_cut','solid'),('solid','proxy'),('proxy_cut','proxy'),('solid_cut','proxy_cut'),('solid_cut','escalate')])
++ if tag.startswith('margin'):
++  return evidence(tag,[tag],[('walls','fixed'),('fixed94','fixed'),('pair','fixed'),('walls','fixed94')])
++ if tag.startswith('joint_'):
++  tags=['route_front',tag] if tag=='joint_original' else [tag]
++  return evidence(tag,tags,[('bracket','turn')])
++ if tag=='budgets':return budgets()
++ if tag.startswith('risk_'):return risk(tag)
++ if tag=='transfer':return extra()
++ if tag=='quality':return evidence(tag,[tag],[(m,'fast_bandcoarse-2')for m in ['fast_elastic','fast_polish','fast_full','fast_bandcoarse-1','fast_bandzero-1','fast_bandhand-1','fast_bandrand-1','fast_policy1-1101','fast_policy1-1102','fast_policy1-1103','B5']],False)
++ if tag=='route_total':return evidence(tag,['route_original','route_front','flow_public','route_recovery'],[('turn','expand'),('turn','still'),('adaptive','expand'),('adaptive','turn'),('reserveshiftflow','turn'),('reserveflow','turn'),('reservecompactflow','turn'),('expand','locked')])
++ if tag.startswith('route_'):return evidence(tag,[tag],[('adaptive','turn'),('reserveshiftflow','turn')])
++ if tag=='dual_full':return evidence(tag,[tag],[('fast_bridge','fast_base')])
++ raise KeyError(tag)
++if __name__=='__main__':
++ for x in sys.argv[1:]:process(x)
+--- a/postmath11.py
++++ b/postmath11.py
+@@ -1,5 +1,5 @@
+ """Report the add-on numerical studies separately from the frozen primary tests."""
+-from evidence11 import evidence
++from paired_report11 import evidence
+ from stats11 import *
+ DEFAULT=Path(__file__).resolve().parent
+ GATES=json.loads((DEFAULT/'integer11.json').read_text())
+--- /dev/null
++++ b/referral11.json
+@@ -0,0 +1,12 @@
++{
++  "version":"11.173",
++  "purpose":"When C6 passes its point gate but fails on solid geometry, does keeping the polynomial improve strict repair over resetting it under equal remaining steps? Can the two-stage design beat beginning with whole solids?",
++  "scope":"Posterior mechanism audit. Same initial trajectories for all methods. C6 must run online from scratch. No replay files, labels, history flags, or feasibility diagnoses in any method.",
++  "endpoint":"All 3050 launches. Budget shared end-to-end among C6, its point audit and the rest of the computation, including all automatic vetoes. Additional independent legacy replay only rejects. Fixed splice times and original support for all except gate. No action for point failures. Apply retry only after failed full-area review.",
++  "cap":35,
++  "max_steps":8,
++  "seed":121730,
++  "methods":["C6","resume","reset","base","gate"],
++  "contrasts":[["resume","C6"],["resume","reset"],["base","resume"],["gate","resume"]],
++  "counts":{"dev":327,"original":3050,"even4":1496}
++}
+--- /dev/null
++++ b/referral11.py
+@@ -0,0 +1,140 @@
++"""Handoff experiment from an actual C6 point success after solid rejection.
++
++The two continuation mechanisms share the same total count, clock and terminal
++checks. No access to previous experimental outcomes inside the live solve.
++"""
++import sys,json
++from dataclasses import replace
++from pathlib import Path
++from functools import partial
++from collections import Counter
++import numpy as np
++from protocol import OUT,read,write,group,partition,legacy,old,key,load,coeff
++from common11 import common,exchange,now,ms
++from oneclock11 import execute,control,paired11,startup
++from subcover_trial11 import report
++from repair11 import cfg
++
++T=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def handoff(g,sc,conf,*,carry,repair=legacy.repair,solve=exchange):
++    start=now()
++    r,c=repair(sc,"C6",conf.cap,conf.steps,conf.quota)
++    count=int(r['steps'])
++    info=dict(legacy_ms=r['ms'],legacy_inside=r['audit_ms'],legacy_steps=count,point_ok=int(r['success']),
++              point_calls=int(r['queries']),point_lower=r.get('lower'),point_clearance=r.get('clearance'),
++              called=0,corrected=0,feedback_ms=0.,feedback_steps=0,preceding='point_'+r['reason'])
++    r.update(area_ms=0.,area_checks=0)
++    if c is not None:
++        assert r['success'] and 0<=count<=conf.steps
++        tic=now()
++        status,lo,hi,n=g.review_trajectory(partition(sc[0])[0],c,sc[2])
++        work=ms(tic)
++        info['preceding']=status
++        r.update(grid_lower=lo,grid_upper=hi,lower=lo,clearance=hi,area_lower=lo,area_upper=hi,
++                 grid_calls=n,grid_reason=status,area_checks=1,area_ms=work)
++        if status!='ok':
++            incoming=c
++            c=None
++            r.update(success=0,reason='grid_'+status)
++            left=conf.cap-ms(start)
++            if left>0 and conf.steps>count:
++                tic=now()
++                local=replace(conf,steps=conf.steps-count,cap=left,quota=conf.quota-r['queries'])
++                u,c=solve(g,sc,local,initial=incoming if carry else None)
++                info.update(called=1,carry=int(carry),feedback_ms=ms(tic),feedback_steps=u['steps'],
++                            corrected=int(u['success']),handoff_inner=u['ms'],handoff_review=u['audit_ms'])
++                r={**u,**{k:r.get(k,0)+u.get(k,0)for k in
++                             ['steps','queries','area_checks','area_ms','events','model_ms','qp_ms','audit_ms','features','inference']},
++                   'grid_reason':status,'grid_calls':n,'grid_lower':lo,'grid_upper':hi}
++    elapsed=ms(start)
++    r.update(info,ms=elapsed,over=max(0.,elapsed-conf.cap))
++    assert r['steps']==count+info['feedback_steps']and r['steps']<=conf.steps
++    if elapsed>conf.cap:
++        r.update(success=0,reason='timeout')
++        c=None
++    return r,c
++
++def backend(g,sc,name,kind,cap):
++    if kind in ('resume','reset'):
++        solver=partial(handoff,carry=kind=='resume')
++        return common(g,sc,name,'base',cap,k=T['max_steps'],fixed_backend=solver)
++    return common(g,sc,name,kind,cap,k=T['max_steps'])
++
++def attempt(g,sc,name,kind,cap):
++    return execute(g,sc,name,kind,cap,verification='joint',backend=backend)
++
++def tests():
++    from common11 import Fused
++    from block import joints
++    startup(['C6','base','gate'])
++    job=next(u for u in old.spec()if u[0]=='barn'and int(u[1])==0)
++    g,batch=load(job)
++    m,sc=batch[0];name,q,t,_=sc
++    test=cfg('fast_base',steps=8,cap=1000.)
++    row,c=legacy.repair(sc,'C6',1000)
++    assert c is not None and np.max(abs(c-coeff(q,t)))>1e-8
++    for carry in (True,False):
++        logs=[]
++        def observe(g,sc,conf,initial):
++            trial=[]
++            r,w=exchange(g,sc,conf,trace=trial,initial=initial)
++            logs.append((trial,conf.steps,conf.cap))
++            return r,w
++        r,p=handoff(Fused(g),sc,test,carry=carry,solve=observe)
++        assert len(logs)==1
++        trial,n,allow=logs[0]
++        assert r['point_ok'] and r['called']and r['preceding']=='witness'
++        assert n==test.steps-row['steps']and 0<allow<test.cap
++        assert np.array_equal(trial[0]['c'],c if carry else coeff(q,t))
++        assert r['success'] and p is not None
++        r,p=attempt(g,sc,name,'resume' if carry else 'reset',1000)
++        assert r['steps']<=8 and r['success']and p and r['lower']>=.09
++    r,p=handoff(Fused(g),sc,replace(test,steps=row['steps']),carry=True)
++    assert not r['success']and not r['called']and p is None
++    for z in [c[:-1],c+1,c*np.nan]:
++        try:exchange(Fused(g),sc,test,initial=z)
++        except ValueError:continue
++        raise AssertionError('missing input check')
++    for k in T['methods']:
++        r,p=attempt(g,sc,name,k,1e-9)
++        assert r['reason']=='timeout' and not r['success'] and p is None
++    print('handoff starts, splice, step, veto and deadline checks passed',flush=True)
++
++def summaries(tag):
++    report(tag,T['contrasts'])
++    rows=read(OUT/(tag+'.csv'))
++    sums=[]
++    for (method,),arms in group(rows,'method').items():
++        if method!='gate':assert all(int(r['steps'])<=T['max_steps']for r in arms)
++        for cause,z in [('all',arms)]+[(k[0],v) for k,v in group(arms,'preceding').items() if k[0]]:
++            rec=dict(method=method,entry=cause,n=len(z))
++            for k in ('success','called','corrected','point_ok','wrong'):
++                rec[k]=sum(int(r.get(k)or 0)for r in z)
++            for k in ('steps','feedback_steps','legacy_steps','ms','feedback_ms','legacy_inside','audit_ms','queries'):
++                rec[k]=np.mean([float(r.get(k)or 0)for r in z])
++            rec['timeouts']=sum(r['reason']=='timeout'for r in z)
++            sums.append(rec)
++    write(OUT/'tables'/tag/'handoff.csv',sums)
++    cond=[]
++    for (uid,),a in group(rows,'uid').items():
++        x={r['method']:r for r in a}
++        z=[x[t]for t in ('resume','reset')]
++        both=all(int(r['called'])for r in z)
++        if both:
++            assert len({(r['legacy_steps'],r['preceding'],r['point_calls'])for r in z})==1
++            cond.append(dict(uid=uid,map=a[0]['map'],dataset=a[0]['dataset'],entry=z[0]['preceding'],spent=z[0]['legacy_steps'],
++                **{k:int(r['success'])for k,r in x.items()}))
++    write(OUT/'tables'/tag/'shared.csv',cond)
++    print('common transfers',len(cond),Counter((x['resume'],x['reset'])for x in cond))
++
++def run(split):
++    startup(['C6','base','gate'])
++    tag='referral_'+split
++    paired11.compare(tag,split,False,T['methods'],T['cap'],T['seed'],attempt,control,stamp=T,population=T['counts'][split])
++    summaries(tag)
++
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        if split=='test':tests()
++        else:run(split)
+--- a/report11.py
++++ b/report11.py
+@@ -1,6 +1,6 @@
+ """Build the paper tables from per-trial CSVs, never from prior rounded rates."""
+ import stats11 as stats
+-import evidence11 as extra
++import paired_report11 as extra
+ from stats11 import OUT,TABLES,read,write,group,metrics11,load,holm,paired,frontier,arr,measure
+ from protocol import dump,np,sys,json,Path
+ from ceiling11 import original_ceiling,screen

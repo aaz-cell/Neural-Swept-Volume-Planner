@@ -1,0 +1,147 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "B2_joint",
+    "B5_joint",
+    "C6_joint",
+    "base_joint",
+    "gate",
+    "gate_joint",
+    "directional_joint",
+    "detour_joint"
+  ],
+  "route": false,
+  "seed": 121160,
+  "spec": {
+    "experiment": {
+      "cap": 35,
+      "citation": "Kuang et al., IR-MCL, RA-L 2023. https://github.com/PRBonn/ir-mcl/blob/main/PREPARE_DATA.md",
+      "contrasts": [
+        [
+          "detour_joint",
+          "gate_joint"
+        ],
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "directional_joint",
+          "gate_joint"
+        ],
+        [
+          "detour_joint",
+          "B2_joint"
+        ],
+        [
+          "detour_joint",
+          "B5_joint"
+        ],
+        [
+          "detour_joint",
+          "C6_joint"
+        ],
+        [
+          "gate_joint",
+          "base_joint"
+        ]
+      ],
+      "distance_m": [
+        1.2,
+        20
+      ],
+      "footprints": [
+        "rect",
+        "chisel11",
+        "recess11"
+      ],
+      "free_threshold": 0.196,
+      "front_radius": 0.21,
+      "holdout": "No visitor labels or measured sensor/map inputs for any training. No hyperparameter changes. Never delete invalid endpoints, failed searches or missing solutions. Unknown or ambiguous occupancy is an obstacle. No raw data redistribution.",
+      "hypothesis": "On independent dense laser maps the previously frozen fine-grid detour should outperform the coarse geometry gated reconstruction on the MF10 first failed rest-to-rest block. On complete paths compare two fine-angle grid searches. Confirm separately on three measured map products. Do not use their maps or tasks to learn or pick settings.",
+      "id": "bonn",
+      "inputs": {
+        "bodies": {
+          "chisel11": "2c2d4ddb2c14601bfeeaad438b8297ed929bc974027b80adf13b61fa0cabc89a",
+          "recess11": "a0a38bd34eaaa191aed60c66668f1d173997c4d1442761fe02a9e66f35e29e54",
+          "rect": "1d7cd3d6cae15c264862bc84eca9a9df0b582f6f08e89aaabe407f77cc30a999"
+        },
+        "cases": {
+          "direct": 54,
+          "endpoint": 251,
+          "repair": 415
+        },
+        "design": "1cc4a23b5e116dc2b3fda5de4f5a7ae5cd3d3f8eb71cf821229acc1b030ab2b8",
+        "grids": {
+          "fr079": "894f485e4d86badfa2c819fc1a0099174333f22740015f7e56ddb3a2df00a708",
+          "intel": "9c5932ee91a2906b3208fa5272afb3b82624c5c23ccf0b01c318158b42a3ed72",
+          "mit": "a7812c601466003bb55a23c7b661421290c23f0fea1d752923fa1209598b4c6f"
+        },
+        "n": 720,
+        "source": "ce1971c8bb414bad95c194d161927b1f15a05ca6c488e7a0a15ec6925103765c",
+        "tasks": "31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93"
+      },
+      "maps": {
+        "fr079": 1000,
+        "intel": 1000,
+        "mit": 2000
+      },
+      "methods": [
+        "B2_joint",
+        "B5_joint",
+        "C6_joint",
+        "base_joint",
+        "gate",
+        "gate_joint",
+        "directional_joint",
+        "detour_joint"
+      ],
+      "origin": "Relative to centre of the array; first index is x. Test this convention against training split rays independently of planning. Do not fit a transform to match any planning outcome.",
+      "pairs": 80,
+      "pitch": 0.05,
+      "route_cap": 500,
+      "route_contrasts": [
+        [
+          "hybrid",
+          "raster"
+        ]
+      ],
+      "routes": [
+        "raster",
+        "hybrid"
+      ],
+      "seed": 121160,
+      "sha256": "ce1971c8bb414bad95c194d161927b1f15a05ca6c488e7a0a15ec6925103765c",
+      "source": "https://www.ipb.uni-bonn.de/html/projects/kuang2023ral/2dslam.zip",
+      "tasks": "Custom pairs from test.json sensor locations. Snap independently to the centre of the containing 5cm cell, common +x endpoint heading. Sample distinct unordered cell pairs in distance band without replacement and randomize direction. No filtering for clearance, reachability, planner or method.",
+      "version": "11.116"
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    }
+  },
+  "split": "bonn"
+}

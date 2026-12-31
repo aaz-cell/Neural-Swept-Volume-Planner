@@ -1,0 +1,42 @@
+{
+  "glass": [
+    {
+      "repo": "VincentasR/Glass-aware-SLAM-project",
+      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
+      "path": "README.md",
+      "sha256": "fc7cc64850dd1695601a547310126fc128943e1d363f61a1ac3edf21260de0fa"
+    },
+    {
+      "repo": "VincentasR/Glass-aware-SLAM-project",
+      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
+      "path": "postprocessing/23_my_map.pgm",
+      "sha256": "3c64b5a99c321a617c6a038cadc9adac422ad3b78ca6b4e5778eb0bd945109f0"
+    },
+    {
+      "repo": "VincentasR/Glass-aware-SLAM-project",
+      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
+      "path": "postprocessing/23_my_map.yaml",
+      "sha256": "cda7ec7d9c3ef6418281be15e818fd70521c6a2bc740e05144385370f1d09ebd"
+    }
+  ],
+  "warehouse": [
+    {
+      "repo": "AlexanderRex/warehouse_project",
+      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
+      "path": "README.md",
+      "sha256": "6c31efcbf989e9997e63a464b19ad67c240fca03045029e3c42bcfad05549144"
+    },
+    {
+      "repo": "AlexanderRex/warehouse_project",
+      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
+      "path": "map_server/config/warehouse_map_real.pgm",
+      "sha256": "3d775f3469937cb04d9b00f9b0ec79539fa4e739b75ba9cf3faa701e352c893f"
+    },
+    {
+      "repo": "AlexanderRex/warehouse_project",
+      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
+      "path": "map_server/config/warehouse_map_real.yaml",
+      "sha256": "fc73bf29768bef4de278a04839e571c7291837c8336b5c702c44367eb03f13e0"
+    }
+  ]
+}

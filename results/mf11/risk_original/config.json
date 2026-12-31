@@ -1,0 +1,16 @@
+{
+  "cap": 35.0,
+  "cpu": 8,
+  "methods": [
+    "full",
+    "four",
+    "depth",
+    "rule",
+    "random",
+    "net1101",
+    "net1102",
+    "net1103"
+  ],
+  "policy": "c09a5929c6d8f60e6d5536296f3d99b118602cf2bbb095e851d30070e5eae3a7",
+  "split": "original"
+}

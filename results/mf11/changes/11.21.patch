@@ -1,0 +1,262 @@
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -18,7 +18,7 @@
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose','elastic','polish')):return method
+  raise ValueError(method)
+-def plan(g,sc,conf,trace=None):
++def plan(g,sc,conf,trace=None,*,solution=None,second=False):
+  start=now();st=collections.Counter()
+  name,q,t,o=sc;n=len(t);body=partition(name)[0]
+  s=Solid(body,g,None if g is not None else o,gate=conf.gate)
+@@ -115,6 +115,19 @@
+    st['constraints']+=len(h);st['steps']+=1
+    for k in ('inner','active','rows'):st[k]+=a[k]
+    if a['step_norm']<1e-9:why='stalled';break
++ if second and why=='ok':
++  from hull11 import audit_hulls
++  from block import joints
++  tic=now()
++  ep=joints(c,t)
++  if np.max(abs(ep[0,-1]-bc0(q)[3:]))>1e-7 or np.max(abs(ep[1,0]-bc0(q)[:3]))>1e-7:why='second_pva'
++  elif g is None:raise ValueError('independent solid gate needs full geometry')
++  else:
++   result2,lo2,hi2,total2,extra=audit_hulls(g,body,c,t)
++   st['dual_queries']=total2;st['dual_refined']=extra
++   if result2!='ok':why='second_'+result2
++   else:lo=max(lo2,lo);hi=min(hi2,hi)
++  st['dual_ms']=ms(tic)
+  counts=s.counts()
+  queries=counts['pairs']+int(st['point_calls'])
+  dt=ms(start)
+@@ -122,10 +135,12 @@
+  if dt>conf.cap:why='timeout'
+  result=dict(ms=dt,over=max(0.,dt-conf.cap),reason=why,success=int(why=='ok'),wrong=0,audit_ms=0.,
+   queries=queries,area_lower=lo,area_upper=hi,**counts,
+-  **{k:st[k] for k in 'steps inserted refit_ms face_rows constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
++  **{k:st[k] for k in 'steps dual_ms dual_queries dual_refined inserted refit_ms face_rows constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
+  if why=='ok':
+   tic=now()
+   outcome,v=audit(g,sc,c)
+   result.update(v,audit_ms=ms(tic))
+   if outcome!='ok':result.update(success=0,reason='audit_'+outcome,wrong=int(outcome in ['collision','below90','witness','independent']))
++ if solution is not None and result['success']:
++  solution.update(coefficients=c,durations=t)
+  return result,c if result['success'] else None
+--- /dev/null
++++ b/ledger11.py
+@@ -0,0 +1,55 @@
++"""Time both C++ and independent GEOS online. Keep the old full replay as a third veto."""
++from exchange11 import plan
++from run11 import *
++
++def both(tag,split='all',methods=('fast_bridge','fast_base')):
++ cpu=pin()
++ directory=OUT/tag;directory.mkdir(exist_ok=True,parents=True)
++ config=dict(cpu=cpu,methods=list(methods),split=split,cap=35,steps=8,checks=['casteljau','hull_geos','legacy_external'])
++ f=directory/'config.json'
++ if f.exists():assert json.loads(f.read_text())==config
++ dump(f,config)
++ ids={x['uid'] for x in read(OUT/'frozen.csv') if x['front']=='repair' and (split=='all' or int(x['dev']))}
++ out=[]
++ for idx,job in enumerate(old.spec()):
++  if split=='dev' and job[0]=='barn' and job[1]%5!=2:continue
++  path=directory/f'job_{idx}.csv'
++  arrays=directory/f'accepted_{idx}.npz'
++  if not path.exists() or not arrays.exists():
++   g,entries=load(job);ok={};v=[]
++   for m,sc in entries:
++    if key(m) not in ids:continue
++    for method in np.random.default_rng(idx*100000+int(m['id'])+11612).permutation(methods):
++     z={}
++     r,c=plan(g,sc,cfg(method),solution=z,second=True)
++     assert bool(z)==bool(r['success'])
++     if z:
++      label=f'{method}_{m["id"]}'
++      ok[label+'_c']=z['coefficients'];ok[label+'_t']=z['durations']
++      assert abs(z['durations'].sum()-sc[2].sum())<1e-8
++      assert r['dual_queries']>0 and r['audit_ms']>0 and r['lower']>=SAFE and r['area_lower']>=SAFE
++      r.update(record=label,archive=arrays.name,coef_sha=hashlib.sha256(c.tobytes()+z['durations'].tobytes()).hexdigest())
++     v.append(dict(method=method,uid=key(m),dataset=job[0],map=job[1],name=job[2],**r))
++   stream=io.BytesIO();np.savez_compressed(stream,**ok);atomic(arrays,stream.getvalue());write(path,v)
++  out.extend(read(path))
++  if idx%50==0 or idx>=300:print(idx,len(out),flush=True)
++ assert len(out)==len(methods)*len(ids)
++ write(OUT/(tag+'.csv'),out)
++ summary(out)
++
++def replay(tag):
++ directory=OUT/tag
++ rows=read(OUT/(tag+'.csv'))
++ byfile=group([r for r in rows if int(r['success'])],'archive')
++ passed=0
++ for (file,),v in byfile.items():
++  with np.load(directory/file,allow_pickle=False) as values:
++   assert len(values.files)==len(v)*2
++   for r in v:
++    c=values[r['record']+'_c'];t=values[r['record']+'_t']
++    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++    assert c.shape==(len(t),6,3) and valid_dynamics(c,t)
++    passed+=1
++ print('archive integrity and dynamic consistency',tag,passed)
++if __name__=='__main__':
++ both(sys.argv[1],sys.argv[2]);replay(sys.argv[1])
+--- /dev/null
++++ b/portfolio11.py
+@@ -0,0 +1,107 @@
++"""Shared budget recovery. Back-end first unless the experiment explicitly says otherwise."""
++from trial11 import *
++from front11 import replan,full_audit
++from route11 import prepare,multiroute
++from solid_data11 import collection,arena
++
++def solve(g,task,name,method,cap=500.,record=None):
++ def attempt(label,remaining):
++  candidate={}
++  result=(multiroute if label in ('locked','expand','patch') else replan)(g,task,name,label,remaining,candidate)
++  return result,candidate
++ stages={'adaptive':['expand','turn'],'reverse':['turn','expand'],'smooth':['shortcut','expand']}.get(method,[method])
++ start=now()
++ out=collections.Counter()
++ first={};verified=False
++ for i,stage in enumerate(stages):
++  remaining=cap-ms(start)
++  if remaining<=0:break
++  r,candidate=attempt(stage,remaining)
++  for k in ['front_ms','fit_ms','locate_ms','steps','queries','area_ms','area_checks','windows','solved','attempts','constraints','active','expanded','verify_ms','qp_ms','audit_ms','wrong','events_ms','edges_saved','shortcut_ms']:
++   out[k]+=r.get(k,0)
++  if not i:first=dict(first_reason=r['reason'],first_ms=r['ms'],first=stage)
++  if r['success'] or r['reason'].startswith('audit_'):break
++  if r['reason']=='timeout':break
++ if not first:return dict(ms=ms(start),success=0,reason='timeout',wrong=0,audit_ms=0)
++ # A failed first attempt with an independent veto cannot silently restart.
++ # Audit is permitted solely on terminal candidates. Subtract exactly that interval.
++ elapsed=max(ms(start)-out['audit_ms'],0.)
++ why=r['reason']
++ if elapsed>cap:why='timeout'
++ if why=='ok':
++  verified=True
++  if record is not None:record.update(candidate)
++ for k,v in r.items():
++  if k not in out:out[k]=v
++ out.update() # Counter.update() adds; make overrides only after conversion.
++ return dict(dict(out),**first,ms=elapsed,reason=why,success=int(verified),selected=stage,second_try=int(i>0),over=max(0.,elapsed-cap))
++
++def pilot():
++ pin();shapes()
++ rows=[]
++ for m,sc in collection('pilot',300,False):
++  g,task,n,d=arena('pilot',m['map'])
++  for method in ['adaptive','reverse']:
++   r=dict(uid=m['uid'],method=method,name=n,dataset=d,map=m['map'],front=m['front'])
++   if m['front']=='endpoint':r.update(success=0,reason='endpoint')
++   else:r.update(solve(g,task,n,method))
++   rows.append(r)
++ write(OUT/'pilot_recovery.csv',rows)
++ for (k,),a in group([x for x in rows if x['front']!='endpoint'],'method').items():
++  print(k,len(a),sum(r['success'] for r in a),np.mean([r['ms'] for r in a]),sum(r['second_try'] for r in a),sum(r['second_try'] and r['success'] for r in a),sum(r['wrong'] for r in a))
++
++def iterator(split):
++ if split in ('original','dev'):
++  for idx,job in enumerate(old.spec()):
++   if split=='dev' and job[0]=='barn' and job[1]%5!=2:continue
++   g,tasks=prepare(job)
++   v=[]
++   for i,((m,sc),task) in enumerate(zip(original(job),tasks)):
++    if split=='dev' and job[0]!='barn' and i%(5 if job[0]=='nav' else 10)!=2:continue
++    assert task[0]==m['id']
++    v.append((dict(m,uid=key(m)),task))
++   yield idx,g,v
++  return
++ if split not in PLAN['public_manifest']:raise ValueError(split)
++ shapes()
++ for idx,job in enumerate(real_jobs() if split=='ros2' else jobs(split)):
++  d,f,n,r=job
++  g,tasks=real_map(f) if d=='ros2' else setup(job)
++  data=prepare_real(job) if d=='ros2' else generate(job)
++  assert len(tasks)==len(data)
++  yield idx,g,[(m,u) for (m,_),u in zip(data,tasks)]
++
++def run(tag,split,methods,cap=500):
++ cpu=pin()
++ folder=OUT/tag;folder.mkdir(exist_ok=True,parents=True)
++ path=folder/'settings.json'
++ config=dict(cpu=cpu,split=split,methods=methods,cap=cap,audit='hull')
++ assert os.getenv('FULL_AUDIT','hull')=='hull'
++ if path.exists():assert json.loads(path.read_text())==config
++ dump(path,config)
++ rows=[]
++ for idx,g,data in iterator(split):
++  dest=folder/f'map_{idx}.csv'
++  if not dest.exists():
++   a=[]
++   for i,(m,task) in enumerate(data):
++    assert m['id']==task[0]
++    for method in np.random.default_rng(i+100*idx+1217).permutation(methods):
++     r={k:m[k] for k in ('uid','dataset','map','name','front')};r['method']=method
++     if m['front']=='endpoint':r.update(success=0,reason='endpoint')
++     else:
++      record={}
++      x=solve(g,task,m['name'],method,cap,record)
++      assert bool(record)==bool(x['success'])
++      if record:x['coef_sha']=hashlib.sha256(record['c'].tobytes()+record['t'].tobytes()).hexdigest()
++      r.update(x)
++     a.append(r)
++   write(dest,a)
++  rows.extend(read(dest))
++  if idx%5==0:print(idx,len(rows),flush=True)
++ assert len(set((r['uid'],r['method']) for r in rows))==len(rows)
++ write(OUT/(tag+'.csv'),rows)
++ summary([r for r in rows if r['front']!='endpoint'])
++if __name__=='__main__':
++ if sys.argv[1]=='pilot':pilot()
++ else:run(sys.argv[1],sys.argv[2],sys.argv[3:])
+--- /dev/null
++++ b/verified11.py
+@@ -0,0 +1,46 @@
++"""Return both coefficients and durations or no solution. Independent strict replay vetoes."""
++from exchange11 import *
++from hull11 import audit_hulls
++from dataclasses import dataclass
++import shapely as sh
++@dataclass(frozen=True)
++class Plan:
++ coefficients:np.ndarray
++ durations:np.ndarray
++def verified(sc,grid=None,method=None,cap=35.,steps=8,second=False):
++ name,raw,t,o=sc
++ q=arr(raw);t=arr(t)
++ if q.shape!=(len(t)+1,3) or t.ndim!=1 or len(t)<2 or not np.isfinite(t).all() or t.min()<=0 or not np.isfinite(q).all():
++  raise ValueError('expect finite poses and positive durations with at least two segments')
++ if not np.isfinite(cap) or cap<=0 or not isinstance(steps,int) or steps<0:raise ValueError('require a positive cap and nonnegative step count')
++ if grid is not None:
++  if not hasattr(grid,'tree'):raise ValueError('initialize complete grid geometry with Grid.setup before planning')
++  if type(grid.discs) not in (bool,np.bool_):raise ValueError('ambiguous solid type')
++  if not np.isfinite(np.asarray(grid.a,float)).all():raise ValueError('invalid map')
++ elif second:raise ValueError('the second GEOS gate requires a map')
++ if not sh.Polygon(partition(name)[0]).is_valid:raise ValueError('invalid footprint')
++ if method is None:method='fast_bandcoarse-2' if grid is None else 'fast_base'
++ if not method.startswith('fast_') or 'oracle' in method or 'hindsight' in method:raise ValueError('choose an online MF11 method')
++ solution={}
++ r,c=plan(grid,(name,q,t,o),cfg(method,cap=cap,steps=steps),solution=solution,second=second)
++ if not r['success']:
++  assert not solution and c is None
++  return r,None
++ return r,Plan(**solution)
++def test():
++ from protocol import load
++ n='rect';q=np.array([[1.,1.,0.],[2.,1.,0.],[3.,1.,0.]])
++ t=np.array([3.,3.])
++ sc=(n,q,t,np.array([[7.,7.]]))
++ a=np.zeros((9,10),bool);g=Grid(a,.5).setup()
++ r,z=verified(sc,g,second=True)
++ assert r['success'] and r['dual_queries']>0
++ assert z.coefficients.shape==(2,6,3) and np.array_equal(z.durations,t)
++ a[2,2]=True
++ r,z=verified(sc,Grid(a,.5).setup(),second=True)
++ assert not r['success'] and z is None
++ a[:]=False
++ r,z=verified(sc,Grid(a,.5).setup(),second=True,cap=.000001)
++ assert z is None and r['reason']=='timeout'
++ print('verified plan, endpoint rejection and timeout rejection OK')
++if __name__=='__main__':test()

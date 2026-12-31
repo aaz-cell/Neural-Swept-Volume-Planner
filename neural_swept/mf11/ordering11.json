@@ -1,0 +1,12 @@
+{
+  "version":"11.180",
+  "seed":121800,
+  "cap":35.0,
+  "question":"Whole-map topological rejection is an optional sufficient test for failure. Can we move it after cheap endpoint and active-set repair, running it only before the expensive fallback, without reducing safety or success?",
+  "populations":{"fine":72,"ros2":169,"bonn":415,"laserhold":556,"ipa":1775},
+  "methods":["detour_joint","pin_joint","defer_joint","no_cut_joint"],
+  "contrasts":[["defer_joint","detour_joint"],["pin_joint","detour_joint"],["defer_joint","pin_joint"],["defer_joint","no_cut_joint"]],
+  "endpoint_eps_m":0.00001,
+  "protocol":"Three new methods inherit the fixed 35 ms, the same high-resolution fallback, continuous proofs, integer bounds and independent vetoes. The extra endpoint probe only rejects strict violations with >10 micrometre separation from the threshold. It never certifies safety. No precomputation, no repeated trajectory tries, no endpoint filtering from denominators.",
+  "study":"Fixed 72 developmental procedural tasks plus synthetic unit tests, followed by historical static-map windows. Already examined maps are diagnostic. Report all contrasts. Primary = defer vs original. Test a -1 percentage point success non-inferiority margin and a 15% all-task time reduction separately. The original 3050 windows never use this study to replace scores."
+}

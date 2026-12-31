@@ -1,0 +1,41 @@
+--- a/cell11.py
++++ b/cell11.py
+@@ -14,14 +14,14 @@
+ testfn.argtypes=[P,I,P,I,P]
+ testfn.restype=I
+ directions=np.array([(v,u) for u,v in zip([1,-1,0,0,1,-1,1,-1],[0,0,1,-1,1,1,-1,-1])])
+-def edges(scene,q,cap,mode):
++def edges(scene,q,cap,mode,*,levels=8,limit=4000):
+     if mode<0:
+         return attempt(scene,q,1,8,False,cap,maxloops=4000)
+     p=np.empty((512,3))
+     info=np.zeros(9)
+     q=arr(q)
+     if q.ndim!=2 or q.shape[1]!=3 or not np.isfinite(q).all():raise ValueError('bad input')
+-    code=cellpath(scene.handle,ptr(q),len(q),8,1.35,4000,cap*.001,mode,ptr(p),len(p),ptr(info))
++    code=cellpath(scene.handle,ptr(q),len(q),levels,1.35,limit,cap*.001,mode,ptr(p),len(p),ptr(info))
+     labels='expanded graph_edges vertex_checks stencil_transitions corner_fails diagonal_tests pricing mask_words stencil_builds'.split()
+     r=dict(zip(labels,map(int,info)),found=code)
+     if code<2:return r,None
+--- /dev/null
++++ b/range11.py
+@@ -0,0 +1,19 @@
++"""11.74. Does the remaining gap disappear with more states in the same graph?"""
++from runs11 import *
++
++class More(Runs):
++    local_arcs=staticmethod(functools.partial(edges,mode=2,levels=8,limit=120000))
++class Twice(Runs):
++    local_arcs=staticmethod(functools.partial(edges,mode=2,levels=16,limit=120000))
++
++def profile(g,sc,name,key,cap):
++    return window(g,sc,name,'axial',cap,review={'retry':Retry,'more':More,'twice':Twice}[key])
++def study(split,cap):
++    ext={'source':fine,'population':72} if split=='fine'else {}
++    methods=['retry','more','twice']
++    tag='range_'+('diag_'if cap>35 else '')+split
++    paired11.compare(tag,split,False,methods,cap,117401,profile,more,stamp=dict(nodes=[4000,120000,120000],angles=[8,8,16]),**ext)
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        study(split,2500.)
++        study(split,35.)

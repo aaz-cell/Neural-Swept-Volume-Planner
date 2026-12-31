@@ -1,0 +1,105 @@
+--- /dev/null
++++ b/portfolio_limits11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.111",
++ "hypothesis":"Part of the apparent saving from perfect hindsight is obtained merely by denying difficult instances their reconstruction budget. Test what remains if every method has the ability to reconstruct.",
++ "clock":"Same seven-arm run. Restrict labels to four arms; fixed gateway reconstruction and three crossovers. Same masks and outcome constraints. One label per UID frozen on the primary clock. No training or hyperparameter selection on these data.",
++ "eligible":["gate","refine_base","refine_wide","refine_draw"],
++ "comparison":"Present the optimistic ceilings both at baseline coverage and with no coverage goal. Compare against gate for query cost and refine_wide for time. Gate may also insert support. This is a sensitivity analysis; no new causal attribution to model class.",
++ "eligibility":"For broad neural selection trials require room for the 3 pp, 15 percent time or 25 percent queries threshold in both cohorts including transfer of fixed retrospective labels. Exclude the cost of prediction only in this offline analysis."
++}
+--- a/transport11.py
++++ b/transport11.py
+@@ -45,7 +45,10 @@
+     return [(chip,d)]+list(zip(cores,extra))
+ 
+ 
+-def freeze():
++def freeze(path=path,eligible=ARMS):
++    cols=np.array([ARMS.index(k)for k in eligible],int)
++    if not set(spec['controls']).issubset(eligible)or len(cols)!=len(set(cols)):
++        raise ValueError("missing reference or repeated arm")
+     labels=[]
+     rows=[]
+     for tag in spec["required"]:
+@@ -56,10 +59,10 @@
+         for baseline in spec["controls"]:
+             b=ARMS.index(baseline)
+             first=int(y[:,b].sum())
+-            goals=dict(union=int(y.max(1).sum()),equal=first,ni=first-int(n*ref['noninferiority']))
++            goals=dict(union=int(y[:,cols].max(1).sum()),equal=first,ni=first-int(n*ref['noninferiority']))
+             for price in spec['prices']:
+                 for level in spec["rules"]:
+-                    chosen=solve(y,d[price],goals[level])
++                    chosen=cols[solve(y[:,cols],d[price][:,cols],goals[level])]
+                     group=[(uid,ARMS[k])for uid,k in zip(u,chosen)]
+                     stamp=compress(group)
+                     for uid,method in group:
+@@ -99,7 +102,7 @@
+     return estimate
+ 
+ 
+-def determine(tag,trials,choices):
++def determine(tag,trials,choices,eligible=ARMS):
+     u=trials[0][2]
+     runs=validation_samples(trials[0],trials[1:])
+     n=len(u)
+@@ -112,6 +115,7 @@
+             for price in spec["prices"]:
+                 group=choices[tag,base,level,price]
+                 if list(group)!=u:raise ValueError("order differs")
++                if not set(group.values())<=set(eligible):raise ValueError('ineligible method')
+                 chosen=np.array([ARMS.index(k)for k in group.values()])
+                 digest=compress(list(group.items()))
+                 for j,(cpu,v)in enumerate(runs):
+@@ -134,8 +138,9 @@
+     floors=[]
+     for price in spec["prices"]:
+         values=np.array([d[price] for _,d in runs])
+-        relaxed=values.mean(axis=0).min(axis=1).mean()
+-        lucky=values.min(axis=2).mean()
++        subset=values[:,:,[ARMS.index(k)for k in eligible]]
++        relaxed=subset.mean(axis=0).min(axis=1).mean()
++        lucky=subset.min(axis=2).mean()
+         for base in spec['controls']:
+             b=ARMS.index(base)
+             cost=values[:,:,b].mean()
+@@ -145,7 +150,7 @@
+     return rows,floors
+ 
+ 
+-def score(folders):
++def score(folders,path=path,eligible=ARMS):
+     locked=read(path/'labels.csv')
+     groups={}
+     for r in locked:
+@@ -163,7 +168,7 @@
+     allbounds=[]
+     for tag in spec["required"]:
+         runs=[check_inputs(f,tag)for f in [OUT]+folders]
+-        choices,floors=determine(tag,runs,groups)
++        choices,floors=determine(tag,runs,groups,eligible)
+         allrows+=choices
+         allbounds+=floors
+     sub=path/("repeat"+str(len(folders)))
+@@ -174,8 +179,14 @@
+ 
+ 
+ if __name__=='__main__':
+-    if sys.argv[1:]==['freeze']:
+-        freeze()
+-    elif sys.argv[1]=='rescore':
+-        score([Path(v).resolve(strict=True) for v in sys.argv[2:]])
+-    else:raise SystemExit("freeze | rescore [alternate result directories...]")
++    variants={'path':path,'eligible':ARMS}
++    cmds=sys.argv[1:]
++    if cmds[:1]==['--common']:
++        common=json.loads(Path(__file__).with_name('portfolio_limits11.json').read_text())
++        variants={'path':OUT/'tables'/'common_transport','eligible':common['eligible']}
++        cmds=cmds[1:]
++    if cmds==['freeze']:
++        freeze(**variants)
++    elif cmds[:1]==['rescore']:
++        score([Path(v).resolve(strict=True) for v in cmds[1:]],**variants)
++    else:raise SystemExit("[--common] freeze | rescore [alternate result directories...]")

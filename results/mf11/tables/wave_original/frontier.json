@@ -1,0 +1,13 @@
+{
+  "rate_mean": [
+    "hybrid"
+  ],
+  "rate_mean_p95_audit": [
+    "hybrid",
+    "lift"
+  ],
+  "rate_with_audit": [
+    "hybrid",
+    "lift"
+  ]
+}

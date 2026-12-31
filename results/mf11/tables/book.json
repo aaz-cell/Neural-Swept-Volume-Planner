@@ -1,0 +1,22 @@
+{
+  "axial11": "c47ec1cf53671aa1e242a0c3c4fa772a644024b5b08c94598bcc5d6d45263082",
+  "checks": 639778,
+  "classification": {
+    "local": {
+      "duration": 4,
+      "feasible": 2645,
+      "fixed_endpoint": 284,
+      "geometry_path": 67,
+      "nav_ball": 50
+    },
+    "route": {
+      "cspace": 122,
+      "nav_ball": 50,
+      "verified": 3123
+    }
+  },
+  "distinct_grid_body_trajectory": 102282,
+  "proofs": 175,
+  "rejected_flags": 61,
+  "rows": 1101518
+}

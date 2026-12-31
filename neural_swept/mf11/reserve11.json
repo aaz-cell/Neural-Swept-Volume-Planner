@@ -1,0 +1,16 @@
+{
+"version":"11.175",
+"question":"At unchanged 90 mm acceptance, how much additional geometric error can the archived curves tolerate? Is the success advantage over the old frozen input and action baselines confined to arbitrarily small positive reserve?",
+"scope":"Descriptive secondary robustness audit of every original strict success in jointcover_original. No re-solve or replanning. Include unchanged task denominator and common-success cohort. Use original exact bytes and the same obstacles. This does not relax the protocol, estimate physical tracking error or change any decision.",
+"units":"Extra translation reserve in micrometres above 90 mm. One-sided proof for whole intervals, strict adverse witnesses, report identical-threshold uncertainty separately.",
+"pilot":"Up to two original development successes per map, selected by uid without looking at reserve. Test all returned arms on that subset.",
+"seed":121750,
+"replicates":6000,
+"levels":[0,100,500,1000,2000,5000,10000,20000,50000],
+"max_level":21,
+"max_nodes":4000,
+"tag":"jointcover_original",
+"arms":["B2_joint","B3_joint","B5_joint","C0_joint","C5_joint","C6_joint","base_joint","gate_joint","refine_wide_joint"],
+"paired":["B2_joint","C6_joint","base_joint","refine_wide_joint"],
+"timing":"All cost here is supplemental offline audit. These constraints are not used to reclassify nominal scores or pick an online winner."
+}

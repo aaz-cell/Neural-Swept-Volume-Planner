@@ -1,0 +1,14 @@
+{
+ "version":"11.107",
+ "population":"Use all seven controlled arms on all 3050 original and 1496 even-4 windows. Treatments and deadlines are fixed. This is a sensitivity diagnostic prompted by the fixed-arms results. There are no model labels for training here.",
+ "priors":"No cost or outcome in repeats is permitted to change the action labels learned with hindsight on CPU 8. CPU 22 and CPU 30 repeat the same inputs, they are not new task samples.",
+ "controls":["gate","refine_base","refine_wide","refine_draw"],
+ "rules":["union","equal","ni"],
+ "prices":["ms","queries"],
+ "required":["controlled_original","controlled_even4"],
+ "budget":35,
+ "tests":10000,
+ "seed":12107,
+ "scope":"Finite single-provider choices only, excluding costs and benefits of scoring or altered stopping. Optimistically replace the cost of each action by its trial clock, minimize at union coverage and at each fixed reference's own success and minus one pp. Also report the average-cost lower bound over three clocks when one UID must use the same arm across clocks, without any success requirement. Re-score primary selections without rechoosing.",
+ "decision":"Evaluate the announced thresholds also against the lowest-cost comparably successful fixed reconstruction. Use all three clocks separately. Testing time against a slow control alone is insufficient evidence for a new learning study. Demonstrating a physically realizable saving requires an online trial."
+}

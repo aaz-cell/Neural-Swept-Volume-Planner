@@ -1,0 +1,214 @@
+--- a/close11.sh
++++ b/close11.sh
+@@ -10,3 +10,9 @@
+  printf '%s cross_%s\n' "$(date -u +%FT%TZ)" "$split"
+  taskset -c "$cpu" "$P" -u "$F/cross11.py" "$split" >> "$O/logs/cross_$split.log" 2>&1
+ done
++for split in original unseen;do
++ tag=margin_${split}
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "$cpu" "$P" -u "$F/margin11.py" "$tag" "$split" 8 fixed walls fixed94 pair >> "$O/logs/$tag.log" 2>&1
++done
++taskset -c "$cpu" "$P" -u "$F/margin11.py" margin16 original 16 fixed walls >> "$O/logs/margin16.log" 2>&1
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -18,7 +18,7 @@
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose','elastic','polish')):return method
+  raise ValueError(method)
+-def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None):
++def plan(g,sc,conf,trace=None,*,solution=None,second=False,decide=None,correction=step):
+  start=now();st=collections.Counter()
+  name,q,t,o=sc;n=len(t);body=partition(name)[0]
+  s=Solid(body,g,None if g is not None else o,gate=conf.gate)
+@@ -114,7 +114,7 @@
+     h=faces(s,c,h)
+     st['face_rows']+=len(h)-raw
+    if (conf.name=='fast_tight' and j>=4) or (dynamic_grid and st['inserted']):local=replace(conf,dynrow=True)
+-   c,a=step(c,t,J,s,h,local,j=j)
++   c,a=correction(c,t,J,s,h,local,j=j)
+    st['qp_ms']+=ms(tic)
+    st['constraints']+=len(h);st['steps']+=1
+    for k in ('inner','active','rows'):st[k]+=a[k]
+--- /dev/null
++++ b/margin11.py
+@@ -0,0 +1,113 @@
++"""Relax only the optimizer's extra reserve on opposing half-spaces.
++No value computed here can change the acceptance threshold.
++"""
++from exchange11 import *
++from cross11 import inputs
++from trial11 import check_lock
++from run11 import summary
++from scipy.optimize import linprog
++
++def joint_upper(G,d,r):
++ # For any convex combination of rows, min_i(d_i+G_i z) cannot
++ # exceed the support of the combination on the trust box.
++ l=np.linalg.norm(G,axis=1)
++ v=G/l.clip(1.e-12)[:,None]
++ bound=d+abs(G)@r
++ if len(d)<2:return bound
++ corr=v@v.T
++ # Sparse pairs chosen by opposition. Discarding a pair can only weaken
++ # the upper bound. Each retained pair bounds the worst of its two rows.
++ i=np.arange(len(G));j=np.argmin(corr,axis=1)
++ select=(corr[i,j]<-.4)
++ i=i[select];j=j[select]
++ if len(i):
++  a=l[j]/(l[i]+l[j])
++  z=a*d[i]+(1-a)*d[j]+abs(a[:,None]*G[i]+(1-a[:,None])*G[j])@r
++  np.minimum.at(bound,i,z)
++  np.minimum.at(bound,j,z)
++ return bound
++
++def model(mode,metrics):
++ def corrected(c,t,J,s,h,local,j):
++  if mode!='fixed' and j>=2:
++   if mode=='combined':
++    from bundle11 import faces
++    h=faces(s,c,h)
++   if mode=='fixed94':target=.094
++   elif mode in ('pair','combined'):
++    G=adjoint(h,J,s.radius)
++    r=np.minimum(.22,.075*np.minimum(t[1:],t[:-1])**2).repeat(3)
++    u=joint_upper(G,h[:,DIST],r)
++    target=np.clip(SAFE+.5*(u-SAFE),SAFE+.003,local.target)
++    metrics['adapted']+=int(np.sum(target<local.target))
++    metrics['dual_warning']+=int(np.min(u)<SAFE)
++   elif mode=='walls':
++    # The two plane derivatives can be poorly aligned due to opposite
++    # contact lever arms. Use normal closure as a weaker rule, not a proof.
++    nx=h[:,NX:NY+1]
++    a=h[:,SEG]+h[:,TIME]/t[h[:,SEG].astype(int)]
++    close=np.abs(a[:,None]-a[None,:])<1.5
++    small=((nx@nx.T<-.75)&close).any(1)
++    target=np.where(small,.094,local.target)
++    metrics['adapted']+=int(small.sum())
++   else:raise ValueError(mode)
++   assert np.min(target)>=SAFE+.003-1.e-12
++   local=replace(local,target=target)
++  return step(c,t,J,s,h,local,j=j)
++ return corrected
++
++def run_one(g,sc,mode,k=8,cap=35.,quota=np.inf,trace=None):
++ a=collections.Counter()
++ result,c=plan(g,sc,cfg('fast_bridge',cap=cap,steps=k,quota=quota),trace=trace,correction=model(mode,a))
++ result.update(adapted=a['adapted'],dual_warning=a['dual_warning'])
++ return result,c
++def run(tag,split,modes,k=8,cap=35.,quota=np.inf):
++ check_lock()
++ cpu=pin();root=OUT/tag
++ opts=dict(cpu=cpu,split=split,modes=modes,k=k,cap=cap,quota=quota if np.isfinite(quota)else 'none')
++ path=root/'settings.json'
++ if path.exists():assert json.loads(path.read_text())==opts
++ dump(path,opts)
++ rows=[];warm=False
++ for i,g,cases in inputs(split):
++  path=root/f'{i}.csv'
++  if not path.exists():
++   out=[]
++   for m,sc in cases:
++    if sc is None:continue
++    if not warm:
++     for mode in modes:run_one(g,sc,mode,k,cap,quota)
++     warm=True
++    for z in np.random.default_rng(111034+i*100+int(m['id'])).permutation(modes):
++     kind=str(z)
++     r,c=run_one(g,sc,kind,k,cap,quota)
++     if c is not None:assert r['success'] and r['lower']>=SAFE and r['area_lower']>=SAFE
++     out.append(dict(method=kind,dataset=m['dataset'],map=m['map'],name=m['name'],uid=m['uid'],**r))
++   write(path,out)
++  rows.extend(read(path))
++  if i%25==0:print(i,len(rows),flush=True)
++ assert len(rows)==len(modes)*{'dev':327,'original':3050,'unseen':833}[split]
++ write(OUT/(tag+'.csv'),rows)
++ summary(rows)
++ for (name,),p in group(rows,'method').items():
++  print(name,len(p),sum(int(x['success'])for x in p),*[round(np.mean([float(y[k])for y in p]),4)for k in ('ms','queries','steps','adapted','dual_warning')])
++
++def check():
++ rng=np.random.default_rng(111034);rows=[]
++ for i in range(140):
++  n,m=rng.integers(1,25,size=2)
++  G=rng.normal(size=(m,n))
++  if i%2==1 and m>1:G[0]=-G[1]
++  if i%5==0:G[-1]=0.
++  d=rng.uniform(-.3,.2,size=m)
++  r=rng.uniform(.05,.22,size=n)
++  res=linprog(np.r_[np.zeros(n),-1.],A_ub=np.column_stack((-G,np.ones(m))),b_ub=d,bounds=list(zip(-r,r))+[(None,None)],method='highs')
++  x=-res.fun;one=np.min(d+np.abs(G)@r)
++  estimate=joint_upper(G,d,r).min()
++  assert x<=estimate+1.e-7 and estimate<=one+1.e-7
++  rows.append(dict(i=i,lp=x,pair=estimate,row=one))
++ write(OUT/'margin_tests.csv',rows)
++ print('140 LP checks',sum(r['pair']+1.e-7<r['row']for r in rows),'tighter')
++if __name__=='__main__':
++ if len(sys.argv)==1:check()
++ else:run(sys.argv[1],sys.argv[2],sys.argv[4:],int(sys.argv[3]))
+--- /dev/null
++++ b/residual11.py
+@@ -0,0 +1,63 @@
++"""Remaining cases are a failure census, never a new generalization split."""
++from exchange11 import *
++def negative(local=True):
++ field='local_blocked' if local else 'blocked'
++ cuts=('route_topology','atlas_24_128','atlas_48_256','atlas_96_512')
++ neg={r['uid']for t in cuts for r in read(OUT/(t+'.csv'))if r.get(field)=='1'}
++ if local:neg.update(x['uid'] for x in read(OUT/'frozen.csv')if x['endpoint_bad']=='1')
++ return neg
++
++def sample(c,t,m=128):
++ tt=(np.arange(m)/m*t[:,None]).reshape(-1)
++ u=(basis(tt)[:,None,:]@np.repeat(c,m,axis=0))[:,0,:]
++ return np.vstack((u,basis(t[-1])@c[-1]))
++
++def residual(s,a):
++ c=a['c'];t=a['t']
++ p=sample(c,t)
++ values=s.query(p,.16)
++ ix=values[:,0].argmin()
++ w=a['w']
++ grad=contacts(s,c,t,.115,14,4,3,.12)
++ vis=grad[grad[:,0]<.1]
++ model={}
++ if len(vis)>0:
++  G=adjoint(vis,control(t),s.radius)
++  Y=G/np.linalg.norm(G,axis=1,keepdims=True).clip(min=1e-12)
++  gap=.09-vis[:,0]
++  # Convex combinations produce valid dual bounds even with soft rows:
++  # max_i[b_i - G_i z] >= w^T b - ||sum_i w_i G_i||_{1,r}.
++  r=np.minimum(.22,.075*np.minimum(t[1:],t[:-1])**2).repeat(3)
++  worst=np.max(gap-abs(G)@r)
++  model=dict(rows=len(vis),corr=float(max(0,-np.min(Y@Y.T))),deficit=worst,invalid_row=int(worst>0))
++ return dict(sample_d=float(values[ix,0]),sample_arg=ix/(len(values)-1),unsafe_samples=int((values[:,0]<SAFE).sum()),area_upper=a['upper'],
++  seg=int(w[SEG]),actual_witness=w[0]if w[1]!=-10 else None,dt_min=t.min(),n=len(t),dynamic=metrics(c,t)['dynamic'],**model)
++
++def job(j):
++ grid,data=load(j);rows=[];curves=[]
++ for m,sc in data:
++  uid=key(m)
++  if uid not in remaining:continue
++  s=Solid(partition(sc[0])[0],grid,gate=1)
++  flow=[]
++  r,z=plan(grid,sc,cfg('fast_bridge',cap=np.inf,steps=16),trace=flow)
++  rows.extend(dict(uid=uid,dataset=m['dataset'],map=m['map'],name=m['name'],round=x['i'],**residual(s,x)) for x in flow)
++  history=rows[-len(flow):]
++  initial,stop,final=history[0],history[8],history[-1]
++  curves.append(dict(uid=uid,name=sc[0],dataset=m['dataset'],map=m['map'],initial=initial['sample_d'],at8=stop['sample_d'],last=final['sample_d'],
++   stop8=remaining[uid]['reason'],reason16=r['reason'],success16=r['success'],rounds=r['steps'],bad_row=stop.get('invalid_row',0),dyn8=stop['dynamic'],
++   colliding_at8=int(stop['sample_d']<0.),near_at8=int(stop['sample_d']>=.088),conflict=int(stop.get('corr',0)>.8),interior=int(.1<stop['sample_arg']<.9)))
++ return rows,curves
++def main():
++ global remaining
++ neg=negative()
++ remaining={x['uid']:x for x in read(OUT/'extra_original.csv')if x['method']=='fast_bridge' and x['success']=='0' and x['uid']not in neg}
++ print(len(remaining),flush=True)
++ pairs=parallel(job,[j for j in old.spec()if any(e.startswith(f'{j[0]}.{j[1]}.')for e in remaining)],4)
++ a=[e for r,v in pairs for e in v]
++ assert len(a)==len(remaining)
++ write(OUT/'residual_states.csv',[x for r,v in pairs for x in r])
++ write(OUT/'residual_summary.csv',a)
++ for (d,),p in list(group(a,'dataset').items())+[(('all',),a)]:
++  print(d,len(p),*[sum(z[k] for z in p) for k in ['success16','bad_row','colliding_at8','near_at8','conflict','interior']],sum(z['dyn8']>1 for z in p),collections.Counter(z['reason16']for z in p))
++if __name__=='__main__':main()

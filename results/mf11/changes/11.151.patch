@@ -1,0 +1,123 @@
+--- a/floorwork11.sh
++++ b/floorwork11.sh
+@@ -58,6 +58,7 @@
+  run_one ipa_axis "$P" -u "$F/orient11.py" test run
+  run_one build_streamcut bash "$F/build_streamcut.sh"
+  run_one ipa_stream "$P" -u "$F/streamcut11.py" test 0 1
++ run_one ipa_stream_fine "$P" -u "$F/lastcut11.py" test run
+  stage_subtract
+  stage_graph shellgraph ipa
+  pinned room_plots "$F/indoor_plot11.py" rooms
+--- /dev/null
++++ b/lastcut11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.151",
++ "seed":121510,
++ "topic":"If a rotation at a single angular bin is tolerable but the entire high-resolution graph is not, is the remaining optimistic bridge still present at half the previous position and angle widths?",
++ "resolution":[32,2048],
++ "controls":"Two centred polygonal bodies and a wall grid with a short free segment or blocked. Full-period graph and deterministic safety controls. Stop only after all unclassified tasks have been checked.",
++ "rule":"Only separation is information. Constructive witnesses, if any, require their own full checks."
++}
+--- /dev/null
++++ b/lastcut11.py
+@@ -0,0 +1,62 @@
++"""Refine the last optimistic runs and run independent terminal controls."""
++import json,sys
++from pathlib import Path
++import numpy as np
++import streamcut11 as sc
++from protocol import OUT,partition,write,read,atomic,parallel
++from ipa11 import grid,register
++from indoorproof11 import key,source
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def test():
++    register()
++    v=[]
++    for j in range(4):
++        f=24+j*2
++        a=np.ones((45,69),bool)
++        a[:,33]=False
++        if j%2:a[9:36,33]=True
++        g=grid(a)
++        name=['rect','rect','slot126','slot126'][j]
++        b=partition(name)[0]
++        p=np.array([[.8,1.1,0.],[2.48,1.1,0.]])
++        t=sc.map_poses(g,p,f,24)
++        y,r=sc.labels(g,b,t,f,24)
++        assert min(y)>=0 and (y[0]==y[1])==(j%2==1)
++        v.append(dict(name=name,connected=j%2,**r))
++        print('self-test',j,r['seconds'],flush=True)
++    write(sc.dest/'fine_tests.csv',v)
++
++def remaining():
++    previous=read(sc.dest/'level_1.csv')
++    work={key(r):r for r in sc.remaining()}
++    assert work.keys()==set(map(key,previous)) and len(previous)==len(work)
++    return [work[key(r)]for r in previous if not int(r['separated'])]
++
++def run():
++    f,k=S['resolution']
++    rows=[]
++    for x in remaining():
++        uid,part=key(x)
++        target=sc.dest/'last'/(uid+'_'+part+'.csv')
++        if target.is_file():
++            rows+=read(target)
++            continue
++        g,b,data=source(x['layout'],x['view'],x['name'])
++        scene,_,ep=data[uid]
++        p=ep if part=='route'else scene[1][[0,-1]]
++        t=sc.map_poses(g,p,f,k)
++        y,r=sc.labels(g,b,t,f,k)
++        v=dict(uid=uid,part=part,f=f,k=k,terminals=t.tolist(),labels=y.tolist(),
++               separated=int(min(y)<0 or y[0]!=y[1]),**r)
++        write(target,[v])
++        rows+=read(target)
++        print(v,flush=True)
++    end=sc.dest/'fine.csv'
++    if not rows:atomic(end,b'uid,part,separated\n')
++    else:write(end,rows)
++if __name__=='__main__':
++    for arg in sys.argv[1:]:
++        if arg=='test':test()
++        elif arg=='run':run()
++        else:raise ValueError(arg)
+--- a/overgrid11.cpp
++++ b/overgrid11.cpp
+@@ -62,7 +62,7 @@
+    return index;
+  }
+ };
+-std::vector<Link> stencil(const double* b,int n,int k,int a,A h,Int*info){
++std::vector<Link> stencil(const double* b,int n,int k,int a,A h,Int*info,int radius_limit=256){
+  Rep rep(b,n,0,0,mul(A(HALF_PI,HALF_PI+1),4*a,k));
+  // Rounding h outward and each effective obstacle inward preserves candidates.
+  Int arc=up(Big(rep.reach)*2*(HALF_PI+1),q*k);
+@@ -70,7 +70,7 @@
+  Int margin=target-span-up(arc,scale)-eps-rep.delta-2;
+  if(h.l<=0||margin<=0)throw Invalid{};
+  int d=int(up(rep.reach+q/10,h.l))+2;
+- if(d>256)throw Invalid{};
++ if(d>radius_limit || radius_limit>1024)throw Invalid{};
+  info[0]=min(info[0],margin);
+  std::vector<Int> low,high;
+  for(int i=-d;i<=d;++i){
+--- a/streamcut11.cpp
++++ b/streamcut11.cpp
+@@ -113,12 +113,12 @@
+ };
+ int prove(const double*b,int n,const unsigned char*m,int h,int w,double pitch,int f,int k,int nt,const int*term,int*out,Int*stats){
+  if(n<3||!b||!m||!term||!out||!stats||nt<2||nt>1024||h<1||w<1||std::max(h,w)>10000||
+-    pitch<.01||pitch>.15||f<1||f>16||k<8||k>4096)throw Invalid{};
++    pitch<.01||pitch>.15||f<1||f>48||k<8||k>4096)throw Invalid{};
+  auto size=mul(exact(pitch),1,f);
+  stats[0]=grid;
+  Cut z(h,w,m,f,nt,term);
+  for(int a=0;a<k;a++){
+-    auto current=z.sweep(stencil(b,n,k,a,size,stats),a);
++    auto current=z.sweep(stencil(b,n,k,a,size,stats,1024),a);
+     stats[2]+=current.back()-current[0];
+     stats[3]=std::max(stats[3],(Int)z.runs.size());
+     if(!a)z.first=current;

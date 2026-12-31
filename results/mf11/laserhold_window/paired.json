@@ -1,0 +1,197 @@
+{
+  "cap": 35,
+  "cpu": 8,
+  "methods": [
+    "B2_joint",
+    "B5_joint",
+    "C6_joint",
+    "base_joint",
+    "gate_joint",
+    "detour_joint"
+  ],
+  "route": false,
+  "seed": 121260,
+  "spec": {
+    "experiment": {
+      "bodies": [
+        "rect",
+        "recess11",
+        "kite126",
+        "slot126"
+      ],
+      "cap": 35,
+      "contrasts": [
+        [
+          "detour_joint",
+          "gate_joint"
+        ],
+        [
+          "detour_joint",
+          "base_joint"
+        ],
+        [
+          "detour_joint",
+          "B2_joint"
+        ],
+        [
+          "detour_joint",
+          "B5_joint"
+        ],
+        [
+          "detour_joint",
+          "C6_joint"
+        ]
+      ],
+      "first_manifest": "31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
+      "holdout": "Use val.json only to draw endpoints, without reusing any test.json cell. No models or threshold selection. This is a paired same-map robustness check, not independent evidence for a new building. Same fixed map transform, unknown handling, task length sampling and heading as 11.116.",
+      "inputs": {
+        "cases": {
+          "direct": 33,
+          "endpoint": 371,
+          "repair": 556
+        },
+        "grids": {
+          "fr079": "894f485e4d86badfa2c819fc1a0099174333f22740015f7e56ddb3a2df00a708",
+          "intel": "9c5932ee91a2906b3208fa5272afb3b82624c5c23ccf0b01c318158b42a3ed72",
+          "mit": "a7812c601466003bb55a23c7b661421290c23f0fea1d752923fa1209598b4c6f"
+        },
+        "n": 960,
+        "profiles": {
+          "kite126": "446385bcf7dd42d1c465ffc123c2cf49ce4ab3fa4641fa610baf511b789cbd1d",
+          "recess11": "a0a38bd34eaaa191aed60c66668f1d173997c4d1442761fe02a9e66f35e29e54",
+          "rect": "1d7cd3d6cae15c264862bc84eca9a9df0b582f6f08e89aaabe407f77cc30a999",
+          "slot126": "5ffe08daa3098a0fb3e0a442b8f877e4ac08ed7d5852ccb7bbd27038a8b923e0"
+        },
+        "protocol": "a0ff06a10669479f9fbee0b77a56268879647087cc502d4feb46c1270c667b58",
+        "tasks": "aec36615ecae2d5f82242a31444046720b2c603c6b23a9d020f0d1ea3c1e1bd3"
+      },
+      "maps": [
+        "fr079",
+        "intel",
+        "mit"
+      ],
+      "measure": "All walls, dynamics, integer and independent GEOS checks including active rollback inside clock. Always run archive recheck. Primary route comparison is compact_diagonal vs compact_pages at identical nominal resolution. State quality tradeoffs explicitly. Other methods do not affect choice of methods on these endpoint cells.",
+      "methods": [
+        "B2_joint",
+        "B5_joint",
+        "C6_joint",
+        "base_joint",
+        "gate_joint",
+        "detour_joint"
+      ],
+      "new": {
+        "kite126": [
+          [
+            -0.39,
+            -0.22
+          ],
+          [
+            -0.18,
+            -0.31
+          ],
+          [
+            0.41,
+            -0.18
+          ],
+          [
+            0.46,
+            0.07
+          ],
+          [
+            0.11,
+            0.32
+          ],
+          [
+            -0.39,
+            0.26
+          ]
+        ],
+        "slot126": [
+          [
+            -0.39,
+            -0.32
+          ],
+          [
+            0.39,
+            -0.32
+          ],
+          [
+            0.39,
+            -0.16
+          ],
+          [
+            0.16,
+            -0.16
+          ],
+          [
+            0.16,
+            0.17
+          ],
+          [
+            0.39,
+            0.17
+          ],
+          [
+            0.39,
+            0.32
+          ],
+          [
+            -0.39,
+            0.32
+          ]
+        ]
+      },
+      "pairs": 80,
+      "question": "On the same three maps, are savings from contracted reachability robust to (a) genuinely new endpoint cells, (b) new bodies, and (c) a within-task change of the body? Does the local detour variant still help? Same gate on each paired trial.",
+      "route_cap": 500,
+      "route_contrasts": [
+        [
+          "compact_diagonal",
+          "compact_pages"
+        ],
+        [
+          "compact_merged",
+          "compact_diagonal"
+        ],
+        [
+          "compact_pages",
+          "pages"
+        ]
+      ],
+      "routes": [
+        "pages",
+        "compact_pages",
+        "compact_diagonal",
+        "compact_merged"
+      ],
+      "seed": 121260,
+      "version": "11.126"
+    },
+    "pilot": {
+      "cap": 35,
+      "contrasts": [
+        [
+          "gate_joint",
+          "gate"
+        ],
+        [
+          "base_joint",
+          "base"
+        ]
+      ],
+      "methods": [
+        "gate",
+        "gate_joint",
+        "base",
+        "base_joint"
+      ],
+      "minimum": "Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects.",
+      "n": 327,
+      "pilot": "Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+      "seed": 121100,
+      "timing": "The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+      "version": "11.110"
+    }
+  },
+  "split": "laserhold"
+}

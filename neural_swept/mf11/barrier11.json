@@ -1,0 +1,9 @@
+{
+  "version":"11.113",
+  "use":"Can one certify the fixed Nav2 failures using short closed curves through occupied corners? This is a compact negative certificate, never a planner, solver input, geometric acceptance rule, or benchmark filter.",
+  "archive":{"turtlebot3_world.pgm":"0103b9dfaa3b79592af71cc35d64f69cfbd3565d173160820ad8ef56cd27b3fc","turtlebot3_world.yaml":"b8ae812072966350f38966a3fdfb6a44f252ac2ce30b0f73b654ab31ad7a0de4","points.csv":"7dc4558bfd6d4ffd54541d42bb9503b3dea87a6f8f849701492c67992e60c677"},
+  "footprint":[[0.3,0.0],[0.277164,0.114805],[0.212132,0.212132],[0.114805,0.277164],[0.0,0.3],[-0.114805,0.277164],[-0.212132,0.212132],[-0.277164,0.114805],[-0.3,0.0],[-0.277164,-0.114805],[-0.212132,-0.212132],[-0.114805,-0.277164],[0.0,-0.3],[0.114805,-0.277164],[0.212132,-0.212132],[0.277164,-0.114805]],
+  "radius_lower_nanometres":294235610,
+  "edge_cells":15,
+  "proof":"If a position path avoids an occupied chain, the winding number of the closed chain is constant on that path. Each chain lies inside the forbidden disc offset, even for an arbitrary yaw. Test paths in the plane with fixed ends. No raster of permitted positions is needed."
+}

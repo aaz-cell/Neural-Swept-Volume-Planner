@@ -1,0 +1,444 @@
+--- /dev/null
++++ b/entry11.py
+@@ -0,0 +1,126 @@
++"""Small offline API. Map rows increase in local +y, columns in local +x.
++No model, cache or graph node can authorize motion. All code runs synchronously.
++"""
++from __future__ import annotations
++import hashlib
++import time
++from dataclasses import dataclass
++import numpy as np
++import shapely as sh
++from protocol import Grid, partition, legacy, SAFE
++from integer11 import audit_window, audit_route, exact, Plan
++from common11 import common
++from flat11 import trial_flat
++from traverse11 import measure as raster_route
++from wave11 import evaluate as coarse_route
++
++
++@dataclass(frozen=True)
++class Result:
++    stats: dict
++    plan: Plan | None
++
++
++def footprint(vertices):
++    """Register a simple polygon without geometric rounding or convexification."""
++    b=np.array(vertices,dtype=np.float64,order='C',copy=True)
++    if b.ndim!=2 or b.shape[1]!=2 or not 3<=len(b)<=2048 or not np.isfinite(b).all():
++        raise ValueError('finite open vertex list required')
++    if np.array_equal(b[0],b[-1]):b=b[:-1].copy()
++    poly=sh.Polygon(b)
++    if (not poly.is_valid or poly.area<=1.e-4 or poly.interiors or
++        np.linalg.norm(np.diff(b,axis=0),axis=1).min()<=1.e-10 or abs(b).max()>20):
++        raise ValueError('expected a simple polygon in metres')
++    if not poly.exterior.is_ccw:b=b[::-1].copy()
++    name='body11_'+hashlib.sha256(b.tobytes()).hexdigest()
++    legacy.register(name,b)
++    if not np.array_equal(partition(name)[0],b):
++        raise ValueError('footprint registration mismatch')
++    return name
++
++
++def _cap(value):
++    ms=float(value)
++    if not np.isfinite(ms) or ms<=0:raise ValueError('a finite positive time allowance is required')
++    return ms
++
++
++class World:
++    """Copy one static map. Create a new world if the map or its pose changes."""
++    def __init__(self,occupied,resolution,origin=(0.,0.,0.),*,cylinders=False):
++        if not __debug__:raise RuntimeError('keep Python assertions enabled')
++        if exact.tube!='axial':raise RuntimeError('requires the axial interval checker')
++        a=np.asarray(occupied)
++        r=float(resolution)
++        o=np.array(origin,dtype=np.float64,copy=True)
++        if a.ndim!=2 or a.dtype!=np.bool_ or min(a.shape)<1 or a.size>25000000:
++            raise ValueError('complete 2D boolean occupancy is required. Mark unknowns occupied upstream.')
++        if (not .01<=r<=10. or o.shape!=(3,) or not np.isfinite(o).all() or abs(o).max()>1.e5 or
++            type(cylinders) not in (bool,np.bool_)):
++            raise ValueError('invalid resolution, origin or cylinder flag')
++        self._grid=Grid(a.copy(),r,o,bool(cylinders)).setup()
++        for v in (self._grid.a,self._grid.origin,self._grid.ij,self._grid.size):v.setflags(write=False)
++
++    def _release(self,r,p,cap,start,verify):
++        r=dict(r)
++        r['backend_with_adapter_ms']=(time.perf_counter()-start)*1000
++        r['adapter_overrun_ms']=max(0.,r['backend_with_adapter_ms']-cap)
++        if r['adapter_overrun_ms']>0:
++            p=None
++            r.update(success=0,reason='timeout')
++        if p is not None:
++            if (not r.get('success') or r.get('wrong') or r.get('integer_code')!=1
++                or not np.isfinite(r['lower']) or r['lower']<SAFE):
++                raise RuntimeError('candidate without a valid interval certificate')
++            verify(r,p)
++            if not r['success'] or r['wrong'] or not np.isfinite(r['lower']) or r['lower']<SAFE:
++                p=None
++                r.update(success=0)
++                if r['reason']=='ok':r.update(reason='audit_veto')
++            else:
++                p.coefficients.setflags(write=False)
++                p.durations.setflags(write=False)
++        if (p is not None)!=bool(r['success']):raise RuntimeError('inconsistent output')
++        r.update(through_return_ms=(time.perf_counter()-start)*1000)
++        return Result(r,p)
++
++    def repair(self,name,poses,durations,*,cap_ms=35.,strategy='gate'):
++        """Free SE(2), continuous lifted yaw, zero endpoint velocity/acceleration.
++        The time sum is fixed. Use the returned breakpoints, which can differ.
++        """
++        start=time.perf_counter()
++        cap=_cap(cap_ms)
++        q=np.array(poses,dtype=np.float64,order='C',copy=True)
++        t=np.array(durations,dtype=np.float64,order='C',copy=True)
++        if (t.ndim!=1 or not 2<=len(t)<=256 or q.shape!=(len(t)+1,3) or
++           not np.isfinite(q).all() or abs(q).max()>1.e6 or not np.isfinite(t).all() or
++           not (1.e-3<=t.min()<=t.max()<=1000) or np.max(abs(np.diff(q[:,2])))>16.*np.pi):
++            raise ValueError('bad time intervals or unwrapped SE(2) poses')
++        g=self._grid
++        sc=(name,q,t,np.empty((0,2)))
++        if strategy in ('gate','base','batch'):
++            r,p=common(g,sc,name,strategy,cap)
++        elif strategy=='detour':
++            if g.discs or g.r>=.1:raise ValueError('detour is for fine, whole-cell grids only')
++            r,p=trial_flat(g,sc,name,strategy,cap)
++        else:raise ValueError('unknown local strategy')
++        return self._release(r,p,cap,start,lambda row,plan:audit_window(g,sc,name,'axial',row,plan))
++
++    def replan(self,name,source,target,*,cap_ms=500.,strategy='bucket'):
++        """Different protocol. Start/goal are integer (row,col) cells.
++        Headings are the map orientation (BARN cylinders use world pi/2).
++        """
++        start=time.perf_counter()
++        g=self._grid
++        cap=_cap(cap_ms)
++        ij=np.asarray([source,target])
++        if ij.shape!=(2,2) or ij.dtype.kind not in 'iu' or (ij<0).any() or (ij>=g.a.shape).any():
++            raise ValueError('bad start or goal cell')
++        task=(0,*ij.astype(int),float(np.linalg.norm(ij[0].astype(float)-ij[1])*g.r))
++        if strategy in ('bucket','axial'):
++            r,p=coarse_route(g,task,name,strategy,cap)
++        elif strategy=='raster':
++            if g.discs or g.r>=.1:raise ValueError('use raster only for fine square cells')
++            r,p=raster_route(g,task,name,'hybrid',cap)
++        else:raise ValueError('unknown complete path strategy')
++        return self._release(r,p,cap,start,lambda row,plan:audit_route(g,task,name,'axial',row,plan))
+--- /dev/null
++++ b/late11.sh
+@@ -0,0 +1,43 @@
++# Sourced from reproduce11.sh. Budgeted fast-path studies and map-scale tests.
++build_latest(){
++ local b
++ for b in dyadic angle outer door fused stripe bi overgrid cell traverse runs fringe shadow flat; do
++  run_one "build_$b" bash "$F/build_$b.sh"
++ done
++ export MF11_TUBE=axial
++ pinned entry "$F/test_entry11.py"
++}
++stage_measure(){
++ [[ -f "$O/dual_full.csv" && -f "$O/boundwindow_ros2.csv" && -f "$O/boundwindow_original.csv" ]] || {
++   echo 'Run full through the arithmetic measurements before requesting late.' >&2
++   return 1
++ }
++ build_latest
++ pinned headroom "$F/headroom11.py"
++ pinned fused "$F/fused11.py" test regression dev
++ pinned common "$F/common11.py" dev original sealed unseen ros2 city
++ pinned headroom_full "$F/headroom11.py" full
++ pinned stripe "$F/stripe11.py" test dev ros2
++ pinned bi "$F/bi11.py" test check dev ros2
++ pinned overgrid "$F/overgrid11.py" test 1:64 2:128 4:256
++ pinned cell "$F/cell11.py" test fine ros2 fine:diag ros2:diag
++ pinned traverse "$F/traverse11.py" test ros2
++ pinned runs "$F/runs11.py" test same fine ros2
++ pinned fringe "$F/fringe11.py" test 4:256 8:512
++ pinned range "$F/range11.py" fine ros2
++ pinned shadow "$F/shadow11.py" test fine ros2
++ pinned flat "$F/flat11.py" test fine ros2:diag ros2
++ pinned transfer "$F/transfer11.py" freeze window route
++ certify_file_groups axial \
++  'original common_original' \
++  'ros2 common_ros2 stripe_ros2 bi_ros2 cell_ros2 cell_diag_ros2 traverse_ros2 runs_ros2 range_ros2 range_diag_ros2 shadow_ros2 flat_ros2 flat_diag_ros2' \
++  'fine cell_fine cell_diag_fine runs_fine range_fine range_diag_fine shadow_fine flat_fine' \
++  'dev batch_dev stripe_dev bi_dev common_dev' 'city common_city' \
++  'rosplus transfer_window transfer_route' 'unseen common_unseen' 'sealed common_sealed'
++ pinned late_envelopes "$F/dyadic11.py" summary
++ pinned scan_book "$F/scan_book11.py"
++}
++stage_latest(){
++ stage_measure
++ pinned late_report "$F/late_report11.py"
++}
+--- /dev/null
++++ b/late_report11.py
+@@ -0,0 +1,80 @@
++"""Extend the evidence table without replacing the first frozen analysis."""
++from postmath11 import *
++from pathlib import Path
++import itertools
++
++SPECS=json.loads((DEFAULT/'common11.json').read_text())
++TRANSFER=json.loads((DEFAULT/'transfer11.json').read_text())
++K.extend(v for v in 'slice_ms pre_ms searches pricing mask_words corner_fails flat_path portal_runs stencil_transitions diagonal_tests hypothesis_ms'.split()if v not in K)
++def suites():
++    a={}
++    def register(prefix,splits,pairs):
++        for field in splits.split():a[prefix+'_'+field]=pairs
++    register('angle','dev',[('bucket','axial'),('lift','bucket'),('union','lift'),('full','union')])
++    register('wave','dev original unseen sealed ros2',[('bucket','heap'),('bucket','axial'),('lift','bucket'),('hybrid','axial'),('hybrid','bucket')])
++    register('door','dev original unseen sealed',[('cut','axial')])
++    register('batch','dev',[('batch','axial'),('gate','batch')])
++    register('common','dev original unseen sealed ros2 city',SPECS['primary'])
++    register('stripe','dev ros2',[('packed','dense')])
++    register('bi','dev ros2',[('twin','dense'),('shift','twin')])
++    for prefix in ('cell','cell_diag'):
++        register(prefix,'fine ros2',[('phase1','phase2'),('raster','phase1'),('corners','raster'),('hybrid','raster'),('hybrid','phase2')])
++    register('traverse','ros2',[('hybrid','raster'),('symmetry','raster'),('corners','raster')])
++    register('runs','fine ros2',[('row','regular'),('light','corners'),('retry','light'),('retry','regular')])
++    for prefix in ('range','range_diag'):
++        register(prefix,'fine ros2',[('more','retry'),('twice','more')])
++    register('shadow','fine ros2',[('sweep','full'),('sweep','none'),('sweep','once'),('four','sweep'),('turn','sweep')])
++    for prefix,sets in [('flat','fine ros2'),('flat_diag','ros2')]:
++        register(prefix,sets,[('detour','original'),('compress','original'),('expand','compress'),('fixed','compress'),('detour','fixed')])
++    for x in ['window','route']:a['transfer_'+x]=TRANSFER[x+'_comparisons']
++    return a
++
++def record(tag,pairs):
++    data=load([tag])
++    methods={r['method']for r in data}
++    pairs=[(x,y)for x,y in pairs if x in methods and y in methods]
++    assert pairs,tag
++    evidence(tag,[tag],pairs)
++    costs=[]
++    for (m,),v in sorted(group(data,'method').items()):
++        assert not any(int(w.get('wrong')or 0)for w in v if int(w['success']))
++        for label,subset in [('all',v),('approved',[r for r in v if int(r['success'])]),
++                             ('rejected',[r for r in v if not int(r['success'])])]:
++            if not subset:continue
++            metrics=metrics11(subset)
++            # Counts are NOT equivalent FLOPs: preserve them as separate units.
++            keys='queries review_pairs integer_pairs area_checks portal_pairs graph_edges attempts steps constraints'.split()
++            metrics.update({k:arr(subset,k,0).mean() for k in keys})
++            metrics['summed_pairs']=sum(metrics[k]for k in ('queries','review_pairs','integer_pairs'))
++            t=arr(subset,'ms')
++            ext=t+arr(subset,'audit_ms',0)
++            count=arr(subset,'over',0)
++            metrics.update(through_p99=np.percentile(ext,99),max_over=count.max(),
++                      over_count=int(np.sum(count>0)),over_given_timeout=float(count[count>0].mean())if (count>0).any()else 0.)
++            costs.append(dict(tag=tag,method=m,cohort=label,**metrics))
++    write(TABLES/tag/'costs.csv',costs)
++    return [r for r in costs if r['cohort']=='all']
++def main():
++    tags=suites()
++    selected=sys.argv[1:] or list(tags)
++    allrows=[]
++    for t in selected:allrows.extend(record(t,tags[t]))
++    if len(selected)!=len(tags):return
++    write(TABLES/'extension_costs.csv',allrows)
++    leaderboard=[]
++    for directory in sorted(TABLES.glob('*/summary.csv')):
++        family=directory.parent.name
++        if not (OUT/f'{family}.csv').is_file():continue
++        f=directory.with_name('frontier.json')
++        if not f.exists():continue
++        for r in read(directory):
++            if r.get('dataset')!='all':continue
++            criteria=json.loads(f.read_text())
++            r.update(protocol=family)
++            for metric,choice in criteria.items():
++                if not isinstance(choice,list):continue
++                if len(choice)and isinstance(choice[0],dict):choice=[x.get('method')for x in choice]
++                r['pareto_'+metric]=int(r['method'] in choice)
++            leaderboard.append(r)
++    write(TABLES/'extended_leaderboard.csv',leaderboard)
++if __name__=='__main__':main()
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -123,6 +123,7 @@
+  pinned figures "$F/figures11.py"
+ }
+ source "$F/math11.sh"
++source "$F/late11.sh"
+ case "$mode" in
+  data) stage_data;;
+  train) stage_data;stage_train;;
+@@ -131,5 +132,6 @@
+  diagnose) stage_diagnose;;
+  report) stage_report;;
+  math) stage_math;;
+- full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;;
++ late) stage_latest;;
++ full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest;;
+ esac
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|full) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math full" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+@@ -82,6 +82,7 @@
+ make_inputs
+ run_one environment "$P" "$F/environment11.py"
+ if [[ "$mode" == build ]]; then exit;fi
++if [[ "$mode" == api ]];then source "$F/late11.sh";build_latest;exit;fi
+ archives
+ if [[ "$mode" == tests || "$mode" == full || "$mode" == smoke ]]; then
+  for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 test_release11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
+--- /dev/null
++++ b/scan_book11.py
+@@ -0,0 +1,78 @@
++"""Offline closure of *both* denominators on the two real map products.
++One genuine positive witness or an exclusion reason for every row.
++"""
++from integer11 import *
++from closure11 import check
++from slam11 import real_jobs,real_map,prepare_real
++from trial11 import shapes
++from contextlib import ExitStack
++
++def sources(names):
++    d={}
++    for tag in names:
++        verified={(r['uid'],r['method']):r for r in read(OUT/'dyadic_axial'/f'{tag}.csv')}
++        for r in read(OUT/f'{tag}.csv'):
++            if not int(r['success']):continue
++            audit=verified[r['uid'],r['method']]
++            assert audit['status']=='ok' and audit['coef_sha']==r['coef_sha']
++            assert float(r['audit_ms'])>0 and not int(r['wrong'])
++            d.setdefault(r['uid'],(tag,r))
++    return d
++def replay():
++    pin();shapes()
++    outer={r['uid']:r for r in read(OUT/'fringe_8_512.csv')}
++    local=sources(['flat_ros2','range_diag_ros2','flat_diag_ros2'])
++    routes=sources(['traverse_ros2'])
++    out=[]
++    for job in real_jobs():
++        _,key,name,_=job
++        g,tasks=real_map(key)
++        archives={}
++        with ExitStack()as context:
++            for (m,sc),task in zip(prepare_real(job),tasks,strict=True):
++                uid=m['uid']
++                assert m['id']==task[0] and uid in outer
++                for kind,index in [('route',routes),('local',local)]:
++                    if kind=='local' and sc is None:continue
++                    record=dict(kind=kind,map=key,name=name,uid=uid,front=m['front'],outcome=outer[uid][kind])
++                    assert record['outcome']in ('fixed','separated','undetermined')
++                    if uid in index:
++                        assert record['outcome']=='undetermined'
++                        tag,r=index.pop(uid)
++                        filename=OUT/tag/r['archive']
++                        if filename not in archives:archives[filename]=context.enter_context(np.load(filename,allow_pickle=False))
++                        z=archives[filename];k=r['record'];c,t=z[k+'_c'],z[k+'_t']
++                        digest=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                        assert digest==r['coef_sha']
++                        record.update(outcome='constructed',source=tag,method=r['method'],archive=str(filename.relative_to(OUT)),
++                                      key=k,coef_sha=digest)
++                        if kind=='local':
++                            good,info=check(g,sc,c,t)
++                            assert good,(uid,info)
++                            record.update(info)
++                        else:
++                            b=partition(name)[0]
++                            ep=np.c_[g.world(np.asarray(task[1:3])),np.zeros(2)]
++                            why,metrics=full_audit(g,b,c,t,ep)
++                            assert why=='ok'
++                            status,info=limits(c,t)
++                            assert (status==1).all()
++                            why,lo,hi,count,other=threshold(g,b,c,t)
++                            assert why=='ok' and lo>=SAFE
++                            v=exact.verify(g,b,c,t,limit=10000000)
++                            assert v['code']==1
++                            record.update(integer=v['status'],independent=why,independent_lower=lo,
++                              ratio_bound=info[:,1].max(),duration=sum(t),integer_pairs=v['pairs'])
++                    out.append(record)
++        print(key,name,len(out),flush=True)
++    assert len(out)==529 and not local and not routes
++    write(OUT/'scan_book.csv',out)
++    totals=[]
++    for kind in ('route','local'):
++        part=[r for r in out if r['kind']==kind]
++        for key,v in [('both',part)]+[(m[0],rows) for m,rows in group(part,'map').items()]:
++            counts=collections.Counter(r['outcome']for r in v)
++            totals.append(dict(kind=kind,map=key,n=len(v),**counts))
++            print(totals[-1])
++    write(OUT/'tables'/'scan_book.csv',totals)
++if __name__=='__main__':replay()
+--- /dev/null
++++ b/test_entry11.py
+@@ -0,0 +1,63 @@
++"""Run a real request, corrupt an independent replay, and test refusal semantics."""
++from entry11 import *
++from unittest.mock import patch
++from block import joints
++from protocol import write,OUT
++import sys
++
++def refused(f,*args,**kw):
++    try:f(*args,**kw)
++    except (ValueError,KeyError):return
++    raise AssertionError('invalid inputs were accepted')
++
++def main():
++    refused(footprint,[[1,1],[-1,-1],[-1,1],[1,-1]])
++    refused(World,[[1,2],[0,1]],.05)
++    a=np.zeros((14,18),bool);a[7,8]=True
++    p=np.array([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    name=footprint(np.vstack([p,p[0]])[::-1])
++    g=World(a,1.)
++    a[:]=False
++    assert g._grid.a[7,8] and not g._grid.a.flags.writeable
++    refused(g.replan,name,[-1,1],[10,10])
++    refused(g.replan,name,[0,1],[10.1,10])
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    refused(g.repair,name,q,np.zeros(8))
++    refused(g.repair,name,q,t,strategy='oracle')
++    refused(g.repair,name,q,t,cap_ms=np.nan)
++    refused(g.repair,name,q+np.nan,t)
++    refused(g.repair,name,q,t,strategy='detour')
++    reports=[]
++    def run(kind,res,valid=True):
++        r,p=res.stats,res.plan
++        assert valid==bool(r['success'])==(p is not None),r
++        if valid:
++            assert r['integer_code']==1 and r['audit_ms']>0 and r['lower']>=.09 and r['wrong']==0
++            assert not p.durations.flags.writeable and not p.coefficients.flags.writeable
++            c,d=p.coefficients,p.durations
++            x=joints(c,d)
++            assert np.max(abs(x[0,:-1]-x[1,1:]),initial=0.)<=1.e-7
++            if kind=='local':
++                assert abs(t.sum()-d.sum())<1.e-7 and np.max(abs(x[1,0,0]-q[0]))<1.e-7
++        reports.append(dict(kind=kind,**r))
++        print(kind,r['reason'],r['backend_with_adapter_ms'],r['through_return_ms'],flush=True)
++    run('local',g.repair(name,q,t,cap_ms=500.))
++    run('whole',g.replan(name,(7,4),(7,12),cap_ms=500.))
++    run('invalid endpoint',g.replan(name,(7,8),(7,12)),False)
++    run('zero length',g.replan(name,(7,4),(7,4)),False)
++    run('timeout',g.repair(name,q,t,cap_ms=1.e-9),False)
++    q[0,:]=[8.5,7.5,0.]
++    run('blocked start',g.repair(name,q,t,cap_ms=500.),False)
++    q[0,:]=[4.5,7.24,0.]
++    def veto(_g,_sc,_name,_kind,row,p):
++        row.update(success=0,reason='forced_veto')
++    with patch('entry11.audit_window',veto):
++        run('injected refusal',g.repair(name,q,t,cap_ms=500.),False)
++    f=World(np.kron(g._grid.a,np.ones((20,20),bool)),.05)
++    run('fine',f.repair(name,q,t,strategy='detour',cap_ms=500.))
++    run('raster',f.replan(name,(144,90),(144,250),strategy='raster',cap_ms=1000.))
++    cyl=World(g._grid.a,1.,cylinders=True)
++    run('cylinder',cyl.replan('jackal',(7,4),(7,12),strategy='axial',cap_ms=500.))
++    write(OUT/'entry_checks.csv',reports)
++if __name__=='__main__':main()

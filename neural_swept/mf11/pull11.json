@@ -1,0 +1,13 @@
+{
+  "version":"11.121",
+  "description":"The run-graph construction preserves reachability but changes the spatial path. Reuse the previous finite time-optimal visibility DAG on the compacted polyline after the 8-neighbour graph or diagonal-link runs. Test whether chart contraction is still useful against the same postprocessing on both searchers.",
+  "hypothesis":"A span-8 time-cost reduction cuts stop count, execution duration and excess length. Count the whole cost and verify the resulting trajectory again, including in-motion turns. Report common successes only for auxiliary quality comparisons.",
+  "control":["pages","diagonal","pull_pages","pull_diagonal"],
+  "hypotheses":[["pull_diagonal","diagonal"],["pull_pages","pages"],["pull_diagonal","pull_pages"],["pull_diagonal","pages"]],
+  "horizon":8,
+  "wall_ms":500,
+  "seed":121210,
+  "test_seed":121211,
+  "case_counts":{"ros2":339,"bonn":469},
+  "limits":"Fresh single-clock test per method and request with no label cache. Rest-to-rest pose interpolation is not nonholonomic. If pruning times out, keep the unchanged route only when final verification also meets the same deadline."
+}

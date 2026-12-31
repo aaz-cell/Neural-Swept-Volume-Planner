@@ -1,0 +1,184 @@
+--- /dev/null
++++ b/dynamic11.hpp
+@@ -0,0 +1,26 @@
++// Same 65-point kinematic test as MF10. Return endpoint PVA residual too.
++// This does NOT certify continuous speed. The 90 mm geometry test is separate.
++extern "C" int dynamic11(const Curve*c,const double*t,int n,double*out){
++ double vmax=0,amax=0,wmax=0,bmax=0,join=0;
++ Pose previous[3]={};
++ for(int i=0;i<n;++i){
++  const auto&h=c[i];
++  Pose q0[3]={h[0],h[1],h[2]*2.};
++  if(i)for(int d=0;d<=2;d++){
++   V u=q0[d].p-previous[d].p;
++   join=std::max({join,std::abs(u.x),std::abs(u.y),std::abs(q0[d].a-previous[d].a)});
++  }
++  for(int j=0;j<=64;++j){
++   double z=t[i]*(double(j)/64.);
++   Pose v=h[5]*5.,a=h[5]*20.;
++   for(int k=4;k>=1;k--)v=v*z+h[k]*double(k);
++   for(int k=4;k>=2;k--)a=a*z+h[k]*double(k*(k-1));
++   if(!v.valid()||!a.valid())return 0;
++   vmax=std::max(vmax,v.p.sq());amax=std::max(amax,a.p.sq());
++   wmax=std::max(wmax,std::abs(v.a));bmax=std::max(bmax,std::abs(a.a));
++   if(j==64){previous[0]=at(h,z);previous[1]=v;previous[2]=a;}
++  }
++ }
++ out[0]=std::sqrt(vmax);out[1]=std::sqrt(amax);out[2]=wmax;out[3]=bmax;out[4]=join;
++ return join<1e-7&&std::max({out[0]/1.25,out[1]/1.55,wmax/2.1,bmax/4.5})<=1.000001;
++}
+--- /dev/null
++++ b/exchange11.py
+@@ -0,0 +1,93 @@
++"""Certificate-first exchange. Candidate generation, corrections and retries share the budget."""
++from repair11 import *
++import strip11
++def seed(s,q,t,method,stat,trace=None):
++ if method.startswith('strip_'):return strip11.prior(s,q,method[6:],stat)[0]
++ if method.startswith('policy'):
++  from predict11 import predict
++  return predict(s,q,t,method,stat,trace)
++ if method.startswith('pose'):
++  from pose11 import propose
++  return propose(s,q,t,method,stat,trace)
++ raise KeyError(method)
++def settings(method):
++ if method=='base':return 'none'
++ if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
++ if method.startswith(('policy','pose')):return method
++ raise ValueError(method)
++def plan(g,sc,conf,trace=None):
++ start=now();st=collections.Counter()
++ name,q,t,o=sc;n=len(t);body=partition(name)[0]
++ s=Solid(body,g,None if g is not None else o,gate=conf.gate)
++ c=coeff(q,t)
++ J=None;cache=np.empty((0,13))
++ why='endpoint' if s.query(q[[0,-1]],.1)[:,0].min()<SAFE else 'init'
++ proposal=settings(conf.name[5:])
++ lo=hi=None
++ if why=='init':
++  for j in range(conf.steps+1):
++   if ms(start)>conf.cap:why='timeout';break
++   if s.counts()['pairs']>conf.quota:why='query';break
++   tic=now()
++   code,w,bounds,_=s.check(c,t)
++   st['area_ms']+=ms(tic);st['area_checks']+=1
++   if trace is not None:
++    trace.append(dict(c=c.copy(),w=w.copy(),code=code,upper=bounds[1],i=j))
++   if code==1:
++    tic=now()
++    dyn=valid_dynamics(c,t);st['dyn_ms']+=ms(tic)
++    why='ok' if dyn else 'dynamics'
++    lo,hi=bounds[:2]
++    if why=='ok' and (conf.pointgate or g is None):
++     tic=now()
++     passed,used=points(sc,c)
++     st['point_calls']+=used;st['point_ms']+=ms(tic)
++     if not passed:why='point_unresolved'
++    break
++   why={-2:'invalid',-1:'unresolved',0:'overlap' if w[0]<0 else 'witness'}[code]
++   if j==conf.steps or code==-2:break
++   if ms(start)>conf.cap:why='timeout';break
++   if proposal!='none' and j==conf.seed_at:
++    tic=now()
++    q1=seed(s,q,t,proposal,st,trace)
++    st['ribbon_ms']+=ms(tic)
++    if q1.shape!=q.shape or not np.isfinite(q1).all() or not np.array_equal(q1[[0,-1]],q[[0,-1]]):
++     st['bad_proposal']+=1
++    elif np.max(abs(q1-q))>1.e-8:
++     c=coeff(q1,t)
++     st['steps']+=1;st['jump']+=1
++     cache=np.empty((0,13))
++     continue
++   tic=now()
++   h=contacts(s,c,t,conf.band,conf.bins,conf.neighbors,conf.refine,conf.merge)
++   if len(cache):h=np.vstack((h,refresh(s,c,cache)))
++   if np.min(h[:,0],initial=1)>=SAFE and w[ENTITY]!=-10:
++    h=np.vstack((w,h))
++    st['new_witness']+=1
++    if conf.cache:
++     cache=np.vstack((w,cache[~((cache[:,SEG]==w[SEG])&(abs(cache[:,TIME]-w[TIME])<1e-3))]))[:conf.cache]
++   st['events_ms']+=ms(tic)
++   if trace is not None:trace[-1].update(h=h.copy())
++   if not len(h):break
++   if ms(start)>conf.cap:why='timeout';break
++   tic=now()
++   if J is None:J=control(t)
++   c,a=step(c,t,J,s,h,conf,j=j)
++   st['qp_ms']+=ms(tic)
++   st['constraints']+=len(h);st['steps']+=1
++   for k in ('inner','active','rows'):st[k]+=a[k]
++   if a['step_norm']<1e-9:why='stalled';break
++ counts=s.counts()
++ queries=counts['pairs']+int(st['point_calls'])
++ dt=ms(start)
++ if queries>conf.quota:why='query'
++ if dt>conf.cap:why='timeout'
++ result=dict(ms=dt,over=max(0.,dt-conf.cap),reason=why,success=int(why=='ok'),wrong=0,audit_ms=0.,
++  queries=queries,area_lower=lo,area_upper=hi,**counts,
++  **{k:st[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
++ if why=='ok':
++  tic=now()
++  outcome,v=audit(g,sc,c)
++  result.update(v,audit_ms=ms(tic))
++  if outcome!='ok':result.update(success=0,reason='audit_'+outcome,wrong=int(outcome in ['collision','below90','witness','independent']))
++ return result,c if result['success'] else None
+--- a/repair11.py
++++ b/repair11.py
+@@ -49,6 +49,8 @@
+   c=replace(cfg('prune'),name=method,mask=method[7:])
+  elif method.startswith('strip_'):
+   c=replace(cfg('side'),name=method,gate=1,seed=method)
++ elif method.startswith("fast_"):
++  c=replace(cfg("prune"),name=method)
+  else:raise KeyError(method)
+  return replace(c,**kw)
+ def metrics(c,t):
+@@ -114,6 +116,9 @@
+   cost+=v[pending,4].sum()
+  return v[:,1].min()>=SAFE,cost
+ def repair(grid,sc,conf,trace=None):
++ if conf.name.startswith("fast_"):
++  from exchange11 import plan
++  return plan(grid,sc,conf,trace)
+  start=now()
+  name,q,t,o=sc
+  body=partition(name)[0]
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -366,3 +366,4 @@
+ 
+ extern "C" void prune11(Scene*s,int k){s->prune=k!=0;}
+ #include "lazy11.hpp"
++#include "dynamic11.hpp"
+--- a/solid11.py
++++ b/solid11.py
+@@ -103,3 +103,9 @@
+ 
+ axes=define('planes11',I,P,P,P,I,I,P,P,P)
+ prune=define('prune11',None,P,I)
++dym=define('dynamic11',I,P,P,I,P)
++def valid_dynamics(c,t,detail=False):
++ c=arr(c);t=arr(t);out=np.full(5,np.inf)
++ assert t.ndim==1 and c.shape==(len(t),6,3) and len(t)>0
++ ok=dym(ptr(c),ptr(t),len(t),ptr(out))
++ return (ok,out) if detail else bool(ok)
+--- a/test_solver.py
++++ b/test_solver.py
+@@ -38,3 +38,16 @@
+  print('chain',best,val,score(z[1:-1,1]))
+  assert max(abs(best-val),abs(score(z[1:-1,1])-val))<1e-8
+ if __name__=='__main__':run()
++def regress_dynamic():
++ rng=np.random.default_rng(1121);errs=[]
++ for i in range(150):
++  n=int(rng.integers(2,60));q=np.cumsum(rng.normal(size=(n+1,3))*.32,axis=0)
++  t=rng.uniform(.6,3,n) if i%2 else rng.uniform(2.,4.,n)
++  c=coeff(q,t)
++  if i%7==0:c[1,0,1]+=.001
++  ok,y=valid_dynamics(c,t,True);ref=metrics(c,t)
++  assert bool(ok)==dynamic_ok(ref)
++  errs.append(max(abs(y-[ref[k] for k in 'speed acc omega alpha join'.split()])))
++ assert max(errs)<1e-8
++ print('dynamics cases',len(errs),'max error',max(errs))
++if __name__=='__main__':regress_dynamic()

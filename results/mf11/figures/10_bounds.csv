@@ -1,0 +1,8 @@
+dataset,disconnected,endpoint,horizon,n,offline,online
+barn,0,6,0,274,0,268
+room,61,59,0,844,0,724
+maze,0,108,0,860,5,747
+random,6,73,2,716,7,628
+street,0,38,2,306,1,265
+nav,50,0,0,50,0,0
+all,117,284,4,3050,13,2632

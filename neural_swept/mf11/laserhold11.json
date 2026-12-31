@@ -1,0 +1,18 @@
+{
+ "version":"11.126",
+ "question":"On the same three maps, are savings from contracted reachability robust to (a) genuinely new endpoint cells, (b) new bodies, and (c) a within-task change of the body? Does the local detour variant still help? Same gate on each paired trial.",
+ "holdout":"Use val.json only to draw endpoints, without reusing any test.json cell. No models or threshold selection. This is a paired same-map robustness check, not independent evidence for a new building. Same fixed map transform, unknown handling, task length sampling and heading as 11.116.",
+ "seed":121260,
+ "maps":["fr079","intel","mit"],
+ "pairs":80,
+ "bodies":["rect","recess11","kite126","slot126"],
+ "new":{"kite126":[[-0.39,-0.22],[-0.18,-0.31],[0.41,-0.18],[0.46,0.07],[0.11,0.32],[-0.39,0.26]],"slot126":[[-0.39,-0.32],[0.39,-0.32],[0.39,-0.16],[0.16,-0.16],[0.16,0.17],[0.39,0.17],[0.39,0.32],[-0.39,0.32]]},
+ "cap":35,
+ "methods":["B2_joint","B5_joint","C6_joint","base_joint","gate_joint","detour_joint"],
+ "contrasts":[["detour_joint","gate_joint"],["detour_joint","base_joint"],["detour_joint","B2_joint"],["detour_joint","B5_joint"],["detour_joint","C6_joint"]],
+ "route_cap":500,
+ "routes":["pages","compact_pages","compact_diagonal","compact_merged"],
+ "route_contrasts":[["compact_diagonal","compact_pages"],["compact_merged","compact_diagonal"],["compact_pages","pages"]],
+ "measure":"All walls, dynamics, integer and independent GEOS checks including active rollback inside clock. Always run archive recheck. Primary route comparison is compact_diagonal vs compact_pages at identical nominal resolution. State quality tradeoffs explicitly. Other methods do not affect choice of methods on these endpoint cells.",
+ "first_manifest":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93"
+}

@@ -1,0 +1,341 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order'}:
+-        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms, handoff, reserve or order')
++    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order','bins'}:
++        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms, handoff, reserve, order or bins')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -20,6 +20,7 @@
+     tags=sorted(TAGS+['uniform_boxes'])
+     if mode=='capacity':
+         tags+=['capacity_original','capacity_even4']
++    if mode=='bins':tags=['bins_window']
+     if mode=='order':
+         tags=['ordering_fine','ordering_stress']+['order2_'+n for n in ('fine','stress','ros2','bonn','laserhold','ipa')]
+     if mode=='reserve':tags=['reserve_dev','reserve_original','reserve_even5']
+@@ -41,6 +42,10 @@
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+     registered=['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']
++    if mode=='bins':
++        registered=['ipa/tasks.csv','bins/tasks.csv','bins/grids.csv']
++        if sha(w/'bins'/'lock.json')!=sha(OUT/'bins'/'lock.json'):
++            raise ValueError('new endpoint split mismatch')
+     if mode=='order':
+         registered=['bonn/tasks.csv','laserhold/tasks.csv','ipa/tasks.csv','ipa/grids.csv']
+         for name in ('bonn','laserhold','ipa'):
+@@ -97,7 +102,7 @@
+         sources+=[w/'tables'/'reference_checks.json',w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256']
+     if mode=='order':sources+=[w/'ordering_tests.csv',w/'subset_screen_tests.csv']
+     if mode in ('jointcover','reserve'):sources+=[w/'dependencies'/'references.sha256',w/('jointcover_tests.csv' if mode=='jointcover' else 'reserve_tests.csv')]
+-    if mode in ('jointcover','reserve','order'):
++    if mode in ('jointcover','reserve','order','bins'):
+         for tag in tags:
+             checks=table(w/'tables'/tag/'separate_veto.csv')
+             required={x['coef_sha'] for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint') and int(x['success'])}
+@@ -140,7 +145,7 @@
+     for source in sources:
+         atomic(root/source.name,source.read_bytes())
+     for k in tags:
+-        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared','margin_counts','margin_pairs','reserve_cause','preview','order']:
++        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared','margin_counts','margin_pairs','reserve_cause','preview','order','views_front','screen_pairs','screen_summary']:
+             p=w/'tables'/k/(label+'.csv')
+             if p.exists():atomic(root/k/p.name,p.read_bytes())
+     summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
+@@ -158,7 +163,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order']:
++    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff','reserve','order','bins']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- a/floorwork11.sh
++++ b/floorwork11.sh
+@@ -90,8 +90,27 @@
+   certify_file_groups axial "$name order2_$name"
+  done
+  pinned preview_audits "$F/dyadic11.py" summary
++ pinned preview_strata "$F/order_report11.py" test historical
++ pinned order_figure "$F/tradeoff11.py" order
+  if [[ -f "$O/done/verify_book" ]];then
+   pinned preview_book "$F/verify_book11.py"
+   pinned preview_targets "$F/targets11.py"
+  fi
+ }
++stage_bins(){
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ prepare_ipa
++ run_one bins_inputs "$P" -u "$F/bins11.py" freeze test
++ pinned bins_window "$F/bins11.py" run
++ certify_file_groups axial 'bins bins_window'
++ pinned bins_strata "$F/order_report11.py" test bins
++ pinned bins_archive "$F/dyadic11.py" summary
++ if [[ -f "$O/done/preview_strata" ]];then
++  pinned split_figure "$F/order_plot11.py"
++ fi
++ if [[ -f "$O/done/verify_book" ]];then
++   pinned bins_book "$F/verify_book11.py"
++   pinned bins_targets "$F/targets11.py"
++ fi
++}
+--- a/late11.sh
++++ b/late11.sh
+@@ -270,6 +270,7 @@
+  pinned reserve_tables "$F/reserve_report11.py" reserve_original reserve_even5
+  pinned reserve_cause "$F/reserve_cause11.py" dev original even5
+  pinned reserve_replay "$F/dyadic11.py" summary
++ pinned margin_figure "$F/tradeoff11.py" extra
+  if [[ -f "$O/done/verify_book" ]];then
+   pinned reserve_book "$F/verify_book11.py"
+   pinned reserve_targets "$F/targets11.py"
+--- /dev/null
++++ b/order_plot11.py
+@@ -0,0 +1,58 @@
++"""Time attribution for *all* fine maps, separating immediate fixed-end witnesses."""
++from indoor_plot11 import (plt, np, OUT, page, panel, finish, read, teal, navy,
++                           ink, light, gray, Line2D)
++
++GROUPS=[('order2_ros2','pooled','ROS 2'),
++        ('order2_bonn','pooled','Laser'),
++        ('order2_laserhold','pooled','Laser, new pairs'),
++        ('order2_ipa','pooled','IPA'),
++        ('bins_window','plain','IPA, new pairs'),
++        ('bins_window','bins','IPA, bins')]
++
++def run():
++    f=page('Early endpoint refusals explain much of the speed gain',
++           'Endpoint and local connectivity checks first vs full check first   /   matched paths on each split   /   35 ms window budget',
++           'Indicators are measured on the input before optimization. The two new IPA views share endpoints. Samples across rows are not independent.')
++    a=f.add_axes([.142,.201,.331,.508])
++    b=f.add_axes([.573,.201,.382,.508])
++    panel(a,'A   Number of input windows')
++    panel(b,'B   Mean time reduction and 95% CI')
++    rows=[]
++    for j,(tag,subset,label)in enumerate(GROUPS):
++        data=read(OUT/'tables'/tag/'screen_pairs.csv')
++        arm={r['scope']:r for r in data if r['group']==subset and r['ref']=='detour_joint'}
++        assert set(arm)=={'all','immediate','remaining'}
++        total=int(arm['all']['n'])
++        n=int(arm['immediate']['n'])
++        keep=int(arm['remaining']['n'])
++        assert total==n+keep
++        a.barh(j,n/total,height=.6,color=navy)
++        a.barh(j,keep/total,height=.6,left=n/total,color='#e1ebf3')
++        a.text(.5*n/total,j,str(n),ha='center',va='center',color='white',weight='bold',fontsize=10)
++        a.text(1.-.5*keep/total,j,str(keep),ha='center',va='center',color=ink,weight='bold',fontsize=10)
++        for kind,delta,m,c in [('all',-.13,'o',teal),('remaining',.13,'D',ink)]:
++            r=arm[kind]
++            mi,lo,hi=[100*float(r[k]) for k in ('time_reduction','time_reduction_lo','time_reduction_hi')]
++            b.plot([lo,hi],[j+delta]*2,lw=1.9,c=c)
++            b.scatter(mi,j+delta,marker=m,s=50,color=c,zorder=3,ec='white',lw=.8)
++        rows.extend(dict(tag=tag,label=label,**r)for r in arm.values())
++    for ax in (a,b):
++        ax.set_ylim(5.6,-.6)
++        ax.set_yticks(range(len(GROUPS)))
++        ax.grid(axis='y',lw=.55,color=gray,alpha=.45)
++        ax.set_axisbelow(True)
++        ax.tick_params(axis='y',length=0,pad=5)
++        ax.axhline(3.5,ls=':',lw=1,color=light)
++    a.set_yticklabels([r[2]for r in GROUPS])
++    a.set(xlim=(0,1),xticks=[0,.25,.5,.75,1.],xticklabels=['0','25','50','75','100'])
++    a.set_xlabel('Proportion of windows (%)',labelpad=6)
++    b.set(yticklabels=[],xlim=(-4,40),xticks=[0,10,20,30,40])
++    b.set_xlabel('Time reduction (%)',labelpad=6)
++    b.axvline(0,ls=':',lw=1,color=light)
++    f.legend([Line2D([],[],marker='s',color=c,lw=0,markersize=10)for c in (navy,'#e1ebf3')],
++             ['Immediate refusal','Remaining'],loc='center',frameon=False,bbox_to_anchor=(.296,.797),ncol=2,columnspacing=1.25,handletextpad=.4)
++    f.legend([Line2D([],[],marker=m,color=c,lw=1.6)for m,c in [('o',teal),('D',ink)]],
++             ['All windows','Remaining only'],loc='center',frameon=False,bbox_to_anchor=(.75,.797),ncol=2,columnspacing=1.4)
++    finish(f,'28_endpoints',rows)
++
++if __name__=='__main__':run()
+--- /dev/null
++++ b/order_report11.py
+@@ -0,0 +1,115 @@
++"""Separate endpoint savings from repair on the same raster and contact sets."""
++from collections import Counter
++import sys
++import numpy as np
++from protocol import OUT,write,read,group
++from stats11 import paired,metrics11
++from inference11 import exact_sign
++
++ORIG=['order2_'+name for name in ('ros2','bonn','laserhold','ipa')]
++
++def contrast(a,b):
++    stats=paired(a,b)
++    x={r['uid']:r for r in b}
++    totals=Counter()
++    stats.update(same=0,non_time=0)
++    for r in a:
++        s=x[r['uid']]
++        delta=int(r['success'])-int(s['success'])
++        totals[r['dataset'],r['map']]+=delta
++        if int(r['success']) and int(s['success']):
++            stats['same']+=r['coef_sha']==s['coef_sha']
++        stats['non_time']+=bool(delta)and 'timeout'not in(r['reason'],s['reason'])
++    stats['map_p']=exact_sign(np.asarray(list(totals.values())))
++    stats['saved_ms']=sum(float(r['ms'])for r in b)-sum(float(r['ms'])for r in a)
++    return stats
++
++def grouping(tag):
++    rows=read(OUT/(tag+'.csv'))
++    byid={u:{r['method']:r for r in part}for (u,),part in group(rows,'uid').items()}
++    arms=list(next(iter(byid.values())))
++    assert len(rows)==len(arms)*len(byid)
++    conditions={'pooled':list(byid)}
++    out=OUT/'tables'/tag
++    if tag=='bins_window':
++        meta=read(OUT/'bins'/'tasks.csv')
++        assert len(meta)==2560 and {m['uid'] for m in meta if m['front']=='repair'}==set(byid)
++        changes=[r for r in read(OUT/'bins'/'grids.csv') if r['view']=='bins']
++        additive={r['layout']for r in changes if int(r['removed'])==0 and int(r['added'])>0}
++        assert len(changes)==20
++        front=[]
++        for (view,),part in sorted(group(meta,'view').items()):
++            assert len(part)==1280
++            front.append(dict(view=view,n=len(part),**Counter(m['front']for m in part)))
++            conditions[view]=[r['uid']for r in part if r['front']=='repair']
++            conditions[view+'_additive']=[r['uid']for r in part if r['front']=='repair' and r['layout']in additive]
++            for (body,),subset in group(part,'name').items():
++                conditions[view+'_'+body]=[r['uid']for r in subset if r['front']=='repair']
++        write(out/'views_front.csv',front)
++        # Matching by both query and body avoids duplicating newly invalid endpoints.
++        matches=[]
++        for key,part in group(meta,'layout','id','name').items():
++            layers={r['view']:r for r in part}
++            assert len(part)==2 and len(group(part,'src','dst'))==1
++            a,b=layers['plain'],layers['bins']
++            record=dict(layout=a['layout'],name=a['name'],index=a['id'],additive=int(a['layout']in additive),plain=a['front'],bins=b['front'],
++                        uid_plain=a['uid'],uid_bins=b['uid'])
++            if a['front']==b['front']=='repair':
++                record.update(same_input=int(a['sha256']==b['sha256']))
++                for method in arms:
++                    x,y=[byid[m['uid']][method]for m in (a,b)]
++                    record[method]=int(y['success'])-int(x['success'])
++            matches.append(record)
++        write(out/'views_match.csv',matches)
++    stats=[];contrasts=[]
++    for name,pop in conditions.items():
++        early=[]
++        for uid in pop:
++            x=byid[uid]
++            flags=[int(x[m].get('at_end')or 0)for m in ('crop_joint','pin_joint')]
++            assert flags[0]==flags[1] or 'timeout'in(x['crop_joint']['reason'],x['pin_joint']['reason'])
++            if flags[0]:
++                assert not any(int(r['success']) for r in x.values())
++                early.append(uid)
++        avoid=set(early)
++        for scope,subset in [('all',pop),('immediate',early),('remaining',[u for u in pop if u not in avoid])]:
++            if not subset:continue
++            items={k:[byid[u][k]for u in subset]for k in arms}
++            for k,b in items.items():
++                stats.append(dict(group=name,scope=scope,method=k,**metrics11(b)))
++                if k=='crop_joint':continue
++                result=contrast(items['crop_joint'],b)
++                contrasts.append(dict(group=name,scope=scope,**result))
++    # Family includes all secondary strata, even overlapping ones.
++    running=0
++    for j,r in enumerate(sorted(contrasts,key=lambda r:r['map_p'])):
++        running=max(running,r['map_p']*(len(contrasts)-j))
++        r['map_holm']=min(1.,running)
++    write(out/'screen_summary.csv',stats)
++    write(out/'screen_pairs.csv',contrasts)
++    for r in contrasts:
++        if r['ref']=='detour_joint'and r['group']in('pooled','bins'):
++            print(tag,r['group'],r['scope'],r['n'],r['ok'],r['ref_ok'],
++                  *(round(r[k],4) if r[k] is not None else 'NA' for k in ('time_reduction','time_reduction_lo','time_reduction_hi','saved_ms')),flush=True)
++    return stats,contrasts
++
++def tests():
++    def row(uid,m,t,success=0,reason='endpoint'):
++        return dict(uid=str(uid),method=m,map=str(uid),dataset='dev',ms=t,queries=10.,success=success,
++                    reason='ok'if success else reason,coef_sha='test' if success else '')
++    a=[row(0,'crop',1),row(1,'crop',2,1),row(2,'crop',2,1)]
++    b=[row(2,'ref',3,0,'timeout'),row(0,'ref',4),row(1,'ref',3,1)]
++    r=contrast(a,b)
++    assert r['win']==r['common']==r['same']==1 and not r['loss']and not r['non_time']
++    assert r['saved_ms']==5. and r['time_reduction']==.5
++    b[0]['reason']='endpoint'
++    assert contrast(a,b)['non_time']==1
++    print('paired cost, coefficient, strict disagreement and projection checks passed')
++
++if __name__=='__main__':
++    for arg in sys.argv[1:]:
++        if arg=='test':tests()
++        elif arg=='historical':
++            for tag in ORIG:grouping(tag)
++        elif arg=='bins':grouping('bins_window')
++        else:raise ValueError(arg)
+--- a/pack11.py
++++ b/pack11.py
+@@ -48,9 +48,9 @@
+     files.extend([o/"frozen.csv",o/"bracket_audit.csv",o/"portable/evidence/checks.csv",o/"portable/mf10_front.csv",o/"portable/start/checks.csv",o/"portable/after/checks.csv",o/"portable/mf10_public.csv.gz",o/"portable/alias_edge/checks.csv",o/"portable/components/checks.csv",o/"portable/transition/checks.csv"])
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","order","reserve_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
++    for prefix in ("bins_","pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","order","reserve_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","even5","tables/before","tables/exposure","tables/after"):
++    for sub in ("bins","ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","even5","tables/before","tables/exposure","tables/after"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+@@ -71,7 +71,7 @@
+     files.extend((o/"portable").glob("*/checks.csv"))
+     files.extend((o/"portable").glob("*/binding.json"))
+     files.extend((o/"diagnostics"/"reference").glob("*.*"))
+-    for folder in ("ipa","interior","primitive","bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
++    for folder in ("bins","ipa","interior","primitive","bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
+         for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -147,6 +147,7 @@
+  lasers) stage_data;stage_train;stage_lasers;;
+  rooms) stage_data;stage_train;stage_rooms;;
+  order) stage_data;stage_order;;
++ bins) stage_data;stage_train;stage_bins;;
+  reserve) stage_data;stage_train;stage_reserve;;
+  handoff) stage_data;stage_train;stage_handoff;;
+  full|complete)
+@@ -163,5 +164,6 @@
+    stage_reserve_history
+    stage_reserve
+    stage_order
++   stage_bins
+   fi;;
+ esac
+--- a/reader11.py
++++ b/reader11.py
+@@ -219,6 +219,7 @@
+         for stem, title, methods, n, note in [
+             ("ipa_window", "室内布局  ·  首窗", "detour_joint base_joint", 1775, GATE),
+             ("ipa_route", "室内布局  ·  整路", "compact_demand16 compact_diagonal", 2059, FULL),
++            ("bins_window","检查次序  ·  新图层及新查询","crop_joint detour_joint",1042,GATE+" · 原布局新端点，含基础图及垃圾桶图。两层的主要对照另见 screen_pairs.csv"),
+             ("order2_ros2","检查次序  ·  ROS 2 地图","crop_joint detour_joint",169,GATE+" · 使用原图和相同优化约束"),
+             ("order2_bonn","检查次序  ·  Bonn 首批","crop_joint detour_joint",415,GATE+" · 使用原图和相同优化约束"),
+             ("order2_laserhold","检查次序  ·  Bonn 新查询","crop_joint detour_joint",556,GATE+" · 使用原图和相同优化约束"),
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|reserve|order|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff reserve order complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|reserve|order|bins|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff reserve order bins complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should

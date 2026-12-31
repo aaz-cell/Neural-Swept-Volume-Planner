@@ -1,0 +1,295 @@
+--- /dev/null
++++ b/exposure11.json
+@@ -0,0 +1,9 @@
++{
++  "version":"11.166",
++  "seed":121660,
++  "hypothesis":"On previously collected cohorts, initial violation strictly between safe knots should be less likely to encounter a physical local obstruction than a violation at a knot. An association, not a guarantee. Test both before and after excluding invalid endpoints from an explicitly labelled within-sample sensitivity analysis.",
++  "assumptions":"Check against the original closed entities. Quarter-sized physical scale changes are not implied by a map shift. Only .05 m or 1 m or other decimal cell pitches with representable fixed-point raster and <32 ticks of full-extent error. Whole workspace mask is retained. This is a descriptive reanalysis after lock, not a new test set.",
++  "cohorts":["maps2","ros2","bonn","laserhold","ipa"],
++  "roles":"Directly compare support, between-only, unresolved or certified initial geometry. Do not let verification difficulties or endpoint violations disappear from any method denominator. Use original deterministic shapes and archived trajectories.",
++  "reps":10000
++}
+--- /dev/null
++++ b/exposure11.py
+@@ -0,0 +1,165 @@
++"""Internal-knot visibility as an explanation for the gap between map cohorts.
++
++Geometry-only diagnosis of the archived first attempt. Inputs to the optimizer,
++training, endpoints and time budgets never depend on this label.
++"""
++from collections import Counter
++from fractions import Fraction as Q
++from functools import lru_cache
++from pathlib import Path
++import argparse,json,math,multiprocessing,hashlib,os
++
++import numpy as np
++import shapely as sh
++from protocol import OUT,partition,read,sha,write,dump,group,coeff
++import maps2,slam11,bonn11,laserhold11,ipa11
++from start11 import result,S,P,U,require
++
++T=json.loads(Path(__file__).with_suffix('.json').read_text())
++BASE=OUT/'tables'/'exposure'
++
++def area(v):
++    return sum(x*b-y*a for (x,y),(a,b)in zip(v,v[1:]+v[:1]))
++
++def cross(a,b,c):
++    return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
++
++@lru_cache(maxsize=64)
++def parts(vertices):
++    """Transparent triangulation for the two sloping notches.
++
++    Inputs are the hash-locked, validated simple polygons. Ear interiors
++    and boundaries are tested over rationals. Merge sharing pieces only
++    when their exact area already equals the area of their convex hull.
++    """
++    b=[tuple(map(Q,u))for u in vertices]
++    require(len(set(b))==len(b) and len(b)>=3 and area(b)>0,'shape order')
++    poly=sh.Polygon(vertices)
++    require(poly.is_valid,'self intersection')
++    if all(cross(a,c,v)>=0 for a,c in zip(b,b[1:]+b[:1]) for v in b):return [b]
++    pending=list(b)
++    pieces=[]
++    while len(pending)>3:
++        for k,z in enumerate(pending):
++            tri=[pending[k-1],z,pending[(k+1)%len(pending)]]
++            if area(tri)<=0:continue
++            if any(all(cross(i,j,p)>=0 for i,j in zip(tri,tri[1:]+tri[:1])) for p in pending if p not in tri):continue
++            pieces.append(tri)
++            pending.pop(k)
++            break
++        else:raise ValueError('no ear')
++    pieces.append(pending)
++    while True:
++        for i,a in enumerate(pieces):
++            for j,r in enumerate(pieces[:i]):
++                if len(set(a)&set(r))<2:continue
++                h=S['hull'](a+r)
++                if area(h)==area(a)+area(r):
++                    pieces.pop(i);pieces[j]=h
++                    break
++            else:continue
++            break
++        else:break
++    require(all(area(x)>0 for x in pieces) and sum(map(area,pieces))==area(b),'incomplete polygon')
++    merged=sh.union_all([sh.Polygon(x)for x in pieces])
++    require(merged.equals(poly),'material differs')
++    return pieces
++
++def register(vertices):
++    data=[]
++    for v in parts(tuple(map(tuple,vertices.tolist()))):
++        p=[[float(x),float(y)]for x,y in v]
++        key=hashlib.sha256(json.dumps(p).encode()).hexdigest()
++        require(P['LOCK']['bodies'].setdefault(key,p)==p and P['split'](key)==[v],'changed material')
++        data.append(key)
++    return data
++
++def selftest():
++    ipa11.register()
++    maps2.shapes()
++    output={}
++    for name in ['rect','U','hook11','jackal','circle','slot126','chisel11','kite126','recess11','arm141']:
++        b=partition(name)[0]
++        for i in range(len(b)):
++            v=register(np.roll(b,i,axis=0))
++            output[name]=len(v)
++    for b in [[[0,0],[1,0],[0,0]],[[0,0],[.2,.2],[0,.2],[.2,0]],[[0,0],[.1,.2],[.2,0]]]:
++        try:register(np.array(b))
++        except ValueError:continue
++        raise ValueError('invalid input accepted')
++    print('contours',output,flush=True)
++
++def mapframe(g):
++    rows=[bytes(row)for row in np.ascontiguousarray(g.a,dtype=np.uint8)]
++    pitch=round(Q(g.r)*U)
++    h,w=len(rows),len(rows[0])
++    require(max(w,h)*abs(Q(g.r)*U-pitch)<P['PAD'] and g.origin[2]==0 and not g.discs,'pitch bound')
++    return rows,pitch,pitch*w,pitch*h,False,tuple(map(Q,g.origin))
++
++def stream(key):
++    if key=='ros2':
++        saved={r['uid']:r for r in read(OUT/'ros2_manifest.csv')}
++        for i,job in enumerate(slam11.real_jobs()):
++            rows=slam11.prepare_real(job)
++            for u,sc in rows:
++                rec=saved.pop(u['uid'])
++                require(rec['front']==u['front'] and rec['name']==u['name'],'changed robot or tag')
++                # ROS 2 uses a different historic commitment from MAPF.
++                if sc is not None:
++                    require(rec['sha256']==hashlib.sha256(b''.join(a.tobytes()for a in sc[1:])).hexdigest(),'different input')
++            yield i,slam11.real_map(job[1])[0],rows
++        require(not saved,'missing ROS pair')
++    else:
++        lib={'maps2':maps2,'bonn':bonn11,'laserhold':laserhold11,'ipa':ipa11}[key]
++        yield from lib.stream()
++
++def provider(key,pilot):
++    for i,g,rows in stream(key):
++        items=[(u['uid'],sc[0],sc[1],sc[2],partition(sc[0])[0]) for u,sc in rows if sc is not None]
++        if pilot:items=items[:3]
++        if items:yield i,mapframe(g),items
++        if pilot and i>=8:return
++
++def recognize(data):
++    i,g,items=data
++    out=[]
++    for uid,name,q,t,v in items:
++        c=coeff(q,t)
++        chunks=register(v)
++        hits=[]
++        for z,key in enumerate(chunks):
++            r=result(g,key,q.tolist(),t.tolist(),c.reshape(len(c),18).tolist(),{0,len(t)})
++            hits.append(dict(uid=uid,body=name,chunk=z,parts=len(chunks),**r))
++            if r['status']=='knot':break
++        rank={'knot':0,'interior':1,'unresolved':2,'verified':3}
++        label=min(hits,key=lambda u:rank[u['status']])
++        label['knot_unknown']=sum(int(h['knot_unknown'])for h in hits)
++        out.append(label)
++    return i,out
++
++def run(key,pilot,workers):
++    src=OUT/'tables/linkbook/tasks.csv'
++    reference={r['uid']:r for r in read(src)if r['cohort']==key}
++    results=[]
++    with multiprocessing.get_context('fork').Pool(workers)as pool:
++        for i,rows in pool.imap_unordered(recognize,provider(key,pilot)):
++            for row in rows:
++                prior=reference.pop(row['uid'])
++                require(prior['body']==row['body'],'footprint')
++                results.append({**prior,**row})
++    if not pilot:require(not reference,'incomplete cohort '+key)
++    require(results and not any(int(h['knot_unknown'])for h in results),'knot unresolved')
++    results.sort(key=lambda r:r['uid'])
++    dst=BASE/('pilot'if pilot else'full')
++    write(dst/(key+'.csv'),results)
++    dump(dst/(key+'.json'),dict(source=sha(src),settings=T,n=len(results),counts=Counter(x['status'] for x in results)))
++    print(key,len(results),Counter((r['status'],r['window'])for r in results),flush=True)
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser()
++    p.add_argument('keys',nargs='*',default=T['cohorts'])
++    p.add_argument('--pilot',action='store_true')
++    p.add_argument('--workers',type=int,default=int(os.getenv('WORKERS',6)))
++    args=p.parse_args()
++    selftest()
++    for key in args.keys:run(key,args.pilot,args.workers)
+--- /dev/null
++++ b/exposure_table11.py
+@@ -0,0 +1,85 @@
++"""Before/after accounting with all original launches. No adaptive policy."""
++from collections import Counter
++from pathlib import Path
++import json
++import numpy as np
++from protocol import OUT,read,write,group,dump,sha
++
++P=json.loads(Path(__file__).with_name('exposure11.json').read_text())
++L=json.loads(Path(__file__).with_name('linkbook11.json').read_text())
++ROOT=OUT/'tables/exposure'
++
++def contrast(label,rows,noend,key):
++    # Observational difference, not a randomized treatment. A map can have
++    # no interior-only example. Never define a missing conditional rate as 0.
++    cells=[]
++    for cluster,b in sorted(group(rows,'cluster').items()):
++        sums=[]
++        for code in ('interior','knot'):
++            u=[r for r in b if r['status']==code and not(noend and r['window'] in ('fixed','fixed_endpoint'))]
++            sums.extend([len(u),sum(int(r[key]) for r in u)])
++        cells.append(sums)
++    z=np.array(cells);n=len(z)
++    rng=np.random.default_rng(P['seed']);draws=rng.integers(n,size=(P['reps'],n))
++    vals=z[draws].sum(axis=1)
++    vals=vals[(vals[:,0]>0)&(vals[:,2]>0)]
++    a,b,c,d=map(int,z.sum(axis=0))
++    record=dict(cohort=label,scope='compatible_endpoints' if noend else 'all',total=len(rows),metric=key,
++                interior=a,knot=c,ok_interior=b,ok_knot=d,clusters=n,defined=len(vals))
++    if a and c:
++        record['difference']=b/a-d/c
++        if n>1 and len(vals):
++            record['low'],record['high']=np.percentile(vals[:,1]/vals[:,0]-vals[:,3]/vals[:,2],[2.5,97.5])
++    return record
++
++def run():
++    tasks=read(OUT/'tables/linkbook/tasks.csv')
++    original={r['uid']:r for r in read(OUT/'portable/start/checks.csv')}
++    fresh={r['file']for r in read(OUT/'maps2/maps.csv')if not r['repeated']}
++    allrows=[];summaries=[];effects=[];scores=[]
++    for (key,),items in group(tasks,'cohort').items():
++        base=original if key=='original'else {x['uid']:x for x in read(ROOT/'full'/(key+'.csv'))}
++        rows=[]
++        for r in items:
++            init=base[r['uid']]
++            assert init['body']==r['body'] and init['status'] in ('knot','interior','unresolved','verified')
++            if init['status']=='verified':assert int(r['possible'])==1
++            if r['window'] in ('fixed','fixed_endpoint'):assert init['status']=='knot'
++            s=dict(r,status=init['status'],remedied=int(r['achieved'])*int(init['status'] in ('knot','interior')))
++            rows.append(s)
++        allrows+=rows
++        _,_,tag,method,_,_,n,_=L['cohorts'][key]
++        assert len(rows)==n
++        arms=group(read(OUT/(tag+'.csv')),'method')
++        targets={key:rows}
++        if key=='maps2':targets['fresh']=[x for x in rows if x['map']in fresh]
++        for label,rr in targets.items():
++            for current in ('all','interior','knot','verified','unresolved'):
++                sub=rr if current=='all' else [x for x in rr if x['status']==current]
++                base_record=dict(cohort=label,category=current,n=len(sub),maps=len(group(sub,'cluster')))
++                values={k:sum(int(x[k])for x in sub)for k in ['achieved','possible','remedied','route_achieved','route_possible']}
++                values.update(fixed=sum(x['window']in ('fixed','fixed_endpoint') for x in sub),
++                     lost=sum(int(x['possible'])-int(x['achieved'])for x in sub))
++                summaries.append(dict(base_record,method=method,**values))
++                condition={s['uid']:s['status']for s in sub}
++                for (k,),st in arms.items():
++                    matches=[r for r in st if r['uid']in condition]
++                    assert len(matches)==len(sub)
++                    ok=[r for r in matches if int(r['success'])]
++                    passed=sum(condition[t['uid']]in ('knot','interior')for t in ok)
++                    if k==method:assert len(ok)==values['achieved'] and passed==values['remedied']
++                    if not matches:continue
++                    report=dict(base_record,method=k,achieved=len(ok),remedied=passed,ms=np.mean([float(v['ms'])for v in matches]),
++                                timeout=sum(v['reason']=='timeout' for v in matches))
++                    scores.append(report)
++                if current=='all':print(label,base_record,values)
++            for metric in ('possible','achieved'):
++                for noend in (False,True):
++                    effects.append(contrast(label,rr,noend,metric))
++    assert len(allrows)==7790 and len(set(x['uid']for x in allrows))==7790
++    write(ROOT/'joined.csv',allrows)
++    write(ROOT/'summary.csv',summaries)
++    write(ROOT/'effects.csv',effects)
++    write(ROOT/'arms.csv',scores)
++    dump(ROOT/'binding.json',dict(settings=P,source=sha(OUT/'tables/linkbook/tasks.csv'),scope=sha(ROOT/'joined.csv')))
++if __name__=='__main__':run()
+--- a/pack11.py
++++ b/pack11.py
+@@ -48,7 +48,7 @@
+         files.extend((o/folder).rglob("*.*"))
+     for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","tables/before"):
++    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","tables/before","tables/exposure"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -148,5 +148,12 @@
+  rooms) stage_data;stage_train;stage_rooms;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+-  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;stage_rooms;pinned link_controls "$F/test_linkbook11.py";pinned cross_scope "$F/linkbook11.py";fi;;
++  if [[ "$mode" == complete ]];then
++   stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;stage_rooms
++   pinned link_controls "$F/test_linkbook11.py"
++   pinned cross_scope "$F/linkbook11.py"
++   run_one exposure_pilot "$P" -u "$F/exposure11.py" --pilot
++   run_one exposure_full "$P" -u "$F/exposure11.py"
++   pinned exposure_tables "$F/exposure_table11.py"
++  fi;;
+ esac

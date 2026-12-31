@@ -1,0 +1,12 @@
+{
+  "version":"11.173",
+  "purpose":"When C6 passes its point gate but fails on solid geometry, does keeping the polynomial improve strict repair over resetting it under equal remaining steps? Can the two-stage design beat beginning with whole solids?",
+  "scope":"Posterior mechanism audit. Same initial trajectories for all methods. C6 must run online from scratch. No replay files, labels, history flags, or feasibility diagnoses in any method.",
+  "endpoint":"All 3050 launches. Budget shared end-to-end among C6, its point audit and the rest of the computation, including all automatic vetoes. Additional independent legacy replay only rejects. Fixed splice times and original support for all except gate. No action for point failures. Apply retry only after failed full-area review.",
+  "cap":35,
+  "max_steps":8,
+  "seed":121730,
+  "methods":["C6","resume","reset","base","gate"],
+  "contrasts":[["resume","C6"],["resume","reset"],["base","resume"],["gate","resume"]],
+  "counts":{"dev":327,"original":3050,"even4":1496}
+}

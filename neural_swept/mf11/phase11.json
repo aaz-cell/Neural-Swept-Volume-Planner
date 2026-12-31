@@ -1,0 +1,11 @@
+{
+ "version":"11.122",
+ "question":"Can the path-preserving phase transform of stencil rows replace repeated intersections? Compare all native corners first. All angular and subcell transitions must agree at unlimited cost, under the original gate.",
+ "seed":121220,
+ "wall_ms":500,
+ "test_seed":121221,
+ "control":["diagonal","staged","merged"],
+ "hypotheses":[["merged","staged"],["merged","diagonal"]],
+ "case_counts":{"ros2":339,"bonn":469},
+ "reason":"Each occupied pixel is a union of f by f closed squares. For any given position phase in the y direction, up to f adjacent forbidden stencil rows address the same physical scanline. Merge horizontally overlapping or contiguous half-open forbidden ranges with matching scanline. Retain every gap. Do not recompute expensive yaw masks on a cropped or incomplete map."
+}

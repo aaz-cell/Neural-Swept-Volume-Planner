@@ -1,0 +1,253 @@
+--- a/bands_route11.cpp
++++ b/bands_route11.cpp
+@@ -96,15 +96,26 @@
+     parts+=links.size();
+     return links;
+   }
++#ifdef MF11_PHASES
++#include "phase11.hpp"
++#endif
+   void erode(Layer& result,int a,bool turn){
+     auto stencil=mask(a,turn);
++#ifdef MF11_PHASES
++    auto table=group_table(stencil,factor);
++#endif
+     Row cur,tmp;
+     result.begin.reserve(h+1);
+     for(int y=0;y<h;++y){
+       if(!(y&31))tick();
+       result.begin.push_back(result.spans.size());
+       cur.clear();cur.push_back({0,w});
+-      for(const Link&e:stencil){
++#ifdef MF11_PHASES
++      const auto &row_stencil=table[y%factor];
++#else
++      const auto &row_stencil=stencil;
++#endif
++      for(const Link&e:row_stencil){
+         if(cur.empty())break;
+         if(y+e.y<0||y+e.y>=h){cur.clear();break;}
+         const auto& line=free[(y+e.y)/factor];
+--- a/bonn11.py
++++ b/bonn11.py
+@@ -204,13 +204,16 @@
+     n=S['pairs']*len(S['maps'])*len(S['footprints'])
+     if len(primary)!=len({r['uid']for r in primary}) or len(primary)!=n:raise ValueError('counterbalance broken')
+     output=ROOT/'tasks.csv'
+-    write(output,primary)
++    # Compute the CSV digest off to the side before committing the manifest.
++    candidate=ROOT/f'candidate_{os.getpid()}.csv'
++    write(candidate,primary)
+     info=dict(n=n,cases=Counter(r['front']for r in primary),source=sha(RAW),
+-        design=sha(Path(__file__).with_suffix('.json')),tasks=sha(output),
++        design=sha(Path(__file__).with_suffix('.json')),tasks=sha(candidate),
+         grids={v['map']:v['grid_sha']for v in meta},
+         bodies={s:hashlib.sha256(partition(s)[0].tobytes()).hexdigest()for s in S['footprints']})
+     path=ROOT/'lock.json'
+     if path.exists()and json.loads(path.read_text())!=info:raise ValueError('manifest conflict')
++    candidate.replace(output)
+     dump(path,info)
+     print(info,flush=True)
+ 
+--- /dev/null
++++ b/build_phase.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/phase11.cpp" -o "$O/phase11.so.tmp"
++mv "$O/phase11.so.tmp" "$O/phase11.so"
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,6 +45,9 @@
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_"):
++        files += list((o/"tables").glob(prefix+"*/*.csv"))
++    files.extend((o/"bonn").glob("*.json"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
+                 "jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+@@ -63,7 +66,7 @@
+     files.extend((o/"portable").glob("*/binding.json"))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+-    for folder in ("maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","sealed","solids","city","transfer","risk_data","late","progress",
++    for folder in ("bonn","maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","sealed","solids","city","transfer","risk_data","late","progress",
+                    "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
+         files.extend((o/folder).glob("*.*"))
+     if (o/"models").exists():
+--- /dev/null
++++ b/phase11.cpp
+@@ -0,0 +1,4 @@
++#define MF11_PHASES
++#define MF11_BAND_CORNERS
++#define bands_route11 phase11
++#include "bands_route11.cpp"
+--- /dev/null
++++ b/phase11.hpp
+@@ -0,0 +1,29 @@
++// Reduce an exact high-resolution stencil on a map with repeated subrows.
++// If the centre has phase q=y%f, the source row of a forbidden offset t
++// is floor(y/f) + floor((q+t)/f). All forbidden columns in the same row
++// can be unioned exactly. Never fill a hole in a nonconvex stencil.
++static std::vector<std::vector<Link>> group_table(std::vector<Link> raw,int f){
++  std::vector<std::vector<Link>> tables(f);
++  for(int q=0;q<f;++q){
++    auto &links=tables[q];
++    std::vector<Link> shifted;
++    shifted.reserve(raw.size());
++    for(auto z:raw){
++      int sum=q+z.y;
++      int b=sum/f-(sum%f<0);
++      shifted.push_back({b*f-q,z.lo,z.hi});
++    }
++    std::sort(shifted.begin(),shifted.end(),[](Link a,Link b){
++      return std::tie(a.y,a.lo,a.hi)<std::tie(b.y,b.lo,b.hi);
++    });
++    for(const auto&z:shifted){
++      if(!links.empty() && links.back().y==z.y && links.back().hi>=z.lo){
++        links.back().hi=std::max(links.back().hi,z.hi);
++      }else links.push_back(z);
++    }
++    std::sort(links.begin(),links.end(),[](Link a,Link b){
++      return a.hi-a.lo>b.hi-b.lo;
++    });
++  }
++  return tables;
++}
+--- /dev/null
++++ b/phase11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.122",
++ "question":"Can the path-preserving phase transform of stencil rows replace repeated intersections? Compare all native corners first. All angular and subcell transitions must agree at unlimited cost, under the original gate.",
++ "seed":121220,
++ "wall_ms":500,
++ "test_seed":121221,
++ "control":["diagonal","staged","merged"],
++ "hypotheses":[["merged","staged"],["merged","diagonal"]],
++ "case_counts":{"ros2":339,"bonn":469},
++ "reason":"Each occupied pixel is a union of f by f closed squares. For any given position phase in the y direction, up to f adjacent forbidden stencil rows address the same physical scanline. Merge horizontally overlapping or contiguous half-open forbidden ranges with matching scanline. Retain every gap. Do not recompute expensive yaw masks on a cropped or incomplete map."
++}
+--- /dev/null
++++ b/phase11.py
+@@ -0,0 +1,82 @@
++"""Exact deduplication by y phase; no change of x stride, yaw graph or footprint."""
++from pathlib import Path
++from functools import partial
++from collections import Counter
++import json,sys,ctypes as ct
++import numpy as np
++from protocol import Grid,pin,OUT,partition,write,read,group
++from confirm11 import shapes
++from cornerlinks11 import strategy as original,corner
++from bands_route11 import queries,run,measure
++from pages11 import invoke
++from front11 import compact,profile
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++lib=ct.CDLL(str(OUT/'phase11.so'))
++fast=lib.phase11
++fast.restype=ct.c_int
++fast.argtypes=corner.argtypes
++
++def staged(binding,events):
++    native=queries(events,[1],test=6,binding=binding)
++    adaptive=queries(events,[1,3],test=6,binding=binding)
++    def branch(s,a,b,c,d,k,*args):
++        return (native if k==1 else adaptive)(s,a,b,c,d,k,*args)
++    return branch
++
++def strategy(method,events):
++    if method=='merged':return staged(fast,events)
++    return original(method,events)
++
++def equivalence(candidate,tag,seed):
++    from dyadic11 import verify
++    pin();shapes()
++    rng=np.random.default_rng(seed)
++    results=[]
++    for j in range(240):
++        body=partition(['rect','L','jackal','recess11','chisel11','long','circle','hook','U','T'][j%10])[0]
++        pitch=float(rng.choice([.105,.135,.185,.23]))
++        wh=int(np.ceil((np.linalg.norm(body,axis=1).max()+.11)/pitch))
++        h,w=3*wh+12,6*wh+16
++        occupancy=rng.random((h,w))<rng.uniform(.001,.043)
++        ep=[(wh,wh),(h-1-wh,w-1-wh)]
++        for y,x in ep:occupancy[y-wh:y+wh+1,x-wh:x+wh+1]=False
++        f=[1,3,5,7][j%4]
++        k=(1,4,8,12,16,24)[(j//4+j)%6]
++        g=Grid(occupancy,pitch,(*rng.uniform(-5,5,2),rng.uniform(-8,8)))
++        prev={};new={}
++        a,q,u=invoke(g,body,ep,k,queries(prev,[f],test=6,binding=corner))
++        b,p,v=invoke(g,body,ep,k,queries(new,[f],test=6,binding=candidate))
++        if b<0 or b!=a or not np.array_equal(q,p) or not np.array_equal(u,v):
++            raise ValueError((j,a,b,u,v))
++        assert prev['band_turns']==new['band_turns'] and new['band_runs']==prev['band_runs']
++        if b:
++            p[:,2]=np.unwrap(p[:,2])
++            c,t=profile(compact(p))
++            assert verify(g,body,c,t,limit=10000000)['status']=='ok'
++        results.append(dict(j=j,k=k,f=f,solved=int(b>0),old=prev['band_ops'],new=new['band_ops']))
++    write(OUT/(tag+'_tests.csv'),results)
++    print(len(results),'equal graphs on path and counts',sum(r['solved']for r in results),'paths')
++    for (f,),x in group(results,'f').items():
++        print('phase',f,*(sum(r[v]for r in x)for v in ('old','new')),flush=True)
++
++def agree(tag,study,ref):
++    rows=[]
++    for (uid,),grouped in group(read(OUT/(tag+'.csv')),'uid').items():
++        a,b=[next(x for x in grouped if x['method']==m)for m in (ref,study)]
++        if a['front']=='endpoint':continue
++        common='timeout' not in (a['reason'],b['reason'])
++        if common:
++            for key in ['coef_sha','reason','expanded','band_runs','cells_tested','graph_edges']:
++                if a.get(key)!=b.get(key):raise ValueError(('non-runtime divergence',uid,key))
++        rows.append(dict(uid=uid,shared=int(common),prev=a['reason'],current=b['reason'],
++                         prev_ops=a.get('band_ops'),current_ops=b.get('band_ops')))
++    write(OUT/'tables'/tag/'agreement.csv',rows)
++    print(tag,Counter((x['prev'],x['current'])for x in rows),flush=True)
++
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        if split=='test':equivalence(fast,'phase',S['test_seed'])
++        else:
++            run(split,S,partial(measure,strategy=strategy),'phase')
++            agree('phase_'+split+'_route','merged','staged')
+--- a/reader11.py
++++ b/reader11.py
+@@ -180,6 +180,21 @@
+             if (out/(tag+".csv")).is_file():
+                 blocks.append((tag,label+"  ·  合并独立谓词覆盖","gate_joint gate",n,
+                                GATE+" · _joint 合并两次时间遍历。原独立谓词与归档否决仍完整重放"))
++        for ending,n in (("original",3050),("even4",1496)):
++            tag="factor_"+ending
++            if (out/(tag+".csv")).is_file():
++                blocks.append((tag,("原始窗口" if ending=="original" else "新查询")+"  ·  交叉消融",
++                             "directional_joint gate_joint",n,GATE+" · 方向筛选与合并验证遍历分别受控"))
++        for tag,label,keys,n in [("bonn_window","激光地图  ·  首窗","detour_joint gate_joint",415),
++                                 ("bonn_route","激光地图  ·  基准重搜","hybrid raster",469)]:
++            if (out/(tag+".csv")).is_file():
++                blocks.append((tag,label,keys,n,"独立激光地图 · 自定义静态任务 · "+("35 ms 首窗" if n==415 else "500 ms 整路")))
++        for split,label,n in (("ros2","ROS 2",339),("bonn","激光地图",469)):
++            for stem,desc,keys in [("pages","按需分配","pages hybrid"),("bands","行区间","bands pages"),
++                                   ("cornerlinks","对角连接","diagonal pages"),("pull","轨迹缩短","pull_diagonal pull_pages")]:
++                tag=stem+"_"+split+"_route"
++                if (out/(tag+".csv")).is_file():
++                    blocks.append((tag,label+"  ·  "+desc,keys,n,"同图追加诊断 · 500 ms 整路 · 路线长度与执行时间另计"))
+         for ending,label,n in (("original","原始窗口",3050),("even4","新查询与分辨率",1496)):
+             if (out/("subcover_"+ending+".csv")).is_file():
+                 blocks.append(("subcover_"+ending,label+"  ·  判定余量","plane_lift gate",n,
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

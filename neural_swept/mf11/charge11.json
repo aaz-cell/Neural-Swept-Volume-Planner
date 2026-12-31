@@ -1,0 +1,11 @@
+{
+ "version":"11.136",
+ "hypothesis":"A lifted graph may exhaust its node budget tracking the integer winding. Search near the principal relative orientation first, then insert the missing complete rotation at a vertex or during a fraction of a moving chord. Fixed endpoint orientations are tested on the real line, not just on the circle.",
+ "scope":"Offline analysis of both 11.132 and 11.127 open windows with endpoint yaw deviation greater than pi. Cases used to develop this hypothesis included fr079 54. No online result changed and no manually provided path is used.",
+ "levels":[[2,128],[4,256]],
+ "seed":121360,
+ "spans":[1.0,0.25,0.5,0.75],
+ "nominal_ramp":0.20,
+ "minimum_ramp":0.02,
+ "test":"Report both start-only and swept candidates. If the nominal ramp cannot fit, compute the largest duration-feasible ramp in the tested interval. Measure the actual jerk resulting from a shorter ramp. Only geometry-, dynamics- and time-verified curves can be used as positive evidence."
+}

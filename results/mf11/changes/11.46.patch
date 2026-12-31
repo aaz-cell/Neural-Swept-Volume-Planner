@@ -1,0 +1,491 @@
+--- /dev/null
++++ b/corridor11.py
+@@ -0,0 +1,66 @@
++"""Offline only. Necessary translational gates under a finite duration.
++Every admissible ordered crossing path induces a loop-erased path in the
++relaxed graph. Each of its vertices must be reachable from source and sink
++in the length budget. A dominator of that subgraph (also after contracting
++all visits to a directed gate) is compulsory. The contraction may add spurious
++routes, so missing a dominator is harmless. Only use gates that dominate.
++"""
++from fiber11 import CutAtlas,relaxed,OUT,write,load,old,key,read,np
++from scipy.sparse.csgraph import dijkstra
++import networkx as nx
++import sys
++
++def shrink(box,src,sink,pair,length,n,reverse):
++    valid=length+reverse<=n
++    r=np.flatnonzero(valid)
++    nodes,idx=np.unique(pair[r],axis=0,return_inverse=True)
++    q=idx.ravel()
++    label=np.full(len(length),-1)
++    label[r]=q
++    lo=np.full((len(nodes),2),np.inf)
++    hi=-lo
++    np.minimum.at(lo,q,box[r%len(box),:2])
++    np.maximum.at(hi,q,box[r%len(box),2:])
++    return nodes,label,np.c_[lo,hi]
++
++def gate_chain(z,arr,components,graph,dist,pred,budget):
++    n=len(z)
++    back=dijkstra(graph.T.tocsr(),indices=n+1,directed=True)
++    if dist[n+1]>budget:return None
++    pair=np.vstack([arr.T[:,::-1],arr.T])
++    nodes,idx,box=shrink(z,0,n+1,pair,dist,budget,back)
++    h=graph.tocoo()
++    include=dist[h.row]+h.data+back[h.col]<=budget
++    a,b=idx[h.row[include]],idx[h.col[include]]
++    assert a.min()>=0 and b.min()>=0
++    graph1=nx.DiGraph(np.unique(np.c_[a,b],axis=0).tolist())
++    gates=nx.immediate_dominators(graph1,int(idx[0]))
++    seq=[int(idx[n+1])]
++    while seq[-1]!=idx[0]:seq.append(gates[seq[-1]])
++    seq=seq[::-1]
++    mapping=list(components)+[(-1,-1,-1),(-1,-1,-1)]
++    print('lower',dist[n+1],'possible',int(include.sum()),'doors',len(nodes),'compulsory',len(seq))
++    return [dict(order=i,depart='|'.join(map(str,mapping[nodes[j,0]])),arrive='|'.join(map(str,mapping[nodes[j,1]])),x=box[j,0],y=box[j,1],xhi=box[j,2],yhi=box[j,3])for i,j in enumerate(seq)]
++
++def run(f=48,k=256,parts=16):
++    selected={r['uid']for r in read(OUT/'within_summary.csv')if r['original']=='0'and r['name']=='U'}
++    proved={r['uid']for r in read(OUT/'overlap.csv')if r['status']=='proved'}
++    # Use only the gap between feasible witnesses and external obstructions.
++    blocked={r['uid']for r in read(OUT/'kin_bound_48_256.csv')if r['incompatible']=='1'}
++    tasks=selected-(proved|blocked)
++    atlas=CutAtlas('U',f,k);cache={}
++    report=[]
++    for job in old.spec():
++        if not any(uid.startswith(f'{job[0]}.{job[1]}.')for uid in tasks):continue
++        g,data=load(job)
++        for m,s in data:
++            uid=key(m)
++            if uid not in tasks:continue
++            ep=s[1][[0,-1]]
++            T=s[2].sum()
++            def collect(*args):
++                rows=gate_chain(*args,float(T)*1.250003+.001)
++                if rows:report.extend(dict(r,uid=uid,duration=T)for r in rows)
++            relaxed(atlas,g,ep,T,parts,cache,analyse=collect)
++    write(OUT/f'gates_{f}_{k}_{parts}.csv',report)
++if __name__=='__main__':run(*map(int,sys.argv[1:]))
+--- /dev/null
++++ b/final_holdout11.json
+@@ -0,0 +1,21 @@
++{
++  "version": "11.48",
++  "reason": "Confirm the already selected algorithms on all untouched Maze and Random maps. No training, tuning, early stopping of the study, map selection or pooled training seeds.",
++  "eligibility": "Every member outside old.spec, confirm, outline_jobs, heldout and public_jobs. Verify disjoint occupancy hashes. All 3 footprints at each task. Raw and valid denominators are separate.",
++  "shape": "notch11",
++  "vertices": [[-0.39,-0.29],[0.21,-0.29],[0.49,-0.08],[0.49,0.12],[0.13,0.12],[0.13,0.325],[-0.39,0.325],[-0.39,0.035],[-0.23,0.035],[-0.23,-0.11],[-0.39,-0.11]],
++  "footprints": ["rect","U","notch11"],
++  "metres_per_cell": 1.0,
++  "indices": "24 equispaced indices 1 through 98 of the historical 100 selected with official scenario IDs. Includes invalid and no_path tasks.",
++  "seed": 114801,
++  "source": {"maze":16,"random":26},
++  "window": {
++    "budget":35,
++    "methods":["B2","B3","B5","C0","C5","C6","dual_base","dual_memo"],
++    "primary":[["dual_base","B2"],["dual_memo","B2"],["dual_memo","dual_base"]],
++    "secondary":[["dual_memo","B3"],["dual_memo","B5"],["dual_memo","C0"],["dual_memo","C5"],["dual_memo","C6"]]
++  },
++  "route": {"budget":500,"methods":["turn","bracket"],"primary":[["bracket","turn"]],"secondary":[]},
++  "audit": "Window incumbents run their original public10 checks unchanged. MF11 has native, derivative, independent GEOS checks within the clock. Historical dense veto separately. Archive all successes and run a further threshold replay of every returned trajectory of every method.",
++  "statistics":"paired by uid, cluster by map. Two-sided intervals at 95 percent. Holm within family. Negative results retained."
++}
+--- a/kin_bound11.py
++++ b/kin_bound11.py
+@@ -62,7 +62,7 @@
+     np.minimum.at(b,out,lo);np.maximum.at(c,out,hi)
+     return [(a,z,p) for (a,z,_),p in zip(groups,np.column_stack([b,c]))]
+ 
+-def relaxed(A,g,ep,T,degree,cache,directed=True,trace=None):
++def relaxed(A,g,ep,T,degree,cache,directed=True,trace=None,analyse=None):
+     assert g.r==1. and not g.discs and np.all(g.origin==0)
+     # The allowance includes the numerical gate for the 65-node speed test.
+     vmax=1.25*(1+1e-6)+1.e-6
+@@ -91,7 +91,7 @@
+     # handling: duplicate directed edges must be minimized, never summed.
+     z=np.array(boxes)
+     if directed:
+-        return directed_length(z,components,trace)
++        return directed_length(z,components,trace,analyse)
+     starts=[];ends=[];weights=[]
+     for q in components.values():
+         if len(q)<2:continue
+@@ -109,7 +109,7 @@
+     length=dijkstra(graph,indices=0,directed=False)[1]
+     return float(length),len(z),len(w)
+ 
+-def directed_length(z,components,trace=None):
++def directed_length(z,components,trace=None,analyse=None):
+     # A real route induces a walk through the cell components. Erase
+     # loops between visits to the same component. Each remaining pair
+     # of crossings costs at least the Euclidean distance between its
+@@ -141,6 +141,8 @@
+     graph=csr_matrix((v,(x,y)),shape=(2*count,2*count))
+     assert graph.nnz==len(v)
+     dist,pred=dijkstra(graph,indices=0,directed=True,return_predecessors=True)
++    if analyse is not None:
++        analyse(z,arr,components,graph,dist,pred)
+     if trace is not None and np.isfinite(dist[1+count]):
+         i=1+count
+         while i>=0:
+--- /dev/null
++++ b/sealed11.py
+@@ -0,0 +1,187 @@
++"""Last confirmatory pair of tests. Keep every untouched Maze and Random file.
++
++The methods, primary comparisons and footprints are immutable before any
++outcome is read. Each block is resumable, keyed to the manifest.
++"""
++import terminal_data11 as previous
++import bracket11 as route
++from confirm11 import *
++import certified11 as cert
++from trial11 import startup,check_lock,scene_hash
++from frozen_base import baseline
++from ledger11 import replay
++from threshold11 import threshold
++from zipfile import ZipFile
++
++SPEC=Path(__file__).with_name('final_holdout11.json')
++SET=json.loads(SPEC.read_text())
++ROOT=OUT/'sealed'
++
++def add_shape():
++    poly=np.asarray(SET['vertices'],float)
++    legacy.register(SET['shape'],poly)
++    s=sh.Polygon(poly)
++    assert s.is_valid and s.exterior.is_ccw and s.area<s.convex_hull.area
++    assert np.array_equal(partition(SET['shape'])[0],poly)
++
++def fingerprints(file_names):
++    return {f:hashlib.sha256(old.dataset(d,f)[0].a.tobytes()).hexdigest()for d,f in file_names}
++
++def plan_files():
++    prev=old.spec()
++    used={(j[0],j[1])for js in [prev,jobs('confirm'),route.outline_jobs(),route.heldout(),previous.public_jobs()]for j in js if j[0] in SET['source']}
++    now=[]
++    for d,expected in SET['source'].items():
++        with ZipFile(raw/(d+'-map.zip'))as z:
++            names=sorted(f for f in z.namelist()if f.endswith('.map') and (d,f) not in used)
++        assert len(names)==expected,(d,names)
++        now.extend((d,f)for f in names)
++    before=fingerprints(sorted(used))
++    after=fingerprints(now)
++    assert len(set(after.values()))==len(now)
++    assert not set(after.values())&set(before.values())
++    new=[[d,f,s,SET['metres_per_cell']] for d,f in now for s in SET['footprints']]
++    return new,before,after
++
++def generated(job):
++    add_shape()
++    return generate(job)
++
++def state():
++    names=['final_holdout11.json','experiments.json','bracket11.json','front11.hpp','front11.py','tiles11.cpp','tiles11.py']
++    code={p:sha(SPEC.parent/p) for p in names}
++    return dict(algorithm=code,manifest_sha=sha(ROOT/'tasks.csv'),maps_sha=sha(ROOT/'maps.json'))
++
++def freeze():
++    add_shape()
++    new,before,after=plan_files()
++    print(len(before),len(after),len(new),flush=True)
++    dump(ROOT/'maps.json',dict(prior=before,holdout=after,jobs=new))
++    batches=parallel(generated,new,int(os.getenv('WORKERS',6)))
++    data=[]
++    for j,rows in zip(new,batches):
++        assert len(rows)==24
++        for meta,sc in rows:
++            row={k:v for k,v in meta.items() if k!='front_ms'}
++            if sc is not None:row['digest']=scene_hash(sc)
++            assert row['front']!='repair' or sc is not None
++            row['map_sha']=after[j[1]]
++            data.append(row)
++    assert len(data)==len({r['uid']for r in data})==3024
++    dest=ROOT/'tasks.csv'
++    if dest.exists():
++        assert [x['uid']for x in read(dest)]==[r['uid']for r in data]
++        assert [x.get('digest','')for x in read(dest)]==[r.get('digest','')for r in data]
++    else:write(dest,data)
++    path=ROOT/'freeze.json'
++    if path.exists():assert json.loads(path.read_text())==state()
++    else:dump(path,state())
++    print('frozen',sha(path),collections.Counter(x['front']for x in data),flush=True)
++
++def stream():
++    add_shape()
++    assert json.loads((ROOT/'freeze.json').read_text())==state()
++    data={r['uid']:r for r in read(ROOT/'tasks.csv')}
++    jobs=json.loads((ROOT/'maps.json').read_text())
++    for i,j in enumerate(jobs['jobs']):
++        g,ts=setup(j)
++        assert hashlib.sha256(g.a.tobytes()).hexdigest()==jobs['holdout'][j[1]]
++        items=generate(j)
++        for (m,s),t in zip(items,ts):
++            r=data[m['uid']]
++            assert r['front']==m['front'] and int(r['id'])==int(t[0])
++            if s is not None:assert scene_hash(s)==r['digest']
++        yield i,g,list(zip(items,ts))
++
++def window(g,s,method,budget):
++    if method in BASES:
++        r,c=baseline(g,s,method,cap=budget)
++        return r,c,s[2]
++    rec={}
++    r,c=cert.protect(g,s,method,budget,rec)
++    return r,c,rec.get('durations')
++
++def solve(part):
++    check_lock()
++    cfg=SET[part];budget=cfg['budget'];methods=cfg['methods']
++    cpu=startup(methods)
++    tag='sealed_'+part
++    root=OUT/tag
++    settings=dict(core=cpu,budget=budget,freeze=sha(ROOT/'freeze.json'),methods=methods)
++    dest=root/'settings.json'
++    if dest.exists():assert json.loads(dest.read_text())==settings
++    else:dump(dest,settings)
++    rows=[];warmed=False
++    for i,g,entries in stream():
++        path=root/f'job_{i}.csv';arrfile=root/f'accepted_{i}.npz'
++        if not path.exists()or not arrfile.exists():
++            out=[];arrays={}
++            for (m,s),task in entries:
++                if part=='window' and s is None:continue
++                if not warmed and s is not None:
++                    for method in methods:
++                        if part=='window':window(g,s,method,budget)
++                        else:route.execute(g,task,m['name'],method,budget)
++                    warmed=True
++                order=np.random.default_rng(SET['seed']+i*100000+int(m['id']))
++                for name in order.permutation(methods):
++                    name=str(name)
++                    c=t=None
++                    if part=='window':r,c,t=window(g,s,name,budget)
++                    elif m['front']=='endpoint':r=dict(reason='endpoint',success=0)
++                    else:
++                        result={}
++                        r=route.execute(g,task,m['name'],name,budget,result)
++                        c=result.get('c');t=result.get('t')
++                    assert bool(r['success'])==(c is not None)
++                    if c is not None:
++                        assert r['ms']<=budget and r['audit_ms']>0 and t is not None
++                        if part=='window':assert abs(t.sum()-s[2].sum())<1.e-7
++                        label=f"{name}_{m['id']}"
++                        assert label+'_c' not in arrays
++                        arrays[label+'_c']=c;arrays[label+'_t']=t
++                        r.update(record=label,archive=arrfile.name,coef_sha=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest())
++                    r.update(method=name,**{k:m[k] for k in ('name','uid','map','dataset','front')})
++                    out.append(r)
++            buf=io.BytesIO();np.savez_compressed(buf,**arrays)
++            atomic(arrfile,buf.getvalue());write(path,out)
++        if path.stat().st_size>2:rows+=read(path)
++        if i%10==0:print(part,i,len(rows),flush=True)
++    data=read(ROOT/'tasks.csv')
++    eligible={r['uid']for r in data if part=='route' or r['front']=='repair'}
++    assert len(rows)==len({(r['uid'],r['method'])for r in rows})==len(eligible)*len(methods)
++    assert {r['uid']for r in rows}==eligible
++    write(OUT/(tag+'.csv'),rows)
++    replay(tag)
++
++def veto(part):
++    # Evaluate a separately reconstructed occupancy grid on every trajectory.
++    tag='sealed_'+part;directory=OUT/tag
++    rows=read(OUT/(tag+'.csv'))
++    byfile=group([r for r in rows if int(r['success'])],'archive')
++    audits=[]
++    for i,g,entries in stream():
++        file=f'accepted_{i}.npz'
++        dest=directory/f'veto_{i}.csv'
++        if not dest.exists():
++            out=[]
++            with np.load(directory/file,allow_pickle=False) as values:
++                for r in byfile[file,]:
++                    c=values[r['record']+'_c'];t=values[r['record']+'_t']
++                    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++                    tic=time.perf_counter()
++                    status,lo,_,calls,_=threshold(g,partition(r['name'])[0],c,t)
++                    out.append(dict(uid=r['uid'],method=r['method'],status=status,lo=lo,calls=calls,
++                                    ms=(time.perf_counter()-tic)*1.e3))
++            write(dest,out)
++        if dest.stat().st_size>2:audits+=read(dest)
++    write(ROOT/(part+'_replay.csv'),audits)
++    assert {(r['uid'],r['method'])for r in audits}=={(r['uid'],r['method'])for r in rows if int(r['success'])}
++    print(part,len(audits),collections.Counter(r['status'] for r in audits))
++    assert all(r['status']=='ok'and float(r['lo'])>=SAFE for r in audits)
++
++if __name__=='__main__':
++    for part in sys.argv[1:]:
++        if part=='freeze':freeze()
++        elif part.startswith('replay_'):pin();veto(part[7:])
++        else:solve(part)
+--- /dev/null
++++ b/spline11.py
+@@ -0,0 +1,167 @@
++"""Offline fixed-horizon witnesses by sequential convex cubic-spline deformation.
++
++Use only in the adjudication experiment. The time and knot count of the
++intermediate iterates are free. The final polynomial is put back on exactly
++the original time domain and must receive independent certificates.
++"""
++from ramp11 import *
++import scipy.sparse as sp
++import osqp
++from solid11 import YAW, NX, NY
++TENSOR=np.array([[1,4,1,0],[-3,0,3,0],[3,-6,3,0],[-1,3,-3,1]],float)/6
++def matrices(n,k):
++    # Cardinal cubic B-splines in units of one time span.
++    u=np.arange(k)/k
++    i=np.repeat(np.arange(n*k),4)
++    j=np.repeat(np.arange(n),k*4)+np.tile(np.arange(4),n*k)
++    def mat(x):
++        return sp.csr_matrix((np.tile(x@TENSOR,(n,1)).ravel(),(i,j)),shape=(n*k,n+3))
++    p=np.arange(4)
++    return [mat((np.prod([p-i for i in range(t)],axis=0) if t else 1.)*u[:,None]**np.maximum(0,p-t)) for t in range(3)]
++
++def power(x,h):
++    n=len(x)-3
++    c=np.zeros((n,6,3))
++    c[:,:4]=TENSOR@np.stack([x[i:i+n]for i in range(4)],axis=1)/h**np.arange(4)[None,:,None]
++    return c,np.full(n,h)
++
++def seed(p,n):
++    d=np.diff(p,axis=0)
++    effort=np.maximum(np.linalg.norm(d[:,:2],axis=1)/1.25,abs(d[:,2])/2.1)
++    tau=np.r_[0,np.cumsum(effort)]
++    durations=np.clip(np.arange(-1,n+2),1,n-1)*tau[-1]/n
++    x=np.stack([np.interp(durations,tau,a)for a in p.T],axis=1)
++    x[:3]=p[0];x[-3:]=p[-1]
++    return x,tau[-1]/n
++
++def jac(M,norm):
++    # Row-wise product of a scalar basis and a pose covector.
++    a=M.tocoo()
++    cols=(3*a.col[:,None]+np.arange(3)).ravel()
++    return sp.csr_matrix(((norm[a.row]*a.data[:,None]).ravel(),(a.row.repeat(3),cols)),shape=(M.shape[0],3*M.shape[1]))
++
++def deform(g,sc,p,n=110,repeat=40,samples=5,buffer=.002):
++    name,q,t0,_=sc
++    s=Solid(partition(name)[0],g,gate=1)
++    x,h=seed(p,n)
++    M,V,A=matrices(n,samples)
++    # Acceleration is affine on each span, hence only knots are needed.
++    A=A[::samples,:]
++    N=x.size
++    rows=[]
++    h0=t0.sum()/n
++    for epoch in range(repeat):
++        # Use linear supports at current poses and a small box for the model.
++        hits=s.query(M@x,.18,4)
++        ii,jj=np.nonzero(hits[:,:,0]<.18-1.e-9)
++        e=hits[ii,jj]
++        E=len(e)
++        mats=[];b=[]
++        def lower(D,y,a=0.,geometric=False):
++            mats.append(sp.hstack((D,sp.csr_matrix(np.broadcast_to(a,(len(y),))[:,None]),
++                                   sp.eye(E) if geometric else sp.csr_matrix((len(y),E)))))
++            b.append(y)
++        lower(jac(M[ii],e[:,[NX,NY,YAW]]),.09+buffer-e[:,0],geometric=True)
++        for B,v,w,d in [(V,1.25,2.1,1),(A,1.55,4.5,2)]:
++            speed=B@x
++            # Supporting planes are a relaxation. Only final interval checks count.
++            xy=speed[:,:2]
++            lengths=np.linalg.norm(xy,axis=1)
++            tang=xy/np.maximum(lengths[:,None],1.e-10)
++            for angle in (0.,.45,-.45):
++                u=tang@old.rot(angle)
++                c=np.c_[u,np.zeros(len(u))]
++                lower(-jac(B,c),np.sum(xy*u,axis=1)-v*h**d,v*d*h**(d-1))
++            c=np.zeros_like(speed);c[:,2]=1.
++            H=jac(B,c)
++            for sign in [-1.,1.]:
++                lower(-sign*H,sign*speed[:,2]-w*h**d,w*d*h**(d-1))
++        ben=sp.eye(N+1+E)
++        scale=.12 if epoch<12 else (.045 if epoch<24 else .016)
++        radius=np.tile([scale,scale,scale*2.],len(x))
++        radius[:9]=radius[-9:]=0.
++        mat=sp.vstack(mats+[ben],format='csc')
++        bl=np.r_[np.concatenate(b),-radius,-min(h*.5,h-.6*h0),np.zeros(E)]
++        bu=np.r_[np.full(sum(map(len,b)),np.inf),radius,np.inf*np.ones(E+1)]
++        # Mild trust regularization, positive slack penalty and a duration term.
++        H=sp.diags(np.r_[np.full(N,1./n),1.,np.full(E,10.)],format='csc')
++        f=np.r_[np.zeros(N),1.,np.full(E,.25)]
++        opt=osqp.OSQP()
++        opt.setup(P=H,q=f,A=mat,l=bl,u=bu,eps_abs=2.e-5,eps_rel=1.e-5,max_iter=4000,verbose=False)
++        res=opt.solve()
++        if res.info.status_val not in (1,2,7):raise RuntimeError(res.info.status)
++        delta=res.x[:N].reshape(x.shape)
++        delta[:3]=delta[-3:]=0.
++        inc=res.x[N]
++        alpha=.75 if epoch<20 else .6
++        if not np.isfinite(inc) or np.max(abs(delta))>1.:raise RuntimeError(res.info.status)
++        x+=alpha*delta;h+=alpha*inc
++        c,t=power(x,h0)
++        status,witness,meta,_=s.check(c,t,depth=15)
++        l=metrics(c,t)['dynamic']
++        der,info=limits(c,t)
++        row=dict(length=metrics(c,t)['length'],sample=float(s.query(M@x,.18,1)[:,0].min()),i=epoch,required=n*h,geometry=status,min_sample=meta[1],
++                 peak=l,limits=der.min(),qp=res.info.status,qp_it=res.info.iter,
++                 slacks=res.x[N+1:].sum(),cost=res.info.run_time,queries=s.counts()['pairs'])
++        rows.append(row)
++        if epoch%10==9 or epoch==repeat-1:
++            stream=io.BytesIO()
++            np.savez_compressed(stream,x=x,h=h,seed_path=p,i=epoch)
++            atomic(OUT/'splines'/f'last_{n}_{repeat}_{len(p)}.npz',stream.getvalue())
++        if epoch%5==0:print(n,epoch,round(n*h,3),status,round(meta[1],5),round(l,5),res.info.status,flush=True)
++        if status==1 and np.min(der)==1 and dynamic_ok(metrics(c,t)):
++            c,t=restrict(c,t,t0)
++            s1=Solid(partition(name)[0],g,gate=1)
++            if s1.check(c,t)[0]!=1 or np.min(limits(c,t)[0])!=1:continue
++            if not dynamic_ok(metrics(c,t)):continue
++            outcome,bnd= audit(g,(name,q,t,None),c)
++            if outcome=='ok' and threshold(g,partition(name)[0],c,t)[0]=='ok':
++                row.update(status='certified',clearance=bnd['lower'])
++                return rows,(c,t)
++    return rows,None
++
++def test():
++    rng=np.random.default_rng(114701);records=[]
++    for n in [5,7,17,50]:
++        p=rng.uniform(-1,1,(4,3))
++        x,h=seed(p,n)
++        c,t=power(x,h)
++        b=joints(c,t)
++        pva=max(np.max(abs(b[0,-1]-bc0(p)[3:])),np.max(abs(b[1,0]-bc0(p)[:3])),np.max(abs(b[0,:-1]-b[1,1:])))
++        e=[]
++        for d,B in enumerate(matrices(n,6)):
++            t=np.arange(6)*h/6
++            v=np.arange(6)
++            coeff=np.prod([v-i for i in range(d)],axis=0)if d else 1.
++            A=(coeff*t[:,None]**np.maximum(0,v-d)@c).reshape(-1,3)
++            q=rng.random((B.shape[0],3))
++            err=max(abs(A-B@x/h**d).max(),abs(jac(B,q)@x.ravel()-((B@x)*q).sum(1)).max())
++            assert err<1.e-8 and pva<1.e-8
++            records.append(dict(n=n,d=d,pva=pva,basis_error=err))
++    write(OUT/'spline_tests.csv',records)
++
++def run(n=110,k=40,sub=4):
++    test()
++    candidates={r['uid'] for r in read(OUT/'within_summary.csv') if r['original']=='0'}
++    already={r['uid'] for r in read(OUT/'overlap.csv') if r['status']=='proved'}
++    neg={r['uid'] for r in read(OUT/'kin_bound_48_256.csv') if r['incompatible']=='1'}
++    pending=candidates-already-neg
++    for job in old.spec():
++        if not any(uid.startswith(f'{job[0]}.{job[1]}.')for uid in pending):continue
++        g,data=load(job)
++        for m,sc in data:
++            uid=key(m)
++            if uid not in pending:continue
++            pth=OUT/'span'/f'{uid}_{sub}.npz'
++            if not pth.exists():print('missing path',uid);continue
++            p=np.load(pth)['path']
++            tic=now()
++            rows,w=deform(g,sc,p,n,k)
++            print(uid,n,k,w is not None,ms(tic))
++            stem=OUT/'splines'/f'{uid}_{sub}_{n}_{k}'
++            write(stem.with_suffix(stem.suffix+'.csv'),rows)
++            if w:
++                buf=io.BytesIO();np.savez_compressed(buf,c=w[0],t=w[1])
++                atomic(stem.with_suffix(stem.suffix+'.npz'),buf.getvalue())
++
++if __name__=='__main__':run(*map(int,sys.argv[1:]))

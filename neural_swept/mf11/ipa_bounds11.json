@@ -1,0 +1,9 @@
+{
+ "version":"11.142",
+ "question":"On new paired room maps, separate blocked splice endpoints and route disconnections from solver failures. Does furniture split the feasible space at fixed endpoint validity?",
+ "manifest":"30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+ "outer":[[4,256],[8,512]],
+ "reserve":"Use the second level only for layout/body pairs with an undecided input after the online methods and first level. This is offline diagnosis. Never count connectivity as a solution.",
+ "test":"Run integer and direct-cell geometry tests before volume calculations. Compare dense and compressed outer graphs on small rasters for every new profile. Verify all non-passes against actual endpoints. Fail if a verified trajectory contradicts an exclusion.",
+ "strata":"Two prespecified source groups. Also show separate results on every layout, every body and both variants. Furniture is a paired image variant not guaranteed to be a superset of the original occupied pixels."
+}

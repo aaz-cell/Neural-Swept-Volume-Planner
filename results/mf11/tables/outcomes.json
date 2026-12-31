@@ -1,0 +1,25 @@
+{
+  "approved": 2634,
+  "files": {
+    "book.csv": "a86c709a4c87bf3ca50184c0085af60e6e04373843d058005c681ca04dc8d675",
+    "refusals.csv": "41bfcbc482760e91405007739063c8433b4fdc98873168ffecda7dbb002067ff",
+    "stop_limits.csv": "022166be3f4161411cdea984ba99a58e08be2c4407a8055e39dc42abcd899e25",
+    "task_index.csv": "e14d928debc45d3c2b2e08e000447c935d536df1630471d18a0674b5f159c466"
+  },
+  "flagged_uids": 7,
+  "flags": {
+    "audit_unresolved": 57,
+    "timeout": 4
+  },
+  "methods": [
+    "jointcover_original",
+    "allroute_original",
+    "boundroute_original",
+    "wave_original"
+  ],
+  "raw": 3850,
+  "remedied": 2628,
+  "subset_tests": 320,
+  "valid": 3295,
+  "window": 3050
+}

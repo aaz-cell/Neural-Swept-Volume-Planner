@@ -1,0 +1,8 @@
+{
+  "version": "11.161",
+  "scope": "Witnesses in bracket_audit.csv for the original 3295 valid global endpoint pairs. Not a claim that the released paths share a planning time or can be chosen from the first-window result.",
+  "encoding": "Uncompressed SHA-256 of little endian IEEE binary64 coefficients (6 vectors of 3, ascending powers per segment), followed by durations, then zlib and base64. No rasters or scenario library files in the archive.",
+  "budget": "None, new independent audit only. Per-trajectory checkpoint. Require a continuous 90 mm proof, velocity, acceleration, yaw rates, endpoints modulo 2 pi, and joins.",
+  "sample": "Longest plan by row count for every distinct footprint plus each nontrivial terminal winding present.",
+  "seed": 121610
+}

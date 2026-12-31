@@ -1,0 +1,598 @@
+--- a/ceiling11.py
++++ b/ceiling11.py
+@@ -37,8 +37,8 @@
+  for fam in ['original','barnshape']:
+   if fam=='original':
+    manifest=read(OUT/'frozen.csv')
+-   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original','memo_original','cert_original']
+-   routes_=['route_original','route_front','flow_public','route_recovery','joint_original']
++   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original','memo_original','cert_original','clock_original','parity_original']
++   routes_=['route_original','route_front','flow_public','route_recovery','joint_original','allroute_original']
+   else:
+    for name in ('chisel11','recess11','jackal'):
+     assert sh.Polygon(partition(name)[0]).convex_hull.contains(sh.Point(0.,0.))
+--- /dev/null
++++ b/environment11.py
+@@ -0,0 +1,39 @@
++"""Collect the reproducibility parameters without copying paths to credentials or the host environment."""
++import sys
++import json
++import os
++import subprocess
++import platform
++import hashlib
++import importlib.metadata as md
++from pathlib import Path
++from datetime import datetime, timezone
++
++def info():
++    def version(package):
++        try:return md.version(package)
++        except md.PackageNotFoundError:return None
++    def query(*args):
++        try:return subprocess.check_output(args,text=True,stderr=subprocess.DEVNULL).strip().split('\n')[0]
++        except (OSError,subprocess.CalledProcessError):return None
++    import shapely
++    try:from threadpoolctl import threadpool_info
++    except ImportError:threadpool_info=lambda:[]
++    root=Path(__file__).parent
++    files={p.name:hashlib.sha256(p.read_bytes()).hexdigest()for p in sorted(root.iterdir()) if p.suffix in ['.py','.cpp','.hpp','.sh','.json']}
++    return dict(recorded_at=datetime.now(timezone.utc).isoformat(),platform=platform.platform(),python=platform.python_version(),
++        compiler=query('g++','--version'),eigen=query('pkg-config','--modversion','eigen3'),
++        cpu=next((l.partition(':')[2].strip()for l in Path('/proc/cpuinfo').read_text().splitlines() if 'model name' in l),'unknown'),
++        cpu_count=os.cpu_count(),cpu_pin=int(os.getenv('MF11_CPU',8)),
++        threads={k:os.getenv(k) for k in ['OMP_NUM_THREADS','NUMEXPR_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS']},
++        packages={p:version(p)for p in ['numpy','scipy','matplotlib','pillow','torch','shapely','osqp','threadpoolctl','pyyaml','numba']},
++        geos=shapely.geos_version_string,bindings=[{k:v for k,v in x.items()if k!='filepath'} for x in threadpool_info()],
++        branch=query('git','branch','--show-current'),commit=query('git','rev-parse','HEAD'),source=files,
++        digest=hashlib.sha256(json.dumps(files,sort_keys=True).encode()).hexdigest())
++if __name__=='__main__':
++    obj=info()
++    p=Path(os.getenv('MF11_OUT','results/mf11'))/(sys.argv[1] if sys.argv[1:]else 'execution.json')
++    if p.exists() and json.loads(p.read_text())['digest']!=obj['digest']:
++        raise FileExistsError('Specify a new metadata file for a different source snapshot.')
++    if not p.exists():p.write_text(json.dumps(obj,sort_keys=True,ensure_ascii=False,indent=2)+'\n')
++    print(obj['cpu'],obj['packages'],obj['digest'])
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -78,6 +78,18 @@
+   scope=tag.split('_')[1]
+   cfg=json.loads(Path(__file__).with_name('final_holdout11.json').read_text())[scope]
+   return evidence(tag,[tag],cfg['primary']+cfg['secondary'])
++ if tag.startswith('parity_'):
++  cfg=json.loads(Path(__file__).with_name('parity11.json').read_text())
++  evidence(tag,[tag],cfg['primary'])
++  v=load([tag]);rows=[]
++  for (m,),a in group(v,'method').items():
++   if m in ('memo','base'):continue
++   rows.append(dict(method=m,n=len(a),legacy_clock_passes=int(arr(a,'legacy_ok').sum()),all_checks=int(arr(a,'success').sum()),legacy_ms=measure(a,'legacy_ms'),wall_ms=measure(a,'ms')))
++  write(TABLES/tag/'clocks.csv',rows)
++  return
++ if tag.startswith('allroute_'):
++  cfg=json.loads(Path(__file__).with_name('route_clock11.json').read_text())
++  return evidence(tag,[tag],cfg['primary'])
+  if tag.startswith('clock_'):
+   cfg=json.loads(Path(__file__).with_name('timebox11.json').read_text())
+   return evidence(tag,[tag],cfg['primary'])
+--- /dev/null
++++ b/holdout_bound11.py
+@@ -0,0 +1,117 @@
++"""A posteriori necessary conditions on the locked public sets.
++
++This module is not imported by planning or inference. It constructs two
++optimistic covers before joining any simulation output, including on tasks
++where the planner returned a valid route. Negative labels never change the
++score, the budget, or the sample population.
++"""
++from protocol import *
++import sealed11
++import bracket11
++from atlas11 import Atlas
++import outer11
++
++def inputs(split):
++    if split=='sealed':
++        for i,g,cases in sealed11.stream():
++            yield i,g,cases
++    elif split=='unseen':
++        reference=list(bracket11.heldout())
++        for i,g,rows in bracket11.scenes(split):
++            items=bracket11.cache(reference[i])
++            assert all(m['uid']==n['uid'] for (m,t),(n,s) in zip(rows,items))
++            yield i,g,list(zip(items,[t for m,t in rows]))
++    else:raise ValueError(split)
++
++def conditions(g,cases,A):
++    name=cases[0][0][0]['name']
++    cls,stat=A.solve(g)
++    labels={};anchors={}
++    body=partition(name)[0]
++    for (m,s),t in cases:
++        if m['front']=='endpoint':continue
++        uid=m['uid']
++        assert name==m['name']
++        row=dict(uid=uid,dataset=m['dataset'],map=m['map'],name=name,front=m['front'],
++                 components=stat[0],nodes=stat[1],edges=stat[2],f=A.f,k=A.k,pad=A.pad)
++        labels[uid]=row
++        qs={'route':np.c_[g.world(t[1:3]),np.zeros(2)]}
++        if s is not None:qs['local']=s[1][[0,-1]]
++        for tag,q in qs.items():
++            d=float(g.distances(body,q).min())
++            row[tag+'_d']=d
++            if d<SAFE:
++                assert tag=='local'
++                row[tag]='fixed'
++                continue
++            vals=cls(q)
++            row[tag]='blocked' if vals[0]!=vals[1]else 'possible'
++            for j in (0,1):anchors[uid,tag,j]=q[j]
++    return labels,anchors
++
++def cover(split,f=48,k=256):
++    out=OUT/'outer_transfer'/split
++    out.mkdir(parents=True,exist_ok=True)
++    rows=[];As={};geos={}
++    for i,g,cases in inputs(split):
++        file=out/f'{i}_{f}_{k}.csv'
++        if not file.exists():
++            name=cases[0][0][0]['name']
++            if name not in As:As[name]=Atlas(name,f,k)
++            a,anchors=conditions(g,cases,As[name])
++            # Independent implementation used as a veto for every new exclusion,
++            # plus a control map even for shapes with no negative prediction.
++            cross=any(r.get(t)=='blocked' for r in a.values()for t in ('local','route'))or name not in geos
++            if cross:
++                if name not in geos:
++                    geos[name]=outer11.voxel_codes(name,f,k)
++                codes,mark,guard=geos[name]
++                outer11.MODE='refine'
++                b,stat=outer11.graph(g,codes,mark,anchors)
++                for (u,t,j)in anchors:
++                    if j:continue
++                    a[u]['cross_'+t]='blocked' if b[u,t,0]!=b[u,t,1] else 'possible'
++                    a[u]['cross_pad']=guard
++                    a[u]['cross_nodes']=stat['nodes']
++            # A single cover is sufficient mathematically, but certify a
++            # disconnection in the report only if both computations agree.
++            for r in a.values():
++                for t in ['route','local']:
++                    if t not in r:continue
++                    r['negative_'+t]=int(r[t]=='fixed' or (r[t]=='blocked'and r.get('cross_'+t)=='blocked'))
++            write(file,a.values())
++        rows+=read(file)
++        if i%8==0:print(split,i,len(rows),flush=True)
++    assert len({r['uid'] for r in rows})==len(rows)=={'sealed':2129,'unseen':975}[split]
++    write(OUT/f'reach_{split}_{f}_{k}.csv',rows)
++    for t in ['route','local']:
++        print(t,collections.Counter((r[t],r.get('cross_'+t))for r in rows if t in r and r[t]),flush=True)
++
++def report(split,f=48,k=256):
++    src=read(OUT/f'reach_{split}_{f}_{k}.csv')
++    rows=[]
++    for scope,table in [('route',['sealed_route','allroute_sealed']if split=='sealed'else['joint_unseen']),
++                        ('local',['clock_sealed','sealed_window','parity_sealed']if split=='sealed'else['clock_unseen','cert_unseen'])]:
++        base={r['uid']:r for r in src if r.get(scope)}
++        for tag in table:
++            a=read(OUT/(tag+'.csv'))
++            for (m,),part in group([x for x in a if x.get('front')!='endpoint'],'method').items():
++                assert len(part)==len(base) and set(base)=={r['uid']for r in part}
++                for r in part:
++                    v=base[r['uid']]
++                    if int(r['success']):
++                        assert v[scope]=='possible' and v.get('cross_'+scope)!='blocked',(r['uid'],m,v)
++                for axis in ('name','dataset','all'):
++                    for (lab,),b in (group(part,axis).items() if axis!='all' else [(('all',),part)]):
++                        blocked=sum(int(base[r['uid']]['negative_'+scope]) for r in b)
++                        fixed=sum(base[r['uid']][scope]=='fixed' for r in b)
++                        ok=sum(int(r['success']) for r in b)
++                        rows.append(dict(tag=tag,scope=scope,method=m,axis=axis,level=lab,n=len(b),success=ok,
++                            upper=len(b)-blocked,gap=len(b)-blocked-ok,fixed=fixed,disconnected=blocked-fixed))
++    write(OUT/'tables'/f'reach_{split}.csv',rows)
++
++if __name__=='__main__':
++    for a in sys.argv[1:]:
++        if a=='report':
++            for d in ('unseen','sealed'):report(d)
++        else:cover(a)
+--- /dev/null
++++ b/parity11.json
+@@ -0,0 +1,7 @@
++{
++  "version":"11.50",
++  "purpose":"Grant precisely the same accelerated solid distance primitive to all six legacy optimizers. Preserve their original optimization dynamics and point gates. Use one absolute wall clock, include dense MF10 interval and independent GEOS plus derivative checks. Report the old-clock relaxed upper counts too.",
++  "seed":115003, "cap":35,
++  "methods":["B2","B3","B5","C0","C5","C6","base","memo"],
++  "primary":[["memo","B2"],["memo","B3"],["memo","B5"],["memo","C0"],["memo","C5"],["memo","C6"],["base","B2"],["memo","base"]]
++}
+--- /dev/null
++++ b/parity11.py
+@@ -0,0 +1,82 @@
++"""Stronger-engine counterfactual: give the new area distance backend to each incumbent.
++
++All solver implementations are unchanged. The additional archival GEOS
++replication is a veto only. Every timed check is done inside a single clock.
++"""
++from clock11 import dataset,timed,replay_candidate,Plan,Review
++from certified11 import threshold,limits,replay,check_lock
++from frozen_base import baseline
++from trial11 import startup
++from repair11 import *
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++def one(g,sc,k,cap):
++    if k not in BASES:return timed(g,sc,k,cap)
++    start=now()
++    gate=Review(g)
++    r,c=baseline(gate,sc,k,cap=cap)
++    r.update(legacy_inside=r['audit_ms'],audit_ms=0.,legacy_ms=r['ms'],legacy_ok=r['success'],
++             review_poses=gate.n,review_pairs=gate.pairs,review_cells=gate.cells)
++    t=sc[2];plan=None
++    if c is not None:
++        tick=now()
++        code,info=limits(c,t)
++        why='continuous_limits'
++        if (code==1).all():
++            why,lo,_,calls,peak=threshold(g,partition(sc[0])[0],c,t)
++            r.update(dual_queries=calls,dual_refined=peak,dual_lower=lo)
++            if why=='ok' and (not np.isfinite(lo)or lo<SAFE):why='unresolved'
++        r.update(dual_ms=ms(tick))
++        if why=='ok':
++            assert r['grid_lower']>=SAFE and r['legacy_ok']
++            # Point results stay separately identified. 'lower' is used for paired solid quality.
++            r.update(point_lower=r.get('lower'),point_clearance=r.get('clearance'),lower=r['grid_lower'],clearance=r['grid_upper'])
++            plan=Plan(c,t)
++        else:r.update(reason='second_'+why,success=0,wrong=int(why=='witness'))
++    total=ms(start)
++    r.update(ms=total,over=max(total-cap,0.))
++    if total>cap:r.update(reason='timeout',success=0);plan=None
++    return r,plan
++
++def run(split):
++    tag='parity_'+split;cap=SPEC['cap'];methods=SPEC['methods']
++    cpu=startup(methods);check_lock()
++    root=OUT/tag
++    path=root/'config.json'
++    cfg=dict(cpu=cpu,split=split,**SPEC)
++    if path.exists():assert json.loads(path.read_text())==cfg
++    else:dump(path,cfg)
++    rows=[];warm=False
++    for i,g,tasks in dataset(split):
++        f=root/f'job_{i}.csv';z=root/f'accepted_{i}.npz'
++        if not f.exists() or not z.exists():
++            a=[];b={}
++            for m,sc in tasks:
++                if sc is None:continue
++                if not warm:
++                    for k in methods:one(g,sc,k,cap)
++                    warm=True
++                rng=np.random.default_rng(SPEC['seed']+100000*i+int(m['id']))
++                for k in rng.permutation(methods):
++                    k=str(k)
++                    r,p=one(g,sc,k,cap)
++                    assert bool(r['success'])==(p is not None)
++                    replay_candidate(g,sc,r,p)
++                    if r['success']:
++                        c,t=p.coefficients,p.durations
++                        assert r['ms']<=cap and r['lower']>=SAFE and not r['wrong']
++                        name=f"{k}_{m['id']}"
++                        assert name+'_c' not in b
++                        b[name+'_c']=c;b[name+'_t']=t
++                        r.update(record=name,archive=z.name,coef_sha=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest())
++                    r.update(method=k,**{key:m[key]for key in ('uid','dataset','map','name')})
++                    a.append(r)
++            st=io.BytesIO();np.savez_compressed(st,**b);atomic(z,st.getvalue());write(f,a)
++        if f.stat().st_size>2:rows+=read(f)
++        if i%10==0 or i>=300:print(tag,i,len(rows),flush=True)
++    assert len(rows)==len({(r['method'],r['uid'])for r in rows})==len(methods)*{'dev':327,'original':3050,'sealed':2098}[split]
++    write(OUT/(tag+'.csv'),rows);replay(tag)
++    for k in methods:
++        a=[r for r in rows if r['method']==k]
++        print(k,len(a),sum(int(r['success'])for r in a),sum(int(r.get('legacy_ok')or 0)for r in a),np.mean([float(r['ms'])for r in a]),collections.Counter(r['reason']for r in a))
++if __name__=='__main__':
++    for split in sys.argv[1:]:run(split)
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -63,6 +63,10 @@
+  pinned review_dev "$F/check_review11.py" dev
+  pinned clock_dev "$F/clock11.py" dev
+  run_one allgates bash "$F/last11.sh"
++ pinned parity_dev "$F/parity11.py" dev
++ pinned parity "$F/parity11.py" original sealed
++ pinned route_clock_dev "$F/route_clock11.py" dev
++ pinned route_clock "$F/route_clock11.py" original sealed
+  pinned estimate "$F/oracles11.py" bands fast_oracle masks lab_oracle
+ }
+ stage_diagnose() {
+@@ -110,6 +114,7 @@
+  pinned cord "$F/cord11.py" trace 180 140
+  pinned cord_hybrid "$F/cord11.py" hybrid 220 150
+  pinned verdict "$F/verdict11.py"
++ pinned holdout_bound "$F/holdout_bound11.py" unseen sealed report
+ }
+ stage_report() {
+  run_one stats "$P" -u "$F/report11.py"
+--- a/report11.py
++++ b/report11.py
+@@ -10,7 +10,7 @@
+ route_total route_confirm route_ros2 route_barnshape joint_original joint_unseen cross_original cross_unseen
+ margin_original margin_unseen margin16 local_original local_unseen late_test late_public
+ raster_full raster_short memo_original memo_unseen cert_original cert_unseen cert_ros2
+-sealed_window sealed_route clock_dev clock_original clock_unseen clock_ros2 clock_sealed""".split()
++sealed_window sealed_route clock_dev clock_original clock_unseen clock_ros2 clock_sealed parity_dev parity_original parity_sealed allroute_dev allroute_original allroute_sealed""".split()
+ 
+ def main():
+     for k in ['original','complete','eval_independent','eval_shapes','eval_test','development']:
+@@ -39,7 +39,7 @@
+     write(TABLES/'leaderboard.csv',rows)
+     write(TABLES/'pareto.csv',[r for r in rows if r['rate_mean_p95_audit']])
+     reports=[]
+-    for tag in ['cert_original','cert_unseen','cert_ros2','clock_dev','clock_original','clock_unseen','clock_ros2','clock_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
++    for tag in ['cert_original','cert_unseen','cert_ros2','clock_dev','clock_original','clock_unseen','clock_ros2','clock_sealed','parity_original','parity_sealed','allroute_dev','allroute_original','allroute_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
+         raw=read(OUT/f'{tag}.csv')
+         for (m,),g in group(raw,'method').items():
+             valid=[r for r in g if r.get('front')!='endpoint']
+@@ -48,7 +48,7 @@
+             assert all(r.get('coef_sha')and not int(r.get('wrong')or 0)for r in ok)
+             t=arr(valid,'ms')
+             aux=arr(valid,'audit_ms',0.)
+-            cap=500 if tag in ['sealed_route','joint_original','joint_unseen']else 35
++            cap=500 if tag.startswith('allroute_') or tag in ['sealed_route','joint_original','joint_unseen']else 35
+             assert all(float(r['ms'])<=cap for r in ok)
+             extra=[r for r in ok if float(r['ms'])+float(r.get('audit_ms')or 0)<=cap]
+             reports.append(dict(tag=tag,method=m,raw=len(g),n=len(valid),ok=len(ok),cap=cap,
+@@ -59,7 +59,7 @@
+     write(TABLES/'release_costs.csv',reports)
+     uncertainty=[]
+     for field in ('method','dataset','name','map'):
+-        for tag in ['clock_original','clock_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
++        for tag in ['clock_original','clock_sealed','parity_original','parity_sealed','allroute_dev','allroute_original','allroute_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
+             v=load([tag])
+             keys=('method',field)if field!='method'else ('method',)
+             for key,part in group(v,*keys).items():
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -80,10 +80,11 @@
+  pinned nav "$F/feasibility11.py"
+ }
+ make_inputs
++run_one environment "$P" "$F/environment11.py"
+ if [[ "$mode" == build ]]; then exit;fi
+ archives
+ if [[ "$mode" == tests || "$mode" == full || "$mode" == smoke ]]; then
+- for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
++ for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 test_release11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
+  if [[ "$mode" == smoke ]];then
+   pinned backends "$F/frozen_base.py" smoke_base
+   pinned smoke "$F/smoke11.py"
+--- /dev/null
++++ b/route_clock11.json
+@@ -0,0 +1,9 @@
++{
++ "version":"11.52",
++ "purpose":"Counterfactual timing of frozen complete planning with no time subtraction. No change to the historical route denominator, map preparation, endpoints or clearance.",
++ "deadline_ms":500.0,
++ "seed":115201,
++ "dev":["locked","expand","bracket"], "original":["locked","expand","bracket"], "sealed":["turn","bracket"],
++ "primary":[["expand","locked"],["bracket","expand"],["bracket","turn"]],
++ "timing":"From task on initialized static grid to return of all coefficients, including planning, failures, original independent hull audit and continuous derivative bounds. The supplementary threshold replication is a veto only."
++}
+--- /dev/null
++++ b/route_clock11.py
+@@ -0,0 +1,96 @@
++"""Cost of complete planning and independent audit on the same wall clock."""
++import sealed11
++import bracket11 as front
++from verified11 import Plan
++from threshold11 import threshold
++from route11 import *
++from flow11 import limits
++from ledger11 import replay
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++def solve(g,task,name,method='bracket',cap=500.):
++    start=now()
++    sol={}
++    if not np.isfinite(cap)or cap<=0:raise ValueError('invalid budget')
++    if method in ('turn','bracket'):
++        r=front.execute(g,task,name,method,cap,sol)
++    elif method in ('locked','expand'):
++        r=multiroute(g,task,name,method,cap,sol)
++    else:raise ValueError(method)
++    plan=None
++    r.update(raw_ms=r['ms'],independent_inside=r['audit_ms'],audit_ms=0.,raw_reason=r['reason'])
++    if r['success']:
++        c,t=sol['c'],sol['t']
++        assert np.isfinite(r['lower']) and r['lower']>=SAFE and not r['wrong'] and r['independent_inside']>0
++        if method in ('locked','expand'):
++            code,info=limits(c,t)
++            r['derivative_upper']=float(info[:,1].max())
++            if not (code==1).all():r.update(reason='continuous_limits',success=0)
++        if r['success']:plan=Plan(c,t)
++    elapsed=ms(start)
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    if elapsed>cap:r.update(reason='timeout',success=0);plan=None
++    return r,plan
++
++def cases(split):
++    if split=='sealed':
++        for i,g,cases in sealed11.stream():yield i,g,[(m,t) for (m,s),t in cases]
++    else:yield from front.scenes(split)
++def supplement(g,name,r,p):
++    if p is None:return
++    c,t=p.coefficients,p.durations
++    a=now()
++    # Independent threshold envelopes on finite adjacent domains to bound peak memory.
++    count=0
++    for start in range(0,len(t),48):
++        idx=slice(start,start+48)
++        reason,lo,_,n,d=threshold(g,partition(name)[0],c[idx],t[idx])
++        count+=n
++        if reason!='ok':
++            r.update(success=0,reason='extra_'+reason,wrong=int(reason=='witness'))
++            break
++        assert lo>=SAFE
++    r.update(audit_ms=ms(a),extra_calls=count)
++def run(split):
++    cpu=pin()
++    front.check_lock()
++    target='allroute_'+split;root=OUT/target
++    config=dict(split=split,cpu=cpu,**SPEC)
++    file=root/'settings.json'
++    if file.exists():assert json.loads(file.read_text())==config
++    else:dump(file,config)
++    cap=config['deadline_ms'];methods=SPEC[split]
++    rows=[];warm=False
++    for i,g,pairs in cases(split):
++        path=root/f'batch_{i}.csv';archive=root/f'accepted_{i}.npz'
++        if not path.exists() or not archive.exists():
++            part=[];buf={}
++            for m,t in pairs:
++                if not warm and m['front']!='endpoint':
++                    for k in methods:solve(g,t,m['name'],k,cap)
++                    warm=True
++                for k in np.random.default_rng(SPEC['seed']+i*100000+int(m['id'])).permutation(methods):
++                    k=str(k)
++                    if m['front']=='endpoint':r=dict(success=0,reason='endpoint');p=None
++                    else:r,p=solve(g,t,m['name'],k,cap)
++                    assert bool(r['success'])==(p is not None)
++                    supplement(g,m['name'],r,p)
++                    if r['success']:
++                        c=p.coefficients;tt=p.durations
++                        assert r['ms']<=cap and r['lower']>=SAFE and r['audit_ms']>0 and not r['wrong']
++                        nm=f"{k}_{m['id']}"
++                        assert nm+'_c' not in buf
++                        buf[nm+'_c']=c;buf[nm+'_t']=tt
++                        r.update(archive=archive.name,record=nm,coef_sha=hashlib.sha256(c.tobytes()+tt.tobytes()).hexdigest())
++                    r.update(method=k,**{key:m[key]for key in ('uid','dataset','name','map','front')})
++                    part.append(r)
++            b=io.BytesIO();np.savez_compressed(b,**buf);atomic(archive,b.getvalue());write(path,part)
++        rows+=read(path)
++        if i%10==0 or i>=300:print(split,i,len(rows),flush=True)
++    eligible=[r for r in rows if r['front']!='endpoint']
++    assert len(eligible)==len({(r['uid'],r['method'])for r in eligible})==len(methods)*dict(dev=361,original=3295,sealed=2129)[split]
++    for (k,),a in group(eligible,'method').items():
++        cost=[float(r['ms']) for r in a]
++        print(target,k,sum(int(r['success'])for r in a),np.mean(cost),np.percentile(cost,95),collections.Counter(r['reason']for r in a),flush=True)
++    write(OUT/(target+'.csv'),rows);replay(target)
++if __name__=='__main__':
++    for s in sys.argv[1:]:run(s)
+--- /dev/null
++++ b/test_release11.py
+@@ -0,0 +1,51 @@
++"""Test the public boundary including error, deadline and asynchronous refusal paths."""
++from clock11 import timed,replay_candidate
++from route_clock11 import solve,supplement
++from protocol import *
++from block import joints
++from threshold11 import threshold
++
++def test():
++    # A distant cell keeps the real point/area map nonempty, but the
++    # example still has an exactly feasible immutable trajectory.
++    q=np.array([[1.5,2.5,0.],[3.5,2.5,0.],[5.5,2.5,0.]])
++    t=np.full(2,4.);obs=np.array([[6.5,4.5]])
++    body=partition('rect')[0]
++    a=np.zeros((6,8),bool);a[4,6]=1
++    g=Grid(a,1.).setup()
++    sc='rect',q,t,obs
++    records=[]
++    for k in ('base','walls','screen','memo'):
++        for fast in (True,False):
++            r,p=timed(g,sc,k,2000,accelerated=fast)
++            assert p is not None and r['success']
++            assert np.allclose(joints(p.coefficients,p.durations)[1,0],bc0(q)[:3])
++            replay_candidate(g,sc,r,p)
++            assert r['success'] and not r['wrong'] and r['replay_code']=='ok'
++            short,blocked=timed(g,sc,k,.000001,accelerated=fast)
++            assert blocked is None and not short['success']and short['reason']=='timeout'
++            records.append(dict(method=k,fast=fast,passed=1,lower=r['lower'],replay_error=r['replay_bound_error']))
++    # Data outside a certified static map may not reuse previous conclusions.
++    b=a.copy();b[2,1]=True
++    blocked=Grid(b,1.).setup()
++    r,p=timed(blocked,sc,'memo',2000.)
++    assert not r['success'] and p is None
++    for bad in (0.,-0.2,np.nan,np.inf):
++        try:timed(g,sc,'memo',bad)
++        except ValueError:pass
++        else:raise AssertionError('bad cap')
++    for invalid in [('rect',q,t*0.,obs),('rect',q[:-1],t,obs),('rect',q*np.nan,t,obs)]:
++        try:timed(g,invalid)
++        except ValueError:pass
++        else:raise AssertionError('nonfinite')
++    task=(7,(2,1),(2,5),4.)
++    for k in ('turn','bracket'):
++        r,p=solve(g,task,'rect',k,2000)
++        assert p is not None and r['success'] and r['independent_inside']>0
++        supplement(g,'rect',r,p)
++        assert r['success'] and not r['wrong']
++        assert not solve(g,task,'rect',k,.000001)[0]['success']
++        records.append(dict(method=k,fast=1,passed=r['success'],lower=r['lower']))
++    write(OUT/'release_tests.csv',records)
++    print('positive, veto, PVA, bad input, tiny deadline',len(records))
++if __name__=='__main__':test()
+--- a/verdict11.py
++++ b/verdict11.py
+@@ -26,7 +26,7 @@
+     time_bad=set.intersection(*necessary)
+     put('duration',time_bad)
+     solutions={}
+-    for source in ['local_original','memo_original','cert_original','dual_full','margin_original','cross_original','baseline','regression','extra_original']:
++    for source in ['local_original','memo_original','cert_original','dual_full','margin_original','cross_original','clock_original','parity_original','baseline','regression','extra_original']:
+         if not (OUT/(source+'.csv')).exists():continue
+         for r in maps(source):
+             if int(r['success']):
+@@ -46,6 +46,9 @@
+             solutions.setdefault(uid,'offline/'+path.name)
+     methods=[('local_original','screen'),('memo_original','memo'),('cert_original','dual_memo')]
+     online={k:{r['uid']:r for r in maps(tag) if r['method']==k}for tag,k in methods if (OUT/(tag+'.csv')).exists()}
++    for tag in ('clock_original','parity_original'):
++        if (OUT/(tag+'.csv')).exists():
++            online[tag]={r['uid']:r for r in maps(tag) if r['method']=='memo'}
+     data=[]
+     for x in maps('frozen'):
+         if x['front']!='repair':continue
+--- /dev/null
++++ b/version_chain11.py
+@@ -0,0 +1,44 @@
++"""Audit the saved historical source trees and derive portable git-compatible diffs."""
++import csv
++import difflib
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import re
++
++def checked(v):
++    m=json.loads((v/'manifest.json').read_text())
++    for name,h in m['files'].items():
++        if Path(name).name!=name or hashlib.sha256((v/name).read_bytes()).hexdigest()!=h:raise ValueError((v,name))
++    return m
++def lines(v,name):
++    return (v/name).read_text().splitlines(keepends=True) if v and (v/name).is_file() else []
++def patches(root):
++    versions=sorted((p.parent for p in (root/'versions').glob('*/manifest.json')),
++                    key=lambda p:[int(n)for n in re.findall('[0-9]+',p.name)])
++    target=root/'changes'
++    target.mkdir(exist_ok=True,parents=True)
++    base=None;last={};summary=[]
++    for version in versions:
++        data=checked(version);current=data['files']
++        edited=[p for p in sorted(set(current)|set(last)) if current.get(p)!=last.get(p)]
++        output=io.StringIO()
++        for p in edited:
++            a='a/'+p if p in last else '/dev/null'
++            b='b/'+p if p in current else '/dev/null'
++            for line in difflib.unified_diff(lines(base,p),lines(version,p),fromfile=a,tofile=b,n=3):
++                output.write(line)
++                if not line.endswith('\n'):output.write('\n\\ No newline at end of file\n')
++        dest=target/(version.name+'.patch')
++        dest.write_text(output.getvalue())
++        summary.append(dict(version=version.name,previous=base.name if base else 'empty',base=data['base'],
++                            total=len(current),changed=len(edited),changes=' '.join(edited),patch_sha=hashlib.sha256(dest.read_bytes()).hexdigest()))
++        base=version;last=current
++    if summary:
++        with (target/'index.csv').open('w') as f:
++            w=csv.DictWriter(f,fieldnames=summary[0]);w.writeheader();w.writerows(summary)
++        print('snapshots',len(versions),'final',base.name,'source files',len(last))
++    else: print('No historical snapshots in this replica.')
++if __name__=='__main__':patches(Path(os.getenv('MF11_OUT','results/mf11')))

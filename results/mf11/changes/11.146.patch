@@ -1,0 +1,252 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -54,7 +54,7 @@
+ 
+ class World:
+     """Copy one static map. Create a new world if the map or its pose changes."""
+-    def __init__(self,occupied,resolution,origin=(0.,0.,0.),*,cylinders=False):
++    def __init__(self,occupied,resolution,origin=(0.,0.,0.),*,cylinders=False,merge_rows=False):
+         if not __debug__:raise RuntimeError('keep Python assertions enabled')
+         if exact.tube!='axial':raise RuntimeError('requires the axial interval checker')
+         a=np.asarray(occupied)
+@@ -65,7 +65,21 @@
+         if (not .01<=r<=10. or o.shape!=(3,) or not np.isfinite(o).all() or abs(o).max()>1.e5 or
+             type(cylinders) not in (bool,np.bool_)):
+             raise ValueError('invalid resolution, origin or cylinder flag')
+-        self._grid=Grid(a.copy(),r,o,bool(cylinders)).setup()
++        if type(merge_rows) not in (bool,np.bool_)or (cylinders and merge_rows):
++            raise ValueError('row merging is defined only for closed square-cell obstacles')
++        g=Grid(a.copy(),r,o,bool(cylinders))
++        if merge_rows:
++            # Consecutive closed cells have exactly this rectangular union.
++            # Native contact and interval kernels still receive the entire raster.
++            edges=np.diff(np.pad(g.a.astype(np.int8),((0,0),(1,1))),axis=1)
++            start,end=np.argwhere(edges==1),np.argwhere(edges==-1)
++            if not np.array_equal(start[:,0],end[:,0]) or int((end[:,1]-start[:,1]).sum())!=int(g.a.sum()):
++                raise RuntimeError('incomplete occupancy')
++            g.ij=start
++            g.tree=sh.STRtree(sh.box(start[:,1]*r,start[:,0]*r,end[:,1]*r,(start[:,0]+1)*r))
++            g.wall=sh.box(0,0,*g.size)
++        else:g.setup()
++        self._grid=g
+         for v in (self._grid.a,self._grid.origin,self._grid.ij,self._grid.size):v.setflags(write=False)
+ 
+     def _release(self,r,p,cap,start,verify):
+@@ -137,6 +151,9 @@
+     def replan(self,name,source,target,*,cap_ms=500.,strategy='bucket'):
+         """Different protocol. Start/goal are integer (row,col) cells.
+         Headings are the map orientation (BARN cylinders use world pi/2).
++        compact_demand16/32 and compact_shell16/32 are for fine square
++        cells only. Shortcut validation, rollback, and two checks share cap_ms.
++        through_return_ms also includes the unaccelerated archival check.
+         """
+         start=time.perf_counter()
+         g=self._grid
+@@ -150,5 +167,15 @@
+         elif strategy=='raster':
+             if g.discs or g.r>=.1:raise ValueError('use raster only for fine square cells')
+             r,p=raster_route(g,task,name,'hybrid',cap)
++        elif strategy in ('compact_demand16','compact_demand32','compact_shell16','compact_shell32'):
++            if g.discs or g.r>=.1 or max(g.a.shape)*3>20000:
++                raise ValueError('fine square cells required, up to 6666 per axis')
++            from shellgraph11 import attempt
++            remaining=cap-(time.perf_counter()-start)*1000.
++            if remaining<=0:
++                r,p=dict(success=0,reason='timeout',ms=cap-remaining),None
++            else:r,p=attempt(g,task,name,strategy,remaining)
++            if p is not None and (r.get('guard_code')!='ok'or not float(r.get('guard_lower',-1))>=SAFE):
++                raise RuntimeError('lacking complete route audit')
+         else:raise ValueError('unknown complete path strategy')
+         return self._release(r,p,cap,start,lambda row,plan:audit_route(g,task,name,'axial',row,plan))
+--- /dev/null
++++ b/floorwork11.sh
+@@ -0,0 +1,63 @@
++# Public floor plans and the clipped rotation template. Sourced at repo root.
++build_room_kernels(){
++ local k
++ for k in pages bands_route cornerlinks phase rowrequest ring shell;do
++   run_one "build_$k" bash "$F/build_$k.sh"
++ done
++ pinned rooms_api "$F/test_rooms11.py"
++}
++stage_stencil(){
++ build_room_kernels
++ run_one build_stencil_cost bash "$F/build_stencil_cost.sh"
++ pinned stencil_profile "$F/stencil_cost11.py"
++ pinned rowrequest "$F/rowrequest11.py" small dev
++ pinned active_test "$F/activegraph11.py" test
++}
++stage_subtract(){
++ # Deliberately retain and diagnose the extra resource-limit outcomes.
++ pinned ring "$F/ring11.py" test small dev
++ pinned shell "$F/shell11.py" small dev limit
++}
++stage_graph(){
++ local family=$1
++ shift
++ local setname
++ for setname in "$@";do
++   pinned "${family}_${setname}" "$F/${family}11.py" "$setname"
++   certify_file_groups axial "$setname ${family}_${setname}_route"
++ done
++}
++stage_rooms(){
++ local k
++ run_one build_reference bash "$F/build_reference.sh"
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ stage_stencil
++ export MF11_IPA="${MF11_IPA:-$O/raw/ipa-986c1838.tar.gz}"
++ if [[ ! -f "$MF11_IPA" ]];then
++   if [[ "$MF11_IPA" != "$O/raw/ipa-986c1838.tar.gz" ]];then
++     echo "Missing specified MF11_IPA file" >&2;return 1
++   fi
++   mkdir -p "$O/raw"
++   run_one ipa_source curl -fLsS --retry 2 --connect-timeout 10 --max-time 240 \
++    'https://codeload.github.com/ipa320/ipa_coverage_planning/tar.gz/986c18384ed884dadd3bc857cd0c47c13b7d4716' \
++    --output "$MF11_IPA.part"
++   mv "$MF11_IPA.part" "$MF11_IPA"
++ fi
++ # Strict SHA-256 is checked on every read, and no archive path is extracted.
++ run_one ipa_inputs "$P" -u "$F/ipa11.py" freeze test
++ pinned ipa_count "$F/ipa_stats11.py" count
++ for k in window route;do
++   pinned "ipa_$k" "$F/ipa11.py" "$k"
++   certify_file_groups axial "ipa ipa_$k"
++   pinned "ipa_stats_$k" "$F/ipa_stats11.py" "$k"
++ done
++ run_one ipa_outer "$P" -u "$F/ipa_bounds11.py" test 0 book0 1 book1
++ stage_subtract
++ stage_graph shellgraph ipa
++ pinned rooms_final "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++   pinned rooms_extended_book "$F/verify_book11.py"
++   pinned rooms_extended_targets "$F/targets11.py"
++ fi
++}
+--- a/laserwork11.sh
++++ b/laserwork11.sh
+@@ -57,6 +57,10 @@
+  run_one laser_pulses "$P" -u "$F/pulse11.py" test 0 1
+  run_one laser_turn "$P" -u "$F/charge11.py" test run
+  run_one laser_evidence "$P" -u "$F/provenance11.py"
++ stage_stencil
++ stage_graph activegraph ros2 bonn laserhold
++ stage_subtract
++ stage_graph shellgraph ros2 bonn laserhold
+  pinned laser_final "$F/dyadic11.py" summary
+  if [[ -f "$O/done/verify_book" ]];then
+    pinned laser_extended_book "$F/verify_book11.py"
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -130,6 +130,7 @@
+ source "$F/math11.sh"
+ source "$F/late11.sh"
+ source "$F/laserwork11.sh"
++source "$F/floorwork11.sh"
+ case "$mode" in
+  data) stage_data;;
+  train) stage_data;stage_train;;
+@@ -144,7 +145,8 @@
+  subcover) stage_data;stage_train;stage_subcover;;
+  jointcover) stage_data;stage_train;stage_jointcover;;
+  lasers) stage_data;stage_train;stage_lasers;;
++ rooms) stage_data;stage_train;stage_rooms;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+-  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;fi;;
++  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;stage_rooms;fi;;
+ esac
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+@@ -82,7 +82,7 @@
+ make_inputs
+ run_one environment "$P" "$F/environment11.py"
+ if [[ "$mode" == build ]]; then exit;fi
+-if [[ "$mode" == api ]];then source "$F/late11.sh";build_latest;exit;fi
++if [[ "$mode" == api ]];then source "$F/late11.sh";source "$F/floorwork11.sh";build_latest;build_room_kernels;exit;fi
+ archives
+ if [[ "$mode" == tests || "$mode" == full || "$mode" == complete || "$mode" == smoke ]]; then
+  for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 test_release11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
+--- /dev/null
++++ b/test_rooms11.py
+@@ -0,0 +1,68 @@
++"""Offline caller tests on solid raster maps, including reversed and rotated input frames."""
++from unittest.mock import patch
++import numpy as np
++import shapely as sh
++from entry11 import World,footprint
++from test_entry11 import refused
++from protocol import SAFE,write,OUT,pin,partition
++from shellgraph11 import attempt
++
++def tests():
++    pin()
++    rng=np.random.default_rng(121460)
++    name=footprint([[-.34,-.24],[.34,-.24],[.34,-.16],[.15,-.16],[.15,.24],[-.34,.24]])
++    rows=[]
++    for j in range(36):
++        pitch=.05
++        cells=rng.random((75,93))<rng.uniform(0.,.8)
++        if j==0:cells[:]=False
++        if j==1:cells[:]=True
++        origin=(*rng.uniform(-4,4,2),rng.uniform(-4,4))
++        left=World(cells,pitch,origin)
++        right=World(cells,pitch,origin,merge_rows=True)
++        probes=np.c_[left._grid.world(np.c_[rng.integers(75,size=128),rng.integers(93,size=128)]),
++                     rng.uniform(-7,7,128)]
++        # Polygon distances can be zero in a filled cell. Also check points
++        # and strict interior misses by directly asking both spatial indices.
++        b=partition(name)[0]
++        x=left._grid.distances(b,probes)
++        y=right._grid.distances(b,probes)
++        error=np.max(np.abs(x-y))
++        assert error<1e-10
++        u=rng.random((65,2))*left._grid.size
++        if cells.any():
++            check=[g._grid.tree.query_nearest(sh.points(u),return_distance=True,all_matches=False)[1]for g in (left,right)]
++            assert np.max(np.abs(check[1]-check[0]))<1.e-10
++        rows.append(dict(case='map',id=j,error=error,cells=cells.sum(),runs=len(right._grid.ij)))
++    refused(World,cells,.05,merge_rows=True,cylinders=True)
++    coarse=World(cells,.6)
++    refused(coarse.replan,name,(12,21),(55,56),strategy='compact_shell16')
++    fine=np.zeros((129,174),bool)
++    fine[32:103,75:94]=True
++    for i,phi in enumerate((0.,.87,-2.43,3.42)):
++        w=World(fine,.05,(.45,-4.,phi),merge_rows=True)
++        a=(45,24);b=(74,145)
++        for k in (16,32):
++            saved=[]
++            for mode in ('compact_demand','compact_shell'):
++                strategy=mode+str(k)
++                x=w.replan(name,a,b,cap_ms=600.,strategy=strategy)
++                assert x.plan is not None and x.stats['success'] and x.stats['lower']>=SAFE
++                assert x.stats['through_return_ms']>=x.stats['backend_with_adapter_ms']>0
++                assert x.stats['guard_code']=='ok'and x.stats['integer_code']==1 and x.stats['audit_ms']>0
++                assert not x.plan.coefficients.flags.writeable
++                saved.append(x.plan.coefficients)
++                rows.append(dict(case='full_route',id=i,strategy=strategy,**x.stats))
++                for ab,ms in (([a,b],1e-10),([a,(46,82)],500.),([a,a],500.)):
++                    z=w.replan(name,*ab,cap_ms=ms,strategy=strategy)
++                    assert not z.stats['success'] and z.plan is None
++            assert np.array_equal(*saved)
++        def veto(g,task,name,k,r,plan):
++            r.update(success=0,wrong=1,reason='test_veto')
++        with patch('entry11.audit_route',veto):
++            result=w.replan(name,a,b,strategy='compact_shell32')
++            assert result.plan is None and result.stats['reason']=='test_veto'
++    write(OUT/'rooms_tests.csv',rows)
++    print('36 rasters, 16 routed, 48 failure / timeout and 4 veto controls')
++
++if __name__=='__main__':tests()

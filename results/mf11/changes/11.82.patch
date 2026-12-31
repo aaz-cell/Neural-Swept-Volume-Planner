@@ -1,0 +1,415 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -89,6 +89,7 @@
+         The time sum is fixed. Use the returned breakpoints, which can differ.
+         archive repeats the full unaccelerated GEOS loop outside the cap.
+         deadline includes GEOS predicates for the same schedules inside the cap.
++        nested proves contiguous groups with a common GEOS time tree.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+@@ -100,11 +101,11 @@
+             raise ValueError('bad time intervals or unwrapped SE(2) poses')
+         g=self._grid
+         sc=(name,q,t,np.empty((0,2)))
+-        if review=='deadline':
++        if review in ('deadline','nested'):
+             from oneclock11 import execute
+             if strategy not in ('gate','base','batch','detour'):
+                 raise ValueError('unknown local strategy')
+-            row,plan=execute(g,sc,name,strategy,cap)
++            row,plan=execute(g,sc,name,strategy,cap,verification='shared' if review=='nested' else 'checked')
+             elapsed=1000*(time.perf_counter()-start)
+             row.update(backend_with_adapter_ms=elapsed,through_return_ms=elapsed,
+                        adapter_overrun_ms=max(0.,elapsed-cap),review=review)
+--- /dev/null
++++ b/inference11.py
+@@ -0,0 +1,93 @@
++"""Extra sensitivity statistics. Do not replace the primary map bootstrap."""
++from stats11 import *
++import itertools
++
++def exact_sign(delta):
++    # Under paired label exchange *by cluster*, condition on the absolute
++    # map effects. Dynamic programming over every possible signed sum.
++    values=np.rint(delta).astype(int)
++    assert np.array_equal(values,delta)
++    u=np.abs(values[values!=0])
++    if not len(u):return 1.
++    dist=np.ones(1)
++    for w in u:
++        w=int(w)
++        other=np.zeros(len(dist)+2*w)
++        other[:len(dist)]+=dist*.5
++        other[-len(dist):]+=dist*.5
++        dist=other
++    assert np.isclose(dist.sum(),1.)
++    x=np.arange(len(dist))-len(dist)//2
++    return min(1.,float(dist[np.abs(x)>=abs(values.sum())].sum()))
++
++def test():
++    rng=np.random.default_rng(118301)
++    for i in range(144):
++        x=rng.integers(-8,9,size=1+i%12)
++        d=abs(x.sum())
++        outcomes=np.asarray(list(itertools.product((-1,1),repeat=len(x))))@x
++        assert np.mean(np.abs(outcomes)>=d)==exact_sign(x)
++    print('144 exact comparisons of cluster sign distributions',flush=True)
++
++PRIMARY={
++    'cross_original':[('solid_cut','solid'),('solid','proxy'),('solid_cut','proxy_cut')],
++    'cross_unseen':[('solid_cut','solid'),('solid','proxy'),('solid_cut','proxy_cut')],
++    'parity_original':[('memo','B2'),('memo','B5'),('memo','C6'),('memo','base')],
++    'sealed_window':[('dual_memo','B2'),('dual_memo','C6'),('dual_memo','dual_base')],
++    'sealed_route':[('bracket','turn')],
++    'boundroute_original':[('axial','multi'),('axial','bracket')],
++    'wave_original':[('bucket','heap'),('bucket','axial')],
++    'wave_unseen':[('bucket','axial')],
++    'wave_sealed':[('bucket','heap'),('bucket','axial')],
++    'common_original':[('gate','B2'),('gate','C6'),('gate','base'),('gate','batch')],
++    'common_sealed':[('gate','B2'),('gate','C6'),('gate','base')],
++    'city_window':[('axial','B2'),('memo','B2'),('axial','memo')],
++    'city_route':[('bucket','heap'),('bucket','axial')],
++    'veto_original':[('checked','nearest')],
++    'together_original':[('shared','checked')],
++    'together_sealed':[('shared','checked')],
++    'oneclock_original':[('gate',b) for b in ('B2','B3','B5','C0','C5','C6','base')],
++    'oneclock_sealed':[('gate',b)for b in ('B2','B5','C6','base')],
++    'oneclock_city':[('gate','B2'),('gate','C6')],
++}
++for topic in ['original','challenge','transfer','holdout']:
++    PRIMARY['risk_'+topic]=[('net'+str(k),b)for k in range(1101,1104)for b in ['full','four']]
++for topic in ['test','public']:
++    PRIMARY['late_'+topic]=[('sel'+str(k),b)for k in range(1101,1104)for b in ['eight','phase']]
++
++def compute(tag,comparisons):
++    src=TABLES/tag/'paired.csv'
++    if not src.exists():raise FileNotFoundError(src)
++    rows=load([tag]);by_method={k[0]:v for k,v in group(rows,'method').items()}
++    out=[]
++    records={(x['method'],x['ref']):x for x in read(src) if x['dataset']=='all'}
++    for k,j in comparisons:
++        x=by_method[k]; y={r['uid']:r for r in by_method[j]}
++        sum_by_map=collections.Counter()
++        for a in x:
++            b=y[a['uid']]
++            sum_by_map[a['dataset'],a['map']]+=int(a['success'])-int(b['success'])
++            assert (a['dataset'],a['map'])==(b['dataset'],b['map'])
++        v=np.asarray(list(sum_by_map.values()),dtype=int)
++        stat=records.get((k,j))
++        if stat is None:stat=paired(x,list(y.values()))
++        assert int(stat['win'])-int(stat['loss'])==v.sum() and int(stat['clusters'])==len(v)
++        k_win=int((v>0).sum());k_loss=int((v<0).sum())
++        lower=lambda metric:float(stat[metric+'_lo']) if stat.get(metric+'_lo') not in (None,'') else np.nan
++        ni=lower('gain')>-.01
++        out.append(dict(tag=tag,cluster_wins=k_win,cluster_losses=k_loss,cluster_ties=len(v)-k_win-k_loss,
++                        cluster_p=exact_sign(v),ni_1pp=int(ni),gain_3pp_lower=int(lower('gain')>=.03),
++                        time_15_lower=int(ni and lower('time_reduction')>=.15),
++                        query_25_lower=int(ni and lower('query_reduction')>=.25 and lower('time_reduction')>=0),**stat))
++    return out
++def run():
++    rows=[r for name,p in PRIMARY.items()for r in compute(name,p)]
++    best=0.
++    for k,row in enumerate(sorted(rows,key=lambda r:r['cluster_p'])):
++        best=max(best,(len(rows)-k)*row['cluster_p'])
++        row['cluster_holm']=min(best,1.)
++    write(TABLES/'cluster_sensitivity.csv',rows)
++    print('cluster checks',len(rows))
++if __name__=='__main__':
++    test()
++    if 'test' not in sys.argv:run()
+--- a/late11.sh
++++ b/late11.sh
+@@ -6,6 +6,7 @@
+  done
+  export MF11_TUBE=axial
+  pinned entry "$F/test_entry11.py"
++ pinned entry_gate "$F/test_oneclock11.py"
+ }
+ stage_measure(){
+  [[ -f "$O/dual_full.csv" && -f "$O/boundwindow_ros2.csv" && -f "$O/boundwindow_original.csv" ]] || {
+@@ -37,7 +38,26 @@
+  pinned late_envelopes "$F/dyadic11.py" summary
+  pinned scan_book "$F/scan_book11.py"
+ }
++stage_veto(){
++ pinned predicate "$F/predicate11.py" test dev checked
++ pinned veto "$F/veto11.py" dev regression original sealed unseen ros2 city
++ pinned nest "$F/nest11.py" test dev
++ pinned together "$F/together11.py" test regression dev original sealed unseen ros2 city
++ pinned oneclock "$F/oneclock11.py" dev original sealed city ros2 rosplus
++ certify_file_groups axial \
++  'dev veto_dev together_dev oneclock_dev' \
++  'original veto_original together_original oneclock_original' \
++  'sealed veto_sealed together_sealed oneclock_sealed' \
++  'ros2 veto_ros2 together_ros2 oneclock_ros2' \
++  'city veto_city together_city oneclock_city' \
++  'unseen veto_unseen together_unseen' \
++  'rosplus oneclock_rosplus'
++ pinned final_audit "$F/dyadic11.py" summary
++}
+ stage_latest(){
+  stage_measure
++ stage_veto
+  pinned late_report "$F/late_report11.py"
++ pinned cluster_tests "$F/inference11.py"
++ pinned frontier_figures "$F/frontier11.py"
+ }
+--- a/late_report11.py
++++ b/late_report11.py
+@@ -5,6 +5,8 @@
+ 
+ SPECS=json.loads((DEFAULT/'common11.json').read_text())
+ TRANSFER=json.loads((DEFAULT/'transfer11.json').read_text())
++CLOCK=json.loads((DEFAULT/'oneclock11.json').read_text())
++K.extend(v for v in 'veto_ms provisional_ms before_veto_ms veto_near_ms veto_hull_ms veto_dense_ms veto_interval_ms veto_dynamic_ms veto_polygons veto_scheduled veto_fallback veto_hull_calls veto_doubt veto_dense_exact veto_interval veto_leaves veto_level'.split() if v not in K)
+ K.extend(v for v in 'slice_ms pre_ms searches pricing mask_words corner_fails flat_path portal_runs stencil_transitions diagonal_tests hypothesis_ms'.split()if v not in K)
+ def suites():
+     a={}
+@@ -27,6 +29,10 @@
+     for prefix,sets in [('flat','fine ros2'),('flat_diag','ros2')]:
+         register(prefix,sets,[('detour','original'),('compress','original'),('expand','compress'),('fixed','compress'),('detour','fixed')])
+     for x in ['window','route']:a['transfer_'+x]=TRANSFER[x+'_comparisons']
++    checks='dev original sealed unseen ros2 city'
++    register('veto',checks,[('checked','nearest')])
++    register('together',checks,[('shared','checked')])
++    register('oneclock','dev original sealed city ros2 rosplus',CLOCK['contrasts']+[['detour','gate'],['detour','B2']])
+     return a
+ 
+ def record(tag,pairs):
+@@ -64,7 +70,6 @@
+     leaderboard=[]
+     for directory in sorted(TABLES.glob('*/summary.csv')):
+         family=directory.parent.name
+-        if not (OUT/f'{family}.csv').is_file():continue
+         f=directory.with_name('frontier.json')
+         if not f.exists():continue
+         for r in read(directory):
+--- /dev/null
++++ b/nest11.py
+@@ -0,0 +1,114 @@
++"""Shared dyadic descendants of the independent adaptive and uniform tests.
++
++This validator receives no planner witnesses or previous proofs. The archived
++MF10 sweeps still run with the original grid, plus directed-rounding and
++hybrid GEOS sweeps. No retrospective label is read by the online functions.
++"""
++from predicate11 import *
++import time
++
++def shared(g,b,c,t):
++    rec=collections.Counter()
++    if (c.shape!=(len(t),6,3) or len(t)==0 or not np.isfinite(c).all() or
++        not np.isfinite(t).all()or t.min()<=0):return 'invalid',rec
++    z=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
++    z[:,:,:2]=g.local(z[:,:,:2])
++    z[:,:,2]-=g.origin[2]
++    if not np.isfinite(z).all():return 'invalid',rec
++    radius=np.linalg.norm(b,axis=1).max()
++    v=5.*np.diff(z,axis=1)
++    # One speed bound per *original* piece, multiplied by its duration.
++    arc=np.max(np.linalg.norm(v[:,:,:2],axis=2)+radius*np.abs(v[:,:,2]),axis=1)
++    first=perf_counter()
++    calls=0
++    for j in range(12):
++        calls+=len(z)
++        mid=HALF@z
++        diff=z-mid[:,None]
++        rad=np.max(np.linalg.norm(diff[:,:,:2],axis=2)+radius*np.abs(diff[:,:,2]),axis=1)
++        # For N=16,64,256,1024 and 2**j<=N a descendant sample is at
++        # most (1/2^(j+1) - 1/(2*N)) of a piece from this midpoint.
++        # The certificate therefore implies the dense test on every
++        # descendant. At j=11 any unresolved uniform stage instead has the
++        # prescribed continuous fallback (adaptive depth <=14).
++        if j<11:rad=np.maximum(rad,arc/(2<<j))
++        keep=needs(g,b,mid,SAFE+PAD+rad,rec)
++        rec['level']=j
++        if not keep.any():
++            rec.update(increment_ms=(perf_counter()-first)*1.e3)
++            rec['leaves']=(calls+len(t))//2
++            return 'ok',rec
++        if calls>30000 or j==11:break
++        z=(HALVES[:,None]@z[None,keep]).reshape(-1,6,3)
++        arc=np.tile(arc[keep],2)
++    # A failed stronger test is not a collision. Allow the full checked
++    # implementation to take over inside the very same deadline.
++    rec.update(increment_ms=(perf_counter()-first)*1.e3)
++    status,other=check(g,b,c,t,'checked')
++    others=other.copy()
++    others.update(rec)
++    others['fallback']=1
++    return status,others
++
++def equal(g,b,c,t):
++    code,x=shared(g,b,c,t)
++    ref=reference(g,b,c,t)
++    assert not(code=='ok' and ref!='ok'),(code,ref,x)
++    return dict(near=ref,shared=code,**x)
++def test():
++    pin()
++    rng=np.random.default_rng(118201)
++    rows=[]
++    for i in range(640):
++        g=Grid(rng.random((17,19))<.052,(.3,.8,1.,1.5)[i%4],rng.normal(size=3),i%2==0).setup()
++        b=partition(['rect','circle','L','U','jackal','long','hook'][i%7])[0]
++        # Uniformly timed near-parallel, stop-turn and high angular sweeps.
++        t=rng.uniform(.18,4.8,1+i%4)
++        c=rng.normal(size=(len(t),6,3))*.04/t[:,None,None]**np.arange(6)[None,:,None]
++        c[:,0,:2]+=g.world(rng.uniform(1,16,(len(t),2)))
++        c[:,0,2]+=rng.normal(0,4,len(t))
++        if i%3==0:
++            c[:,1,2]+=rng.normal(0,13)/t
++        if i%5==0:
++            c[:,3:]=np.array([10,-15,6])[None,:,None]*rng.normal(0,.4,(len(t),1,3))/t[:,None,None]**np.arange(3,6)[None,:,None]
++        rows.append(dict(i=i,**equal(g,b,c,t)))
++    # Sweep collides exactly halfway through, with two clear endpoints.
++    b=partition('long')[0]
++    a=np.zeros((16,16),bool);a[8,8]=True;g=Grid(a,.2).setup()
++    c=np.zeros((1,6,3));c[0,0]=[1.1,1.7,-np.pi/2];c[0,1]=[0.,0.,np.pi]
++    assert min(g.distances(b,basis(np.array([0.,1.]))@c[0]))>SAFE
++    assert shared(g,b,c,np.ones(1))[0]!='ok'
++    write(OUT/'nest_tests.csv',rows)
++    print(collections.Counter((r['near'],r['shared'])for r in rows))
++def compare(g,b,c,t):
++    z,u=shared(g,b,c,t)
++    k,v=check(g,b,c,t,'checked')
++    return z,k,u,v
++def benchmark():
++    from clock11 import dataset
++    pin();tag='batch_dev'
++    accepted=group([r for r in read(OUT/(tag+'.csv')) if int(r['success']) and r['method']=='gate'],'archive')
++    rng=np.random.default_rng(118202)
++    out=[]
++    for i,g,items in dataset('dev'):
++        lab=f'accepted_{i}.npz'
++        if (lab,) not in accepted:continue
++        with np.load(OUT/tag/lab,allow_pickle=False)as s:
++            for r in accepted[(lab,)]:
++                k=r['record'];c,t=s[k+'_c'],s[k+'_t']
++                assert r['coef_sha']==hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                b=partition(r['name'])[0]
++                for fn in rng.permutation(['checked','shared']):
++                    tic=perf_counter()
++                    status,v=shared(g,b,c,t) if fn=='shared'else check(g,b,c,t,'checked')
++                    dt=1.e3*(perf_counter()-tic)
++                    out.append(dict(uid=r['uid'],method=fn,dataset=r['dataset'],name=r['name'],state=status,ms=dt,**v))
++    write(OUT/'nest_dev.csv',out)
++    for (m,),v in group(out,'method').items():
++        print(m,len(v),collections.Counter((r['state'],r.get('fallback',0))for r in v),
++           np.mean([r['ms']for r in v]),np.percentile([r['ms']for r in v],95),np.mean([r['polygons']for r in v]))
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':test()
++        elif op=='dev':benchmark()
++        else:raise ValueError(op)
+--- a/oneclock11.py
++++ b/oneclock11.py
+@@ -10,7 +10,7 @@
+ import sys
+ SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
+ 
+-def execute(g,sc,name,method,cap):
++def execute(g,sc,name,method,cap,*,verification='checked'):
+     """Every method receives exactly one call of the same geometry pipeline."""
+     start=now()
+     shape,poses,seconds,points=sc
+@@ -28,7 +28,7 @@
+         r,p=common(g,task,name,method,cap)
+     r.update(before_veto_ms=ms(start),provisional=int(p is not None))
+     if p is not None:
+-        p=finish(g,task,name,r,p,'checked')
++        p=finish(g,task,name,r,p,verification)
+         if p is not None:
+             p.coefficients.setflags(write=False)
+             p.durations.setflags(write=False)
+--- /dev/null
++++ b/together11.py
+@@ -0,0 +1,73 @@
++"""11.82. Isolate a shared time tree in the all-gates timing protocol."""
++from oneclock11 import *
++from nest11 import shared
++from protocol import *
++from unittest.mock import patch
++
++def call(g,sc,name,method,cap):
++    return execute(g,sc,name,'gate',cap,verification=method)
++
++def integration():
++    from entry11 import footprint,World
++    name=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    a=np.zeros((14,18),bool);a[7,8]=True
++    world=World(a,1.)
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9);t=np.full(8,2.6)
++    def run():
++        return world.repair(name,q,t,cap_ms=500.,review='nested')
++    with patch('nest11.shared',return_value=('unresolved',{})):
++        ref=run()
++        assert ref.plan is None and ref.stats['reason']=='veto_unresolved'
++    passed=run()
++    assert passed.plan is not None and passed.stats['veto_code']=='ok' and passed.stats['veto_polygons']>0
++    print('Nested refusal and positive controls passed.')
++
++def study(split):
++    names=['checked','shared']
++    paired11.compare('together_'+split,split,False,names,35.,118203,call,control,
++        stamp=dict(subject='gate',inside=['continuous','dense','integer','GEOS','hybrid'],legacy_replayed=True),
++        **({'population':SPEC['counts'][split]} if split in SPEC['counts']else {}))
++
++def regression():
++    from fused11 import problems
++    pin()
++    known=group([r for r in read(OUT/'dual_full.csv')if int(r['success'])],'archive')
++    out=[]
++    for i,job in enumerate(old.spec()):
++        fn=OUT/'shared_replay'/f'replay_{i}.csv'
++        if not fn.exists():
++            g,tasks=problems(job)
++            b=partition(job[2])[0]
++            plans=[(key(m),'initial',coeff(sc[1],sc[2]),sc[2])for m,sc in tasks if sc is not None]
++            label=f'accepted_{i}.npz'
++            with np.load(OUT/'dual_full'/label,allow_pickle=False)as data:
++                for r in known[label,]:
++                    k=r['record']
++                    c,t=data[k+'_c'],data[k+'_t']
++                    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++                    plans.append((r['uid'],r['method'],c,t))
++            part=[]
++            for u,method,c,t in plans:
++                status,rec=shared(g,b,c,t)
++                if method=='initial' and status=='ok':
++                    assert certify(g,b,c,t)[0]=='ok'
++                    old.audit_grid(g,b,c,t)
++                part.append(dict(uid=u,method=method,code=status,**rec))
++            if part:write(fn,part)
++        if fn.exists():out+=read(fn)
++    refs={(r['uid'],r['method']):r['code']for r in read(OUT/'veto_regression.csv')}
++    d=collections.Counter()
++    assert len(refs)==len(out)
++    for r in out:
++        k=refs.pop((r['uid'],r['method']))
++        d[k,r['code']]+=1
++        if k!='ok':assert r['code']!='ok'
++    assert not refs
++    print('Shared verification',d,sum(int(x.get('fallback')or 0)for x in out))
++    write(OUT/'shared_replay.csv',out)
++
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':integration()
++        elif k=='regression':regression()
++        else:study(k)
+--- a/veto11.py
++++ b/veto11.py
+@@ -16,7 +16,11 @@
+     r['veto_dynamic_ms']=ms(tic)
+     b=partition(name)[0]
+     tic=now()
+-    state,checks=geos(g,b,c,t,method)
++    if method=='shared':
++        from nest11 import shared
++        state,checks=shared(g,b,c,t)
++    else:
++        state,checks=geos(g,b,c,t,method)
+     r.update(veto_near_ms=ms(tic),**{'veto_'+k:v for k,v in checks.items()})
+     if state!='ok':return state,r
+     tic=now()

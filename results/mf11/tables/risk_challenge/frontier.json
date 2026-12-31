@@ -1,0 +1,24 @@
+{
+  "rate_mean": [
+    "four",
+    "full",
+    "net1102",
+    "net1103",
+    "rule"
+  ],
+  "rate_mean_p95_audit": [
+    "depth",
+    "four",
+    "full",
+    "net1102",
+    "net1103",
+    "rule"
+  ],
+  "rate_with_audit": [
+    "depth",
+    "four",
+    "full",
+    "random",
+    "rule"
+  ]
+}

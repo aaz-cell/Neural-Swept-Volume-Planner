@@ -1,0 +1,242 @@
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -24,7 +24,7 @@
+     return dict(tag=name,pin=old,replica_pin=new,protocol=sha(p[0]),replica_protocol=sha(p[1]))
+ 
+ def same_inputs(a,b):
+-    for rel in ('maps2/tasks.csv','maps2/maps.csv','junction/tasks.csv','city/tasks.csv','transfer/manifest.csv',
++    for rel in ('maps2/tasks.csv','maps2/maps.csv','junction/tasks.csv','mf9_replay_manifest.csv','city/tasks.csv','transfer/manifest.csv',
+                 'exclusions_original.csv','exclusions_sealed.csv','exclusions_unseen.csv',
+                 'exclusions_maps2.csv','closure.csv'):
+         aa=table(a/rel)
+@@ -60,7 +60,7 @@
+     tags=sorted(manifests(OUT))
+     paired=[s for tag in tags if (s:=same_design(OUT,w,tag))]
+     write(root/'agreements.csv',paired)
+-    keys=tags+['eval_independent','eval_shapes','eval_test','eval_confirm','extra_confirm',
++    keys=tags+['historic_6100','eval_independent','eval_shapes','eval_test','eval_confirm','extra_confirm',
+                'cross_original','cross_unseen','risk_original','risk_challenge','risk_holdout',
+                'risk_transfer','late_public','late_test']
+     repeat.check(w,sorted(set(keys)))
+--- /dev/null
++++ b/historical_points11.py
+@@ -0,0 +1,100 @@
++"""Full MF9 synthetic regression, kept separate from all new splits.
++
++Uses identifiers and counts from MF9, not its reported timing or outcomes.
++For the space/scale variants compare shapes, not only generator seeds.
++"""
++from collections import Counter
++import csv
++import hashlib
++import json
++from pathlib import Path
++import sys
++
++from protocol import OUT,sha,read,write,partition,pin
++from trial11 import PLAN,scene_hash,check_lock,startup
++from core9 import counts,scene
++import synthetic11
++
++D=json.loads(Path(__file__).with_name('points9.json').read_text())
++lock=OUT/'mf9_replay_manifest.csv'
++tag=D['tag']
++split=D['split']
++methods=PLAN['synthetic']
++
++def cases():
++    """Use the split/ID keys in the original trial, including unsolved cases."""
++    if sha(D['file'])!=D['sha256']:
++        raise ValueError('MF9 original index has changed')
++    trials={}
++    fields=('split','id','seed','n','name','obstacles','status')
++    with open(D['file'],newline='')as f:
++        for row in csv.DictReader(f):
++            ident=(row['split'],int(row['id'])-D['offset'])
++            meta={k:row[k] for k in fields}
++            if meta!=trials.setdefault(ident,meta):
++                raise ValueError(('inconsistent identity',ident))
++    assert set(trials)=={(s,i) for s,n in counts.items()for i in range(n)}
++    assert len(trials)==D['count']
++    return [trials[k]for k in sorted(trials)]
++
++def generate(v):
++    sc,m=scene(v['split'],int(v['id'])-D['offset'],D['offset'])
++    name,q,t,o=sc
++    if (str(m['seed'])!=v['seed']or m['split']!=v['split']or v['name']!=name or
++            int(v['n'])!=len(t)or (v['obstacles']and int(v['obstacles'])!=len(o))):
++        raise ValueError((v,m,name,len(t),len(o)))
++    return sc,m
++
++def freeze():
++    pin()
++    check_lock()
++    rows=[]
++    for i,v in enumerate(cases()):
++        sc,m=generate(v)
++        name,q,t,o=sc
++        rows.append(dict(**v,uid=f'{split}.{i}',points=len(o),sha256=scene_hash(sc),
++                         shape=hashlib.sha256(partition(name)[0].tobytes()).hexdigest(),
++                         unique=hashlib.sha256(q.tobytes()+o.tobytes()+name.encode()).hexdigest()))
++        if i%500==0:print(i,v['split'],flush=True)
++    newhash={v['unique']for v in rows}
++    manifest=[OUT/'band_data'/(k+'.csv')for k in ('train','val')]+[
++               OUT/(k+'_manifest.csv')for k in PLAN['split_counts']]
++    for p in manifest:
++        if {v['unique']for v in read(p)}&newhash:
++            raise ValueError(('overlap',p))
++    if lock.exists():
++        assert [{k:str(v)for k,v in r.items()}for r in rows]==read(lock)
++    else:
++        write(lock,rows)
++    print('confirmed IDs',Counter(v['split']for v in rows),len(newhash),sha(lock),flush=True)
++
++def run():
++    startup(methods)
++    check_lock()
++    manifest=read(lock)
++    expected=cases()
++    assert len(manifest)==len(expected)
++    mapping={v['uid']:v for v in manifest}
++    def job(i):
++        v=manifest[i]
++        assert all(v[k]==x for k,x in expected[i].items())
++        sc,m=generate(v)
++        if scene_hash(sc)!=v['sha256']:
++            raise RuntimeError(('different input',i))
++        return sc,m
++    data=synthetic11.run(tag,methods,split,D['count'],cap=PLAN['main_time_ms'],
++                         steps=PLAN['step_limit'],provider=job)
++    for row in data:
++        task=mapping[row['uid']]
++        assert row['name']==task['name']and row['seed']==task['seed']and row['dataset']==task['split']
++        assert bool(row.get('coef_sha'))==bool(int(row['success']))
++    print('verified rows',len(data),flush=True)
++
++def report():
++    from evidence11 import evidence
++    # Independent scenes, with the same paired CI as for point-set transfer.
++    evidence(tag,[tag],D['contrasts'])
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'freeze':freeze,'run':run,'report':report}[op]()
+--- a/late11.sh
++++ b/late11.sh
+@@ -64,6 +64,8 @@
+  pinned junction "$F/junction11.py" run report
+  pinned uniform "$F/uniform11.py" run report
+  pinned resource_check "$F/resource11.py" check
++ pinned point9_inputs "$F/historical_points11.py" freeze
++ pinned point9_work "$F/historical_points11.py" run report
+  pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
+   'original uniform_original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+--- a/pack11.py
++++ b/pack11.py
+@@ -43,7 +43,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for key in ("oneclock_original","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window",
++    for key in ("oneclock_original","uniform_original","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- /dev/null
++++ b/points9.json
+@@ -0,0 +1,48 @@
++{
++  "version": "11.93",
++  "tag": "historic_6100",
++  "split": "mf9",
++  "count": 6100,
++  "offset": 10000000,
++  "file": "results/mf9/main.csv",
++  "sha256": "c8ddded21c3b9a04c9f14ab64d636d96fee1fd4e88fd163eadd74e16ee4d195d",
++  "config": "Methods and budgets are taken unchanged from final11.json (synthetic). Paired 35 ms 8 steps. The old table supplies identifiers only. Never replace the independent test, transfer point claims to grids, or use these outcomes to select a model.",
++  "contrasts": [
++    [
++      "fast_bandcoarse-2",
++      "B2"
++    ],
++    [
++      "fast_bandcoarse-2",
++      "B3"
++    ],
++    [
++      "fast_bandcoarse-2",
++      "B5"
++    ],
++    [
++      "fast_bandcoarse-2",
++      "C6"
++    ],
++    [
++      "fast_bandcoarse-2",
++      "fast_base"
++    ],
++    [
++      "fast_policy1-1101",
++      "fast_bandcoarse-2"
++    ],
++    [
++      "fast_policy1-1102",
++      "fast_bandcoarse-2"
++    ],
++    [
++      "fast_policy1-1103",
++      "fast_bandcoarse-2"
++    ],
++    [
++      "fast_policy1-1101",
++      "fast_bandhand-2"
++    ]
++  ]
++}
+--- a/reader11.py
++++ b/reader11.py
+@@ -150,6 +150,9 @@
+     if preview:
+         blocks=[("oneclock_dev","开发组  ·  界面自测","gate B2",327,GATE),SETS[2],SETS[8],SETS[10]]
+     else:
++        if (out/"historic_6100.csv").is_file():
++            blocks.append(("historic_6100","合成  ·  MF9 全量回测","fast_bandcoarse-2 B5",6100,
++                           "点场景 35 ms · 原始 MF9 任务编号 · 仅作回测，独立组另列"))
+         if (out/"uniform_original.csv").is_file():
+             blocks.append(("uniform_original","复测  ·  全部基线共享覆盖树","gate B2",3050,
+                            GATE+" · 验证均采用共享时间分割，原始主表另列"))
+--- a/synthetic11.py
++++ b/synthetic11.py
+@@ -6,7 +6,7 @@
+  if split=='test':return legacy.sample('test',i)
+  sp=SPLITS[i%len(SPLITS)] if split!='shapes' else ['Scale','Polygon'][i%2]
+  return legacy.scene(sp,i,OFFSETS[split])
+-def run(tag,methods,split='dev',count=200,**kw):
++def run(tag,methods,split='dev',count=200,*,provider=None,**kw):
+  cpu=pin()
+  if set(methods)&set(BASES):legacy.warm();legacy.pin()
+  table=OUT/tag;table.mkdir(exist_ok=True,parents=True)
+@@ -21,13 +21,19 @@
+   if not dest.exists():
+    result=[]
+    for i in range(j,min(j+20,count)):
+-    sc,m=synth(split,i)
++    sc,m=synth(split,i) if provider is None else provider(i)
+     if not warm:
+      for cf in confs.values():repair(None,sc,cf)
+      warm=True
+     for meth in np.random.default_rng(i+24110).permutation(methods):
+-     if meth in BASES:r,_=baseline(None,sc,str(meth),kw.get('cap',35),kw.get('steps',8),kw.get('quota',np.inf))
+-     else:r,_=repair(None,sc,confs[meth])
++     if meth in BASES:r,c=baseline(None,sc,str(meth),kw.get('cap',35),kw.get('steps',8),kw.get('quota',np.inf))
++     else:r,c=repair(None,sc,confs[meth])
++     if provider is not None:
++      assert (c is not None)==bool(r['success'])
++      if c is not None:
++       assert r.get('audit_ms',0.)>0. and not r.get('wrong') and r['ms']<=kw.get('cap',35.)
++       assert c.shape==(len(sc[2]),6,3) and np.isfinite(c).all()
++       r.update(coef_sha=hashlib.sha256(c.tobytes()+sc[2].tobytes()).hexdigest())
+      result.append(dict(uid=f'{split}.{i}',dataset=m['split'],map=i,name=sc[0],seed=m['seed'],method=str(meth),**r))
+    write(dest,result)
+   rows.extend(read(dest))

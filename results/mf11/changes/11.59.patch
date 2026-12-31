@@ -1,0 +1,221 @@
+--- a/angle11.cpp
++++ b/angle11.cpp
+@@ -97,25 +97,40 @@
+  }
+  // 0=fixed, 1=union of heading projections, 2=full graph.
+  // Quantized cost units: cardinal 12, diagonal 17. Consistent octile
+- // potential plus unavoidable turns; each insertion is <= 34 keys ahead.
++ // potential plus unavoidable turns. Entries are at most 2*max(17,rotcost)
++ // ahead, strictly less than 64. Discard stale entries when their node is closed.
++ template<bool Heap=false>
+  int astar(int src,int dst,Path& path,int kind){
+    const int states=area*(kind==2?8:1);
+    path.clear();
+    std::vector<int> parent(states,-1),distance(states,INF);
+    std::vector<unsigned char> closed(states);
+    std::array<std::vector<int>,ring> buckets;
++   std::priority_queue<std::array<int,3>> heap;
++   int serial=0;
++   auto enqueue=[&](int key,int v){
++     if constexpr (Heap) heap.push({-key,serial++,v});
++     else buckets[key%ring].push_back(v);
++   };
+    int gx=dst%nc,gy=dst/nc;
+    auto h=[&](int x,int y,int a) {
+      int u=std::abs(x-gx),v=std::abs(y-gy);
+      return std::max(u,v)*12+std::min(u,v)*5+rotcost*std::min(a,8-a);
+    };
+    int f=h(src%nc,src/nc,0),open=1;
+-   buckets[f%ring].push_back(src);distance[src]=0;
++   enqueue(f,src);distance[src]=0;
+    int touched=0;
+    while(open){
+-    auto &bucket=buckets[f%ring];
+-    if(bucket.empty()){++f;continue;}
+-    int v=bucket.back();bucket.pop_back();--open;
++    int v;
++    if constexpr (Heap) {
++     f=-heap.top()[0];v=heap.top()[2];
++     heap.pop();
++    } else {
++     auto &bucket=buckets[f%ring];
++     if(bucket.empty()){++f;continue;}
++     v=bucket.back();bucket.pop_back();
++    }
++    --open;
+     if(closed[v])continue;
+     int u=v%area,a=v/area,x=u%nc,y=u/nc;
+     if(distance[v]+h(x,y,a)!=f)return -3;
+@@ -144,7 +159,7 @@
+      if(!(kind==1?possible(u,j):legal(u,a,j)))continue;
+      int key=g+h(xx,yy,b);
+      if(key<f||key>=f+ring)return -3;
+-     parent[w]=v;distance[w]=g;buckets[key%ring].push_back(w);++open;
++     parent[w]=v;distance[w]=g;enqueue(key,w);++open;
+     }
+    }
+    return 0;
+@@ -153,8 +168,8 @@
+   if(!use_stencils||rotcost<=0||2*rotcost>=ring)return -2;
+   int result=0;
+   Path path;
+-  if(mode==0||mode==1){
+-    result=astar(src,dst,path,0);if(result>0)first=1;
++  if(mode==0||mode==1||mode==4){
++    result=mode==4?astar<true>(src,dst,path,0):astar(src,dst,path,0);if(result>0)first=1;
+   }
+   if(result==0&&(mode==1||mode==2)){
+     result=astar(src,dst,path,1);
+@@ -162,7 +177,7 @@
+     if(orient(path))lifted=1;
+     else {++retries;result=0;}
+   }
+-  if(!result)result=astar(src,dst,path,2);
++  if(!result)result=mode==4?astar<true>(src,dst,path,2):astar(src,dst,path,2);
+   if(result<=0)return result;
+   if(int(path.size())>capacity)return -2;
+   int cost=0;
+@@ -188,7 +203,7 @@
+  if(!s || s->discs || s->r<.4 || s->radius+safe+1.e-6>=1.5*s->r||
+     s->rows<=0||s->cols<=0||double(s->rows)*s->cols>6.e6||
+     sy<0||gy<0||sy>=s->rows||gy>=s->rows||sx<0||gx<0||sx>=s->cols||gx>=s->cols||
+-    mode<0||mode>3)return -2;
++    mode<0||mode>4)return -2;
+  AngleWave h(*s,sec);
+  int r=h.route(sy*s->cols+sx,gy*s->cols+gx,mode,out,capacity,info);
+  info[0]=h.expanded;info[1]=h.tested;info[2]=h.prepriced;info[3]=h.first;
+--- a/angle11.py
++++ b/angle11.py
+@@ -18,7 +18,7 @@
+ 
+ def graph(s,task,kind,cap):
+     p=np.empty((65536,3));values=np.zeros(len(KEYS))
+-    code=engine(s.handle,*task[1],*task[2],MODES.index(kind),ptr(p),len(p),max(0.,cap*.001),ptr(values))
++    code=engine(s.handle,*task[1],*task[2],(MODES+['heap']).index(kind),ptr(p),len(p),max(0.,cap*.001),ptr(values))
+     if code==-3:raise RuntimeError('inconsistent cost bucket or lift')
+     return code,p[:code].copy() if code>0 else None,dict(zip(KEYS,map(int,values)))
+ 
+--- a/paired11.py
++++ b/paired11.py
+@@ -4,7 +4,7 @@
+ from protocol import *
+ from route_clock11 import cases
+ 
+-def compare(tag,split,route,methods,cap,seed,measure,audit,*,stamp=None):
++def compare(tag,split,route,methods,cap,seed,measure,audit,*,stamp=None,source=None,population=None):
+     cpu=pin();check_lock()
+     root=OUT/tag
+     settings=dict(split=split,route=route,methods=list(methods),cap=cap,seed=seed,cpu=cpu,spec=stamp)
+@@ -13,7 +13,8 @@
+     else:dump(config,settings)
+     warmed=False
+     out=[]
+-    for i,g,items in (cases(split) if route else dataset(split)):
++    inputs=source() if source is not None else (cases(split) if route else dataset(split))
++    for i,g,items in inputs:
+         f=root/f'trial_{i}.csv';z=root/f'accepted_{i}.npz'
+         if not f.is_file() or not z.is_file():
+             part=[];data={}
+@@ -48,7 +49,8 @@
+         if i%20==0 or i>=300:print(tag,i,len(out),flush=True)
+     use=[r for r in out if not route or r['front']!='endpoint']
+     totals=dict(dev=361,original=3295,unseen=975,sealed=2129)if route else dict(dev=327,original=3050,unseen=833,sealed=2098,ros2=169)
+-    assert len(use)==len(methods)*totals[split]==len({(r['method'],r['uid'])for r in use})
++    if population is None:population=totals[split]
++    assert len(use)==len(methods)*population==len({(r['method'],r['uid'])for r in use})
+     write(OUT/(tag+'.csv'),out)
+     for (k,),rows in group(use,'method').items():
+         x=[float(r['ms'])for r in rows]
+--- /dev/null
++++ b/wave11.json
+@@ -0,0 +1,14 @@
++{
++ "version":"11.59",
++ "seed":115903,
++ "budget_ms":500,
++ "methods":{
++  "dev":["axial","heap","bucket","lift"],
++  "original":["axial","heap","bucket","lift","hybrid"],
++  "unseen":["axial","bucket","lift"],
++  "sealed":["axial","heap","bucket","lift"],
++  "ros2":["axial","hybrid"]
++ },
++ "anchors":{"primary":"bucket","control":"heap","previous":"axial"},
++ "note":"Identical graph, masks, f and tie keys for heap/bucket. Hybrid uses fine16 only on maps with cell width below .4m. Same physical geometry and all-pose verification. Total deadline from endpoints. Replays are vetoes only."
++}
+--- /dev/null
++++ b/wave11.py
+@@ -0,0 +1,73 @@
++"""Isolate the contribution of the queue. Keep the exact same directed edges,
++heuristic, cost and tie order. Test the approximation to the search metric
++independently of the new interval checker's effectiveness.
++"""
++from angle11 import *
++from angle11 import _map
++import raster11
++from portfolio11 import iterator
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def evaluate(g,task,name,kind,cap):
++    if kind!='hybrid' or g.r>=.4 or g.discs:
++        return measure(g,task,name,kind if kind!='hybrid' else 'bucket',cap)
++    start=now()
++    _map(g)
++    if np.array_equal(task[1],task[2]):
++        return dict(success=0,reason='zero_length',ms=ms(start),queries=0,audit_ms=0.,wrong=0),None
++    sol={}
++    r=raster11.plan(AxialMap(g),task,name,'fine16',cap,sol)
++    r.update(integer_ms=r['audit_ms'],independent_inside=r['audit_ms'],audit_ms=0.,selected='fine16',eligible=0)
++    plan=None
++    if r['success']:
++        assert r['integer_code']==1 and r['integer_ms']>0 and r['wrong']==0 and r['lower']>=SAFE
++        c,t=sol['c'],sol['t']
++        status,bounds=limits(c,t)
++        if (status==1).all():
++            r.update(derivative_upper=bounds[:,1].max())
++            plan=Plan(c,t)
++        else:r.update(success=0,reason='continuous_limits')
++    elapsed=ms(start)
++    if elapsed>cap:r.update(success=0,reason='timeout');plan=None
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    return r,plan
++
++def test():
++    pin()
++    rng=np.random.default_rng(115904)
++    rows=[]
++    for i in range(512):
++        h,w=map(int,rng.integers(9,105,2))
++        obs=rng.random((h,w))<rng.uniform(.005,.46)
++        task=(i,[1,2],[h-3,w-2],0.)
++        obs[:4,:4]=False;obs[-4:,-4:]=False
++        name=('rect','U','L','long','hook','circle','jackal')[i%7]
++        g=Grid(obs,[.62,1.,1.15][i//7%3],[rng.uniform(-40,40),2.6,rng.uniform(-8,8)]).setup()
++        b=partition(name)[0];s=Solid(b,g,gate=2)
++        code,curve,info=graph(s,task,'bucket',20000.)
++        alt,c,q=graph(Solid(b,g,gate=2),task,'heap',20000.)
++        assert code>=0 and code==alt and np.array_equal(curve,c) and info==q,(i,code,alt,info,q)
++        if i<32:
++            # Use compact subsets for the explicit Dijkstra checks in angle11.test.
++            assert info['expanded']>=0 and info['price']>=0
++        rows.append(dict(index=i,shape=name,rows=h,cols=w,vertices=code,**info))
++    write(OUT/'wave_tests.csv',rows)
++    print(len(rows),'independent finite graphs',sum(r['vertices']>0 for r in rows),'paths, all identical')
++def run(split):
++    ext={'source':lambda:iterator('ros2'),'population':339} if split=='ros2' else {}
++    name='wave_'+split
++    paired11.compare(name,split,True,SPEC['methods'][split],SPEC['budget_ms'],SPEC['seed'],
++                     evaluate,audit_route,stamp=SPEC,**ext)
++    data=read(OUT/(name+'.csv'))
++    if 'heap' in SPEC['methods'][split]:
++        common=0
++        for rows in group(data,'uid').values():
++            a,b=[next(r for r in rows if r['method']==key) for key in ('heap','bucket')]
++            if 'timeout' in (a['reason'],b['reason']):continue
++            assert (a['reason'],a['coef_sha'])==(b['reason'],b['coef_sha']),(a['uid'],a['reason'],b['reason'])
++            if int(a['success']):common+=1
++        print('identical confirmed trajectories when both completed',common)
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        else:run(k)

@@ -1,0 +1,14 @@
+{
+  "clock": "oneclock_original/gate. Independent GEOS and interval checks in 35 ms. Archival replay separate and veto-only.",
+  "learning": "The reference is the same full eight-step solver. All three seeds are shown separately. The two synthetic groups do not certify performance on public maps. Intervals are marginal, not simultaneous.",
+  "safety": {
+    "audited": 639778,
+    "distinct": 102282,
+    "evidence": "verify_book11.py requires archived set = strict successes = positive integer certificates",
+    "goal": [
+      13,
+      14
+    ],
+    "refused_flags": 61
+  }
+}

@@ -1,0 +1,390 @@
+--- /dev/null
++++ b/boxtrial11.py
+@@ -0,0 +1,46 @@
++"""All methods share one cap and the full independent checks. No extra attempt."""
++import sys
++import junction11 as j
++from sweepbox11 import boxes
++
++SPEC=dict(version="11.95",protocol=j.sha(j.config),tag='junction_boxes',population=1137,
++          methods=['gate','swing','gate_box','centred_box','swing_box','B2_box','C6_box'],
++          contrasts=[['swing_box','swing'],['gate_box','gate'],['swing_box','gate_box'],
++                     ['swing_box','centred_box'],['centred_box','gate_box'],
++                     ['swing_box','B2_box'],['swing_box','C6_box']],
++          cap=35,seed=119501,scope="Diagnostic even-2 repeated queries. Only the GEOS traversal changes for box suffix.")
++
++def execute(g,sc,name,m,cap):
++    key=m.removesuffix('_box')
++    return j.oneclock11.execute(g,sc,name,key,cap,backend=j.backend,
++                    verification='shared' if m==key else 'boxes')
++
++def run(s=SPEC,source=j.stream,split='junction'):
++    j.startup([k.removesuffix('_box') for k in s['methods']])
++    j.paired11.compare(s['tag'],split,False,s['methods'],s['cap'],s['seed'],execute,
++                     j.oneclock11.control,stamp=s,source=source,population=s['population'])
++def report(s=SPEC):
++    from late_report11 import record
++    import inference11
++    record(s['tag'],s['contrasts'])
++    tests=inference11.compute(s['tag'],s['contrasts'])
++    largest=0.
++    for i,r in enumerate(sorted(tests,key=lambda s:s['cluster_p'])):
++        largest=max(largest,r['cluster_p']*(len(tests)-i))
++        r['cluster_holm']=min(1.,largest)
++    j.write(j.OUT/'tables'/s['tag']/'map_signs.csv',tests)
++    v=[]
++    for k,part in j.group(j.read(j.OUT/(s['tag']+'.csv')),'method','dataset','name').items():
++        m,d,n=k
++        r=[x for x in part if x.get('junction_result')]
++        ok=sum(int(x['success'])for x in part)
++        v.append(dict(method=m,dataset=d,name=n,n=len(part),ok=ok,eligible=len(r),
++                added=sum(int(x['success'])for x in r),
++                accepted_shifts=sum(int(x['success']) for x in r if int(x.get('junction_shifts')or 0)>0),
++                deadline=sum(x['reason']=='timeout'for x in part),
++                intervals=sum(int(x.get('veto_box_count')or 0)for x in part),
++                excluded=sum(int(x.get('veto_box_excluded')or 0)for x in part)))
++    j.write(j.OUT/s['tag']/'subgroups.csv',v)
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'run':run,'report':report}[op]()
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='junction3':
++        from transferturn11 import stream
++        yield from stream()
++        return
+     if split=='junction':
+         from junction11 import stream
+         yield from stream()
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -24,7 +24,7 @@
+     return dict(tag=name,pin=old,replica_pin=new,protocol=sha(p[0]),replica_protocol=sha(p[1]))
+ 
+ def same_inputs(a,b):
+-    for rel in ('maps2/tasks.csv','maps2/maps.csv','junction/tasks.csv','mf9_replay_manifest.csv','city/tasks.csv','transfer/manifest.csv',
++    for rel in ('maps2/tasks.csv','maps2/maps.csv','junction/tasks.csv','junction3/tasks.csv','mf9_replay_manifest.csv','city/tasks.csv','transfer/manifest.csv',
+                 'exclusions_original.csv','exclusions_sealed.csv','exclusions_unseen.csv',
+                 'exclusions_maps2.csv','closure.csv'):
+         aa=table(a/rel)
+--- a/junction11.py
++++ b/junction11.py
+@@ -33,9 +33,11 @@
+     bodies[key]=hashlib.sha256(p.tobytes()).hexdigest()
+     return bodies
+ 
+-def queries(file):
++def queries(file, issue=2):
++    if issue not in (2,3):raise ValueError('unsupported scenario file')
+     g,previous=maps2.read_grid(file)
+-    path='scen-even/'+file[:-4]+'-even-2.scen'
++    if issue==3:previous+=queries(file,2)[1]
++    path='scen-even/'+file[:-4]+f'-even-{issue}.scen'
+     with zipfile.ZipFile(maps2.source/'mapf-scen-even.zip')as z:
+         lines=z.read(path).decode().splitlines()
+     assert lines[0].strip()=='version 1'
+@@ -61,8 +63,8 @@
+ def maps():
+     return [r for r in read(maps2.root/'maps.csv')if r['family']in design['families']]
+ 
+-def cache(one):
+-    g,cases=queries(one['file'])
++def cache(one,root=root,config=config,issue=2):
++    g,cases=queries(one['file'],issue)
+     file=one['file']
+     assert maps2.fingerprint(g.a)==one['bitmap']
+     path=root/(file+'.npz')
+@@ -78,7 +80,7 @@
+             r.pop('front_ms',None)
+             idx=len(rows)
+             r.update(id=idx,scenario_row=t[0],dataset=one['family'],map=file,name=name,
+-                    uid=f"even2.{file}.{t[0]}.{name}",corridor=int(file[:-4].split('-')[-1]))
++                    uid=f"even{issue}.{file}.{t[0]}.{name}",corridor=int(file[:-4].split('-')[-1]))
+             assert (r['front']=='repair')==(sc is not None)
+             if sc is not None:
+                 r.update(scene_sha=scene_hash(sc))
+@@ -89,29 +91,29 @@
+     atomic(path,d.getvalue());write(csv,rows)
+     return read(csv)
+ 
+-def identity():
++def identity(root=root,config=config):
+     return dict(design=sha(config),shapes=shapes(),tasks=sha(root/'tasks.csv'),
+                source=sha(maps2.root/'tasks.csv'),caches={p.name:sha(p)for p in sorted(root.glob('*.npz'))})
+ 
+-def freeze():
++def freeze(root=root,config=config,issue=2):
+     maps2.fetch()
+     assert maps2.settings()==json.loads((maps2.root/'lock.json').read_text())
+     shapes()
+-    trials=[r for m in maps()for r in cache(m)]
++    trials=[r for m in maps()for r in cache(m,root,config,issue)]
+     assert len(trials)==len({x['uid']for x in trials})
+     if not (root/'lock.json').exists():
+         write(root/'tasks.csv',trials)
+-        dump(root/'lock.json',identity())
+-    assert identity()==json.loads((root/'lock.json').read_text())and read(root/'tasks.csv')==trials
++        dump(root/'lock.json',identity(root,config))
++    assert identity(root,config)==json.loads((root/'lock.json').read_text())and read(root/'tasks.csv')==trials
+     print(sha(root/'tasks.csv'),len(trials),collections.Counter((x['dataset'],x['front'])for x in trials))
+ 
+-def stream():
+-    assert identity()==json.loads((root/'lock.json').read_text())
++def stream(root=root,config=config,issue=2):
++    assert identity(root,config)==json.loads((root/'lock.json').read_text())
+     index=group(read(root/'tasks.csv'),'map')
+     keys=design['names']
+     for i,m in enumerate(maps()):
+         file=m['file']
+-        g,problems=queries(file)
++        g,problems=queries(file,issue)
+         assert maps2.fingerprint(g.a)==m['bitmap']
+         series=[]
+         with np.load(root/(file+'.npz'),allow_pickle=False)as z:
+--- /dev/null
++++ b/sweepbox11.py
+@@ -0,0 +1,85 @@
++"""Broad phase for the independent geometric veto, MF11.95.
++
++These boxes enclose the entire moving polygon, not just the six poses.
++A failed sufficient condition re-enters the previous subdivision routine.
++The optimizing kernel, integer certificate, hybrid witness test and separate
++archive checks do not consume these boxes or their answers.
++"""
++import collections
++from time import perf_counter
++import numpy as np
++import shapely as sh
++from predicate11 import T, HALF, HALVES, offsets, check, needs, SAFE, PAD, guard
++
++def enclosure(b,z,radius):
++    """Bernstein convex combination plus a uniform rotation remainder.
++
++    Write theta=sum w_i theta_i. Expand R(theta_i) about theta; the
++    sum of the linear terms vanishes, and the weighted quadratic remainder
++    has norm <= radius/2 * Var(theta_i) <= radius*range**2/8.
++    This applies also to each convex combination of vertices. Unwrapped
++    headings are mandatory. No sampling or representative angle is used.
++    """
++    angles=z[:,:,2]
++    extent=np.ptp(angles,axis=1)
++    err=radius*.125*extent**2
++    vertices=z[:,:,None,:2]+offsets(b,angles.ravel()).reshape(len(z),6,len(b),2)
++    low=np.min(vertices,axis=(1,2))-err[:,None]
++    high=np.max(vertices,axis=(1,2))+err[:,None]
++    return low,high
++
++def suspects(g,b,z,radius,arc):
++    lo,hi=enclosure(b,z,radius)
++    # Use the larger of the two margins at the final 1024 uniform
++    # bins and 2048 adaptive bins with the original speed bound.
++    margin=(SAFE+PAD+guard+arc/2048.)[:,None]
++    lo-=margin;hi+=margin
++    if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
++        raise ValueError('overflow in swept bounding box')
++    visit=((lo<=0)|(hi>=g.size)).any(1)
++    if len(g.ij):
++        if g.discs:
++            lo-=.5*g.r;hi+=.5*g.r
++        rect=sh.box(lo[:,0],lo[:,1],hi[:,0],hi[:,1])
++        visit[g.tree.query(rect)[0]]=True
++    return visit
++
++def boxes(g,b,c,t):
++    rec=collections.Counter()
++    if (c.shape!=(len(t),6,3) or len(t)==0 or not np.isfinite(c).all() or
++        not np.isfinite(t).all()or t.min()<=0):return 'invalid',rec
++    z=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
++    z[:,:,:2]=g.local(z[:,:,:2])
++    z[:,:,2]-=g.origin[2]
++    if not np.isfinite(z).all():return 'invalid',rec
++    radius=np.linalg.norm(b,axis=1).max()
++    v=5.*np.diff(z,axis=1)
++    arc=np.max(np.linalg.norm(v[:,:,:2],axis=2)+radius*np.abs(v[:,:,2]),axis=1)
++    first=perf_counter()
++    calls=0
++    for j in range(12):
++        calls+=len(z)
++        rec['level']=j
++        if j in (0,3,6):
++            keep=suspects(g,b,z,radius,arc)
++            rec['box_count']+=len(z)
++            rec['box_excluded']+=int(np.count_nonzero(~keep))
++            z=z[keep];arc=arc[keep]
++            if not len(z):break
++        mid=HALF@z
++        diff=z-mid[:,None]
++        rad=np.max(np.linalg.norm(diff[:,:,:2],axis=2)+radius*np.abs(diff[:,:,2]),axis=1)
++        if j<11:rad=np.maximum(rad,arc/(2<<j))
++        keep=needs(g,b,mid,SAFE+PAD+rad,rec)
++        if not keep.any():break
++        if calls>30000 or j==11:
++            rec.update(increment_ms=(perf_counter()-first)*1.e3)
++            status,other=check(g,b,c,t,'checked')
++            other.update(rec)
++            other['fallback']=1
++            return status,other
++        z=(HALVES[:,None]@z[None,keep]).reshape(-1,6,3)
++        arc=np.tile(arc[keep],2)
++    rec.update(increment_ms=(perf_counter()-first)*1.e3)
++    rec['leaves']=(calls+len(t))//2
++    return 'ok',rec
+--- /dev/null
++++ b/test_sweepbox11.py
+@@ -0,0 +1,86 @@
++"""Numerical tests and timing diagnostics of the optional interval filter."""
++from collections import Counter
++from time import perf_counter
++import hashlib
++from math import comb
++import sys
++import numpy as np
++from protocol import OUT,pin,read,write,Grid,partition,basis,group
++from predicate11 import reference, SAFE, T, offsets
++from nest11 import shared
++from sweepbox11 import boxes, enclosure
++
++def test():
++    pin()
++    rows=[]
++    rng=np.random.default_rng(119500)
++    for i in range(720):
++        g=Grid(rng.random((17,19))<.052,(.25,.6,1.,1.5)[i%4],rng.normal(size=3),i%3==1).setup()
++        b=partition(['rect','circle','L','U','jackal','long','hook'][i%7])[0]*rng.uniform(.18,1.8)
++        t=rng.uniform(.1,5.1,1+i%5)
++        c=rng.normal(size=(len(t),6,3))*.04/t[:,None,None]**np.arange(6)[None,:,None]
++        c[:,0,:2]+=g.world(rng.uniform(0,16,(len(t),2)))
++        c[:,0,2]+=rng.normal(0,4,len(t))
++        if i%3==0:
++            c[:,1,2]+=rng.normal(0,13)/t
++        if i%5==0:
++            c[:,3:]=np.array([10,-15,6])[None,:,None]*rng.normal(0,.4,(len(t),1,3))/t[:,None,None]**np.arange(3,6)[None,:,None]
++        z=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
++        low,high=enclosure(b,z,np.linalg.norm(b,axis=1).max())
++        tau=np.r_[0.,rng.random(22),1.]
++        p=basis(tau*t[:,None])@c
++        xy=p[:,:,None,:2]+offsets(b,p[:,:,2].ravel()).reshape(len(t),len(tau),len(b),2)
++        violation=max(np.max(low-xy.min(axis=(1,2))),np.max(xy.max(axis=(1,2))-high))
++        assert violation<1.e-12
++        code,x=boxes(g,b,c,t)
++        base=shared(g,b,c,t)[0]
++        ref=reference(g,b,c,t)
++        assert not(code=='ok' and ref!='ok'),(i,code,ref,x)
++        rows.append(dict(i=i,near=ref,shared=base,boxed=code,sampled_escape=violation,**x))
++    b=partition('long')[0]
++    a=np.zeros((16,16),bool);a[8,8]=True;g=Grid(a,.2).setup()
++    c=np.zeros((1,6,3));c[0,0]=[1.1,1.7,-np.pi/2];c[0,1]=[0.,0.,np.pi]
++    assert min(g.distances(b,basis(np.array([0.,1.]))@c[0]))>SAFE
++    assert boxes(g,b,c,np.ones(1))[0]!='ok'
++    for discs in (0,1):
++        g=Grid(a,.2,discs=discs).setup()
++        s=b[:,0].max()
++        for x,sign in [(1.6-s-SAFE,-1),(s+SAFE,1)]:
++            for d in [-1.e-7,1.e-7]:
++                c=np.zeros((1,6,3));c[0,0]=[x+sign*d,1.7,0.]
++                ok=boxes(g,b,c,np.ones(1))[0]=='ok'
++                assert ok==(d>0), (x,d,ok,s)
++    write(OUT/'sweepbox_tests.csv',rows)
++    print(Counter((r['near'],r['shared'],r['boxed'])for r in rows))
++
++def benchmark(dev):
++    from clock11 import dataset
++    pin();tag='batch_dev' if dev else 'junction_capacity'
++    accepted=group([r for r in read(OUT/(tag+'.csv')) if int(r['success']) and
++        (r['method']=='gate' if dev else r['method']=='swing' and r.get('junction_result'))],'archive')
++    rng=np.random.default_rng(119502)
++    out=[]
++    for i,g,items in dataset('dev' if dev else 'junction'):
++        lab=f'accepted_{i}.npz'
++        if (lab,) not in accepted:continue
++        with np.load(OUT/tag/lab,allow_pickle=False)as s:
++            for r in accepted[(lab,)]:
++                k=r['record'];c,t=s[k+'_c'],s[k+'_t']
++                assert r['coef_sha']==hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                b=partition(r['name'])[0]
++                for fn in rng.permutation(['boxes','shared']):
++                    tic=perf_counter()
++                    status,v=boxes(g,b,c,t) if fn=='boxes'else shared(g,b,c,t)
++                    dt=1.e3*(perf_counter()-tic)
++                    assert status=='ok',r['uid']
++                    out.append(dict(uid=r['uid'],method=fn,dataset=r['dataset'],name=r['name'],state=status,ms=dt,**v))
++    write(OUT/('sweepbox_'+tag+'.csv'),out)
++    for (m,),v in group(out,'method').items():
++        print(tag,m,len(v),Counter((r['state'],r.get('fallback',0))for r in v),
++           np.mean([r['ms']for r in v]),np.percentile([r['ms']for r in v],95),np.mean([r.get('polygons',0)for r in v]))
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':test()
++        elif op in ('dev','junction'):benchmark(op=='dev')
++        else:raise ValueError(op)
+--- /dev/null
++++ b/transferturn11.json
+@@ -0,0 +1,12 @@
++{
++ "version":"11.96",
++ "protocol":"884a5ccc18a8e371f5c4742d970a531dd9499989607014a5b3610cb79117ddcc",
++ "tag":"junction_fresh",
++ "seed":119601,
++ "cap":35,
++ "methods":["gate","swing","gate_box","centred_box","swing_box","B2_box","C6_box"],
++ "contrasts":[["swing_box","swing"],["gate_box","gate"],["swing_box","gate_box"],["swing_box","centred_box"],["centred_box","gate_box"],["swing_box","B2_box"],["swing_box","C6_box"]],
++ "scope":"Prospective new query transfer on the nine previously used maze and warehouse maps of the MAPF campaign. The map identities are not out of sample.",
++ "sample":"Use junction11.json and the locked geometry of maps2.json. Change to even-3. Ignore exact and reversed pairs from both prior experiments including the direct and invalid starts. Same 48-row rule, same four outlines. Preserve all refusals. No retuning.",
++ "hypotheses":"Swept boxes can improve throughput of the online GEOS predicate in the shift-augmented algorithm. Separate incremental shift effect by comparing to centred_box under the same cap. Map-cluster intervals use the nine maps, paired event test Holm within the seven contrasts. No retrospective timing replacement."
++}
+--- /dev/null
++++ b/transferturn11.py
+@@ -0,0 +1,36 @@
++"""New endpoints, same map families and footprint cross. No re-selection."""
++import json,sys
++from pathlib import Path
++import junction11 as j
++import boxtrial11 as trial
++root=j.OUT/'junction3'
++config=Path(__file__).with_suffix('.json')
++spec=json.loads(config.read_text())
++if j.sha(j.config)!=spec['protocol']:raise RuntimeError('changed junction design')
++
++def stream():
++    yield from j.stream(root,config,3)
++
++def freeze():
++    j.freeze(root,config,3)
++    def pairs(path):
++        rows=j.read(path/'tasks.csv')
++        mapping={(r['map'],*sorted([r['src'],r['dst']]))for r in rows}
++        assert len(mapping)*len(j.design['names'])==len(rows)
++        return mapping
++    assert not pairs(root).intersection(pairs(j.root))
++    for entry in j.maps():
++        m=entry['file']
++        q=[]
++        for rows in (j.maps2.read_grid(m)[1],j.queries(m)[1],j.queries(m,3)[1]):
++            pairs_here={tuple(sorted((tuple(a),tuple(b))))for _,a,b,_ in rows}
++            assert all(pairs_here.isdisjoint(old)for old in q)
++            q.append(pairs_here)
++def spec_for_run():
++    return dict(spec,population=sum(r['front']=='repair' for r in j.read(root/'tasks.csv')))
++if __name__=='__main__':
++    for arg in sys.argv[1:]:
++        if arg=='freeze':freeze()
++        elif arg=='run':trial.run(spec_for_run(),stream,'junction3')
++        elif arg=='report':trial.report(spec_for_run())
++        else:raise ValueError(arg)
+--- a/veto11.py
++++ b/veto11.py
+@@ -19,6 +19,9 @@
+     if method=='shared':
+         from nest11 import shared
+         state,checks=shared(g,b,c,t)
++    elif method=='boxes':
++        from sweepbox11 import boxes
++        state,checks=boxes(g,b,c,t)
+     else:
+         state,checks=geos(g,b,c,t,method)
+     r.update(veto_near_ms=ms(tic),**{'veto_'+k:v for k,v in checks.items()})

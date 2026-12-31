@@ -1,0 +1,575 @@
+--- /dev/null
++++ b/activity11.py
+@@ -0,0 +1,22 @@
++"""Retrospective counterfactual for optimization-only contact row selection.
++
++Full geometry and its verifier are identical under every mask. The hindsight mask
++uses the solved dual; it may be expensive to construct and is never deployable.
++"""
++from solid11 import *
++def subsets(h,G,b,r,choice,z,dual,seed):
++ m=len(h)
++ if choice=='all':return np.arange(m)
++ if choice=='viol':return np.flatnonzero(b>0)
++ if choice=='first':
++  idx=np.lexsort((h[:,0],h[:,SEG]))
++  return np.sort(idx[np.r_[True,np.diff(h[idx,SEG])!=0]])
++ if choice=='binding':
++  # dual > 0 or within 1mm of becoming active at the solved step
++  return np.flatnonzero((dual>1e-6)|(G@z<b+.001))
++ k=max(1,(m+2)//3)
++ if choice=='random':
++  return np.sort(np.random.default_rng(seed).choice(m,k,replace=False))
++ if choice=='depth':return np.sort(np.argsort(-b,kind='stable')[:k])
++ if choice=='dual':return np.sort(np.argsort(-dual,kind='stable')[:k])
++ raise KeyError(choice)
+--- /dev/null
++++ b/confirm11.py
+@@ -0,0 +1,68 @@
++"""Frozen new map/footprint families. No access by model fitting or policy selection."""
++from protocol import *
++from route11 import prepare
++from zipfile import ZipFile
++from scipy.ndimage import distance_transform_edt
++import shapely as sh
++SHAPES11={
++ 'chisel11':[[-.375,-.31],[.15,-.31],[.45,-.09],[.30,.27],[-.18,.33],[-.375,.14]],
++ 'recess11':[[-.41,-.33],[.39,-.33],[.39,.10],[.25,.10],[.25,-.08],[-.08,-.08],[-.08,.32],[-.41,.32]],
++}
++def shapes():
++ for n,b in SHAPES11.items():legacy.register(n,np.asarray(b,float))
++def jobs(kind):
++ if kind=='barnshape':
++  for j in range(300):yield 'barn',j,'chisel11' if j%2 else 'recess11',.15
++  return
++ previous=dict(old.maps())
++ for d in ['room','maze','random','street']:
++  with ZipFile(raw/(d+'-map.zip')) as z:
++   files=sorted(f for f in z.namelist() if f.endswith('.map') and (d!='street' or f.endswith('_256.map')))
++  if d=='street':files=[f for f in files if f.split('_')[0] not in [oldf.split('_')[0] for oldf in previous[d]]]
++  files=[f for f in files if f not in previous[d]]
++  chosen=[files[i] for i in np.linspace(0,len(files)-1,8,dtype=int)]
++  assert len(set(chosen))==8
++  for f in chosen:
++   if kind=='confirm':
++    for n in ['rect','chisel11','recess11']:yield d,f,n,1.
++   elif kind=='scale':
++    for r in [.80,1.25]:yield d,f,'rect',r
++   else:raise ValueError(kind)
++def setup(job):
++ d,f,n,r=job
++ g,ts=old.dataset(d,f)
++ g=Grid(g.a,r,g.origin,g.discs).setup()
++ g.front=np.ascontiguousarray(distance_transform_edt(~g.a)*g.r<(.30 if d=='barn' else .21),np.uint8)
++ return g,ts if d=='barn' else [ts[i] for i in np.linspace(1,98,24,dtype=int)]
++def uid(job,m):
++ d,f,n,r=job
++ return f'{d}.{f}.{m["id"]}.{n}.{r}'
++def generate(job):
++ shapes();d,f,n,r=job
++ filename=OUT/'confirm_inputs'/f'{d}_{f}_{n}_{r}.pkl'
++ if not filename.exists():
++  g,t=setup(job)
++  initial=[]
++  for v in t:
++   meta,sc=old.prep(g,v,n)
++   meta.update(uid=uid(job,meta),dataset=d,map=f,resolution=r)
++   initial.append((meta,sc))
++  atomic(filename,pickle.dumps(initial,protocol=5))
++ return pickle.loads(filename.read_bytes())
++def freeze(kind):
++ shapes()
++ alljobs=list(jobs(kind))
++ entries=parallel(generate,alljobs,int(os.getenv('WORKERS',4)))
++ manifest=[]
++ for job,data in zip(alljobs,entries):
++  for m,sc in data:
++   v={k:w for k,w in m.items() if k!='front_ms'}
++   if sc is not None:v['sha256']=hashlib.sha256(sc[1].tobytes()+sc[2].tobytes()+sc[3].tobytes()).hexdigest()
++   manifest.append(v)
++ assert len({m['uid'] for m in manifest})==len(manifest)
++ f=OUT/(kind+'_manifest.csv')
++ write(f,manifest)
++ dump(OUT/(kind+'_manifest.json'),dict(sha=sha(f),tasks=len(manifest),jobs=alljobs,shapes=SHAPES11))
++ print(kind,len(manifest),sha(f),flush=True)
++if __name__=='__main__':
++ for k in sys.argv[1:]:freeze(k)
+--- /dev/null
++++ b/planes11.hpp
+@@ -0,0 +1,129 @@
++// Projection certificate optional in the online loop. Map frame, exact solids.
++// At Bezier coefficient j: use first-order rotated vertices with a scalar
++// remainder R/2 * (yaw_j-yaw_mid)^2. Jensen bounds the true remainder.
++namespace mf11 {
++struct Envelope {
++ Scene& s;
++ Pose mid;
++ Curve centers;
++ double error[6]={};
++ V lo{1e100,1e100},hi{-1e100,-1e100};
++ double excursion=0;
++ Envelope(Scene& map,const Curve&ctrl,Pose pose):s(map){
++  mid={s.toLocal(pose.p-s.origin.p),pose.a-s.origin.a};
++  s.poly.reset(s.body,mid);
++  for(int j=0;j<6;++j){
++   Pose c={s.toLocal(ctrl[j].p-s.origin.p),ctrl[j].a-pose.a};
++   centers[j]=c;error[j]=s.radius*.5*c.a*c.a;
++   excursion=std::max(excursion,(c.p-mid.p).norm()+s.radius*std::abs(c.a));
++   V eps{error[j],error[j]};
++   for(V w:s.poly.v){
++    V v=w-mid.p;V x=c.p+v+v.left()*c.a;
++    lo=low(lo,x-eps);hi=high(hi,x+eps);
++   }
++  }
++ }
++ double above(V n)const{
++  double gap=1e100;
++  for(V w:s.poly.v){
++   V v=w-mid.p;
++   double a=n.dot(v),b=n.dot(v.left());
++   for(int i=0;i<6;++i){
++    const auto&c=centers[i];
++    gap=std::min(gap,c.p.dot(n)+a+b*c.a-error[i]);
++   }
++  }
++  return gap;
++ }
++ // A safe result is a proof for all solids. A hit is a true pose, but the
++ // temporal bracket is not asserted to be entirely in violation.
++ int prove(double threshold,Hit&w,double&upper){
++  const double need=threshold+1e-8;
++  int state=1;
++  auto check=[&](Hit z,int id,double projection){
++   upper=std::min(upper,z.d);
++   if(z.d-excursion>=need)return;
++   if(z.d>=threshold&&above(z.n)-projection>=need)return;
++   int flag=z.d<threshold?0:-1;
++   if(state==1||z.d<w.d){
++    z.id=id;z.yaw=z.n.dot((z.b-mid.p).left());
++    z.n=s.toWorld(z.n);z.b=s.origin.p+s.toWorld(z.b);z.o=s.origin.p+s.toWorld(z.o);
++    w=z;
++   }
++   state=flag;
++  };
++  auto far=[&](V a,V b){
++   double dx=std::max({0.,a.x-hi.x,lo.x-b.x}),dy=std::max({0.,a.y-hi.y,lo.y-b.y});
++   return dx*dx+dy*dy>=need*need;
++  };
++  ++s.count.poses;
++  if(s.rows>0){
++   V size={s.cols*s.r,s.rows*s.r};
++   double wall[4]={lo.x,size.x-hi.x,lo.y,size.y-hi.y};
++   for(int j=0;j<4;j++)if(wall[j]<need){
++    ++s.count.pairs;
++    auto z=s.poly.wall(j,size);
++    check(z,-1-j,z.o.dot(z.n));
++    if(state==0)return 0;
++   }
++   auto idx=[&](double x,int n){return int(std::clamp(std::floor(x/s.r),0.,double(n)));};
++   int y0=idx(lo.y-need,s.rows),y1=idx(hi.y+need,s.rows);
++   int x0=idx(lo.x-need,s.cols),x1=idx(hi.x+need,s.cols);
++   for(int i=y0;i<=y1&&i<s.rows;i++)for(int j=x0;j<=x1&&j<s.cols;j++){
++    int id=i*s.cols+j;
++    if(!s.grid[id])continue;
++    V a{j*s.r,i*s.r},b{a.x+s.r,a.y+s.r};
++    if(far(a,b))continue;
++    ++s.count.pairs;
++    if(s.discs){
++     V p=(a+b)*.5;auto z=s.poly.disc(p,s.r*.5);check(z,id,p.dot(z.n)+s.r*.5);
++    }else{
++     auto z=s.poly.rect({a,b});
++     V support{z.n.x>=0?b.x:a.x,z.n.y>=0?b.y:a.y};
++     check(z,id,support.dot(z.n));
++    }
++    if(state==0)return 0;
++   }
++  }else{
++   for(int i=0;i<s.n;i++){
++    V p{s.dots[3*i],s.dots[3*i+1]};double r=s.dots[3*i+2];
++    V d{r,r};if(far(p-d,p+d))continue;
++    ++s.count.pairs;auto z=s.poly.disc(p,r);check(z,i,p.dot(z.n)+r);
++    if(state==0)return 0;
++   }
++  }
++  return state;
++ }
++};
++struct AxisProof{
++ Scene& s;
++ int depth;
++ int calls=0;
++ double upper=1e100;
++ Hit w{};
++ int run(const Curve&b,int idx,double l,double r,int d){
++  Curve a,c;Pose p=split(b,a,c);
++  if(!p.valid())return -2;
++  Envelope env(s,b,p);
++  Hit z;int code=env.prove(safe,z,upper);++calls;
++  s.count.depth=std::max(s.count.depth,int64_t(d));
++  if(code==1)return 1;
++  double t=.5*(l+r);
++  if(code==0||d>=depth||calls>30000){z.t=t;z.l=l;z.h=r;z.part=idx;w=z;return code;}
++  ++s.count.splits;
++  int u=run(a,idx,l,t,d+1);
++  return u==1?run(c,idx,t,r,d+1):u;
++ }
++};
++}
++extern "C" int planes11(Scene*s,const Curve*ctrl,const double*t,int n,int depth,Hit* w,double* stats,int* all){
++ AxisProof proof{*s,depth};
++ int status=1;
++ for(int i=0;i<n;++i){
++  ++s->count.segments;int code=proof.run(ctrl[i],i,0,t[i],0);
++  if(all)all[i]=code;
++  if(code!=1){if(status==1||code<status){*w=proof.w;status=code;}if(!all)break;}
++ }
++ // The bound is threshold-clipped. Full replay estimates a tighter value.
++ stats[0]=status==1?safe:-1e100;stats[1]=proof.upper;stats[2]=proof.calls;return status;
++}
+--- a/repair11.py
++++ b/repair11.py
+@@ -29,6 +29,8 @@
+  pointgate:bool=False
+  seed:str='none'
+  seed_at:int=0
++ gate:int=0
++ mask:str="all"
+ 
+ def cfg(method,**kw):
+  c=Config(name=method)
+@@ -40,6 +42,10 @@
+    smooth=0. if method=='pending' else .85,dynrow=method in ('balanced','paired'),pointgate=method=='paired')
+  elif method in ('ribbon','side','escape','soft'):
+   c=replace(c,feedback=True,cache=16,refine=2,pending=True,seed=method,seed_at=3 if method=='escape' else 0)
++ elif method in ('prune','planes','plane_side'):
++  c=replace(cfg('side' if method=='plane_side' else 'pending'),name=method,gate=1 if method=='prune' else 2)
++ elif method.startswith("active_"):
++  c=replace(cfg('prune'),name=method,mask=method[7:])
+  else:raise KeyError(method)
+  return replace(c,**kw)
+ def metrics(c,t):
+@@ -78,10 +84,20 @@
+   lin,rhs=dynamics(c,t,J,s)
+   if lin:G=np.vstack([G]+lin);b=np.concatenate([b]+rhs)
+  if conf.smooth and j<3 and prior is None:prior=smoothing(c,t,J,s,conf.smooth*.5**j)/weight
+- z,dual,iterations=solve_qp(G*weight,b,r/weight,conf.reg,conf.sweeps,prior)
++ oracle=0.
++ sel=np.arange(len(G))
++ if conf.mask!='all' and len(h)>0:
++  from activity11 import subsets
++  a=d=None
++  if conf.mask in ("dual","binding"):
++   tic=now()
++   a,d,_=solve_qp(G,b,r,conf.reg,conf.sweeps)
++   oracle=ms(tic)
++  sel=subsets(h,G,b,r,conf.mask,a,d,1900+j)
++ z,dual,iterations=solve_qp(G[sel]*weight,b[sel],r/weight,conf.reg,conf.sweeps,prior)
+  z*=weight
+  dq=z.reshape(-1,3)/[1.,1.,s.radius]
+- return c+J@dq,dict(inner=iterations,active=int((dual>1e-7).sum()),step_norm=np.linalg.norm(z),pred=np.min(h[:,DIST]+G[:len(h)]@z,initial=conf.band))
++ return c+J@dq,dict(rows=len(sel),oracle_ms=oracle,inner=iterations,active=int((dual>1e-7).sum()),step_norm=np.linalg.norm(z),pred=np.min(h[:,DIST]+G[:len(h)]@z,initial=conf.band))
+ def points(sc,c):
+  # Re-execute the original point G5 and its pending fallback without fabricating a trajectory change.
+  from gate7 import lib7,world,gate5
+@@ -98,7 +114,7 @@
+  start=now()
+  name,q,t,o=sc
+  body=partition(name)[0]
+- s=Solid(body,grid,None if grid is not None else o)
++ s=Solid(body,grid,None if grid is not None else o,conf.gate)
+  n=len(t)
+  stats=collections.Counter()
+  c=coeff(q,t);J=control(t)
+@@ -165,7 +181,7 @@
+    c,st=step(c,t,J,s,h,conf,j=j)
+    stats['qp_ms']+=ms(tic)
+    stats['constraints']+=len(h);stats['steps']+=1
+-   stats['inner']+=st['inner'];stats['active']+=st['active']
++   stats['inner']+=st['inner'];stats['active']+=st['active'];stats['rows']+=st['rows'];stats['oracle_ms']+=st['oracle_ms']
+    if trace is not None:trace[-1].update(st)
+    if st['step_norm']<1e-9:status='stalled';break
+  counts=s.counts()
+@@ -174,7 +190,7 @@
+  if latency>conf.cap:status='timeout'
+  result=dict(ms=latency,over=max(0.,latency-conf.cap),reason=status,success=int(status=='ok'),wrong=0,audit_ms=0.,
+   queries=counts['pairs'],area_lower=low,area_upper=high,**counts,
+-  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
++  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms rows oracle_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
+  if status=='ok':
+   tic=now()
+   outcome,v=audit(grid,sc,c)
+--- a/route11.py
++++ b/route11.py
+@@ -54,7 +54,9 @@
+    cuts=np.flatnonzero(anchor[l+3:l+max_segments+1])+l+3
+    if not len(cuts):break
+    mid=cuts[-1]
+-   if r-mid<2 and len(cuts)>1:mid=cuts[-2]
++   if r-mid<2:
++    if len(cuts)==1:break
++    mid=cuts[-2]
+    out.append((l,int(mid)));l=int(mid)
+   out.append((l,r))
+  return out
+--- /dev/null
++++ b/slam11.py
+@@ -0,0 +1,63 @@
++"""Independent zero-shot map transfer. Custom pairs on the authors' static map products."""
++from confirm11 import *
++from PIL import Image
++import yaml
++def real_jobs():
++ for kind in ['glass','warehouse']:
++  for name in ['rect','chisel11','recess11']:yield 'ros2',kind,name,.05
++def real_map(kind):
++ spec=json.loads(Path(__file__).with_name('slam_sources.json').read_text())[kind]
++ paths={}
++ for x in spec:
++  p=OUT/'raw'/kind/x['path']
++  if sha(p)!=x['sha256']:raise ValueError('changed external map')
++  paths[p.suffix]=p
++ cfg=yaml.safe_load(paths['.yaml'].read_text())
++ # 23_ added by the author to all trial files. Do not edit the original YAML.
++ assert paths['.pgm'].name in [cfg['image'],'23_'+cfg['image']]
++ assert cfg['mode']=='trinary' and not cfg['negate']
++ img=np.asarray(Image.open(paths['.pgm']))[::-1]
++ assert set(np.unique(img))=={0,205,254}
++ # Be conservative about the exporters' 205 marker, even when p<free_thresh.
++ occ=(1.-img/255.>=cfg['free_thresh'])|(img==205)
++ g=Grid(occ,cfg['resolution'],cfg['origin'])
++ # Exact row runs. The STRtree indexes precisely the union, including holes.
++ edges=np.diff(np.pad(occ.astype(np.int8),((0,0),(1,1))),axis=1)
++ a=np.argwhere(edges==1);b=np.argwhere(edges==-1)
++ assert np.array_equal(a[:,0],b[:,0]) and (b[:,1]-a[:,1]).sum()==occ.sum()
++ g.ij=a
++ g.tree=sh.STRtree(sh.box(a[:,1]*g.r,a[:,0]*g.r,b[:,1]*g.r,(a[:,0]+1)*g.r))
++ g.wall=sh.box(0,0,*g.size)
++ distance=distance_transform_edt(~g.a)*g.r
++ g.front=np.ascontiguousarray(distance<.21,np.uint8)
++ free=np.argwhere(distance>.56)
++ rng=np.random.default_rng(115091+int(kind=='warehouse'))
++ tasks=[]
++ while len(tasks)<60:
++  a,b=free[rng.choice(len(free),2,replace=False)]
++  length=np.linalg.norm(a-b)*g.r
++  if 1.2<=length<=20:tasks.append((len(tasks),a,b,length))
++ return g,tasks
++def prepare_real(job):
++ shapes()
++ d,f,n,res=job
++ filename=OUT/'confirm_inputs'/f'{d}_{f}_{n}_{res}.pkl'
++ if not filename.exists():
++  g,tasks=real_map(f)
++  result=[]
++  for t in tasks:
++   m,s=old.prep(g,t,n)
++   m.update(uid=uid(job,m),dataset=d,map=f,resolution=res)
++   result.append((m,s))
++  atomic(filename,pickle.dumps(result,protocol=5))
++ return pickle.loads(filename.read_bytes())
++if __name__=='__main__':
++ shapes()
++ a=parallel(prepare_real,list(real_jobs()),3)
++ v=[]
++ for entries in a:
++  for m,sc in entries:
++   v.append({k:w for k,w in m.items() if k!='front_ms'})
++   if sc is not None:v[-1]['sha256']=hashlib.sha256(sc[1].tobytes()+sc[2].tobytes()+sc[3].tobytes()).hexdigest()
++ write(OUT/'ros2_manifest.csv',v)
++ print(len(v),sha(OUT/'ros2_manifest.csv'))
+--- /dev/null
++++ b/slam_source11.py
+@@ -0,0 +1,41 @@
++"""Fetch only occupancy maps and metadata. No repository code is executed."""
++import json,hashlib,sys,os
++from pathlib import Path
++from urllib.request import Request,urlopen
++from urllib.parse import quote
++sources={'glass':'VincentasR/Glass-aware-SLAM-project','warehouse':'AlexanderRex/warehouse_project'}
++root=Path(os.getenv('MF11_OUT','results/mf11'))/'raw'
++pins=Path(__file__).with_name('slam_sources.json')
++def get(url):
++ print(url,flush=True)
++ with urlopen(Request(url,headers={'User-Agent':'mf11-research'}),timeout=30) as f:data=f.read(16777217)
++ if len(data)>16777216:raise ValueError('not a small map')
++ return data
++def download(tag):
++ repo=sources[tag];d=root/tag;d.mkdir(parents=True,exist_ok=True)
++ if pins.exists():
++  records=json.loads(pins.read_text())[tag]
++ else:
++  raw=get(f'https://api.github.com/repos/{repo}/git/trees/HEAD?recursive=1')
++  (d/'tree.json').write_bytes(raw)
++  tree=json.loads(raw)
++  files=[f['path'] for f in tree['tree'] if f['type']=='blob']
++  maps=[x[:-4] for x in files if x.endswith('.pgm')]
++  print('maps',maps,flush=True)
++  records=[dict(repo=repo,version=tree['sha'],path=x) for x in files if x in ('README.md','LICENSE','LICENSE.md') or any(x in (m+'.pgm',m+'.yaml') for m in maps)]
++ for f in records:
++  p=f['path'];local=d/p
++  if local.is_symlink() or d.resolve() not in local.resolve().parents:raise ValueError('bad path')
++  if not local.exists():
++   data=get('https://raw.githubusercontent.com/'+repo+'/'+f['version']+'/'+quote(p))
++   local.parent.mkdir(parents=True,exist_ok=True);local.write_bytes(data)
++  digest=hashlib.sha256(local.read_bytes()).hexdigest()
++  if 'sha256' in f and digest!=f['sha256']:raise ValueError('unexpected map content')
++  f['sha256']=digest
++ (d/'sources.json').write_text(json.dumps(records,indent=2))
++if __name__=='__main__':
++ failed=[]
++ for tag in sources:
++  try:download(tag)
++  except Exception as exc:print('unavailable',tag,str(exc));failed.append(tag)
++ if failed:sys.exit(1)
+--- /dev/null
++++ b/slam_sources.json
+@@ -0,0 +1,42 @@
++{
++  "glass": [
++    {
++      "repo": "VincentasR/Glass-aware-SLAM-project",
++      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
++      "path": "README.md",
++      "sha256": "fc7cc64850dd1695601a547310126fc128943e1d363f61a1ac3edf21260de0fa"
++    },
++    {
++      "repo": "VincentasR/Glass-aware-SLAM-project",
++      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
++      "path": "postprocessing/23_my_map.pgm",
++      "sha256": "3c64b5a99c321a617c6a038cadc9adac422ad3b78ca6b4e5778eb0bd945109f0"
++    },
++    {
++      "repo": "VincentasR/Glass-aware-SLAM-project",
++      "version": "c15f2b942e9d36da29a4284679831164175c0c56",
++      "path": "postprocessing/23_my_map.yaml",
++      "sha256": "cda7ec7d9c3ef6418281be15e818fd70521c6a2bc740e05144385370f1d09ebd"
++    }
++  ],
++  "warehouse": [
++    {
++      "repo": "AlexanderRex/warehouse_project",
++      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
++      "path": "README.md",
++      "sha256": "6c31efcbf989e9997e63a464b19ad67c240fca03045029e3c42bcfad05549144"
++    },
++    {
++      "repo": "AlexanderRex/warehouse_project",
++      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
++      "path": "map_server/config/warehouse_map_real.pgm",
++      "sha256": "3d775f3469937cb04d9b00f9b0ec79539fa4e739b75ba9cf3faa701e352c893f"
++    },
++    {
++      "repo": "AlexanderRex/warehouse_project",
++      "version": "4566daf8e20437a70a3e00e7910aae939883a47d",
++      "path": "map_server/config/warehouse_map_real.yaml",
++      "sha256": "fc73bf29768bef4de278a04839e571c7291837c8336b5c702c44367eb03f13e0"
++    }
++  ]
++}
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -139,7 +139,7 @@
+  int rows,cols,discs;
+  const unsigned char* grid;
+  const double* dots;int n;
+- Poly poly;Counter count;
++ Poly poly;Counter count;bool prune=false;
+  Scene(const V* b,int nb,Pose o,double res,int h,int w,int disc,const unsigned char* occ,const double* obstacles,int m):
+  body(b,b+nb),origin(o),toLocal(-o.a),toWorld(o.a),r(res),rows(h),cols(w),discs(disc),grid(occ),dots(obstacles),n(m),poly(nb){
+   double area=0;V u=body.back();for(V p:body){radius=std::max(radius,p.norm());area+=u.left().dot(p);u=p;}poly.ccw=area>0;
+@@ -157,7 +157,8 @@
+    int j=k-1;while(j>0&&h.d<out[j-1].d){out[j]=out[j-1];--j;}out[j]=h;
+   };
+   if(rows>0){
+-   for(int j=0;j<4;++j)if(only==-999999||only==-j-1){add(poly.wall(j,{cols*r,rows*r}),-j-1);++count.pairs;}
++   double sides[4]={poly.lo.x,cols*r-poly.hi.x,poly.lo.y,rows*r-poly.hi.y};
++   for(int j=0;j<4;++j)if((only==-999999||only==-j-1)&&(!prune||sides[j]<cap)){add(poly.wall(j,{cols*r,rows*r}),-j-1);++count.pairs;}
+    auto index=[&](double x,int size){return int(std::clamp(std::floor(x/r),0.,double(size)));};
+    int y0=index(poly.lo.y-cap-1e-10,rows),y1=index(poly.hi.y+cap+1e-10,rows);
+    int x0=index(poly.lo.x-cap-1e-10,cols),x1=index(poly.hi.x+cap+1e-10,cols);
+@@ -361,3 +362,6 @@
+  }
+  return best;
+ }
++#include "planes11.hpp"
++
++extern "C" void prune11(Scene*s,int k){s->prune=k!=0;}
+--- a/solid11.py
++++ b/solid11.py
+@@ -25,7 +25,7 @@
+  return (jac[:,:,None]*(h[:,None,[NX,NY,YAW]]/np.array([1.,1.,radius]))).reshape(len(h),J.shape[-1]*3)
+ def control(t):return response(tuple(t))
+ class Solid:
+- def __init__(self,body,grid=None,dots=None):
++ def __init__(self,body,grid=None,dots=None,gate=0):
+   self.body=b=arr(body)
+   if b.ndim!=2 or b.shape[1]!=2 or len(b)<3 or not np.isfinite(b).all() or np.any(np.linalg.norm(b-np.roll(b,1,axis=0),axis=1)<1e-12):raise ValueError('invalid footprint vertices')
+   self.radius=np.linalg.norm(b,axis=1).max()
+@@ -43,6 +43,8 @@
+    if not np.isfinite(origin).all() or origin.shape!=(3,) or a.ndim!=2 or not 0<a.size<2**31 or not np.isfinite(grid.r) or grid.r<=0:raise ValueError('invalid grid')
+    self.handle=create(ptr(b),len(b),ptr(origin),grid.r,*a.shape,int(grid.discs),ptr(a),None,0)
+   weakref.finalize(self,free,self.handle)
++  self.gate=gate
++  if gate:prune(self.handle,1)
+  def _origin(self):
+   self.origin=np.zeros(3)
+   return self.origin
+@@ -62,7 +64,7 @@
+   a=bern(c,t)
+   h=np.zeros(13);s=np.empty(3)
+   if all_segments:v=np.empty(len(t),np.int32)
+-  code=proof(self.handle,ptr(a),ptr(t),len(t),depth,ptr(h),ptr(s),ptr(v) if all_segments else None)
++  code=(axes if self.gate>=2 else proof)(self.handle,ptr(a),ptr(t),len(t),depth,ptr(h),ptr(s),ptr(v) if all_segments else None)
+   return code,h,s,v if all_segments else None
+ scan=define('scan11',I,P,P,P,I,D,I,I,I,D,P,I)
+ qp=define('qp11',I,P,P,P,P,I,I,D,I,P,P)
+@@ -98,3 +100,6 @@
+  value=ribbon_fn(s.handle,ptr(q),ptr(normals),len(q)-1,range_,h,target,bend,ptr(z))
+  if value<0:raise ArithmeticError('no finite ribbon path')
+  return z,value
++
++axes=define('planes11',I,P,P,P,I,I,P,P,P)
++prune=define('prune11',None,P,I)
+--- /dev/null
++++ b/test_planes.py
+@@ -0,0 +1,40 @@
++from solid11 import *
++from hull11 import audit_hulls
++def test11():
++ rng=np.random.default_rng(114068);rows=[]
++ for name in ['rect','circle','L','hook','U','asym','long','jackal']:
++  b=partition(name)[0]
++  for disc in [False,True]:
++   grid=Grid(rng.uniform(size=(30,32))<.05,.41,[1.2,-1.5,.65],disc).setup()
++   s=Solid(b,grid,gate=2)
++   n=700
++   q=np.c_[grid.world(rng.uniform([1,1],[28,30],(n,2))),rng.uniform(-np.pi,np.pi,n)]
++   # Random quintics including multi-turn and nearly static cases.
++   c=np.zeros((n,6,3));c[:,0]=q;c[:,1:]=rng.normal(size=(n,5,3))*[.24,.24,.34]
++   c[:n//3,1:,2]*=6;c[n//3:2*n//3,1:]*=.15
++   t=np.ones(n)
++   ok=s.check(c,t,all_segments=True)[3]
++   accepted=ok==1
++   pending=0
++   for j in range(0,int(accepted.sum()),24):
++    a=c[accepted][j:j+24];ts=np.ones(len(a))
++    state=certify(grid,b,a,ts,14)[0]
++    if state=='unresolved':
++     for k in range(len(a)):
++      if certify(grid,b,a[k:k+1],ts[:1],14)[0]=='unresolved':
++       pending+=1
++       s2=certify(grid,b,a[k:k+1],ts[:1],20)
++       print('test-only deeper crosscheck',name,disc,j+k,s2,flush=True)
++       assert s2[0]=='ok',s2
++    else:assert state=='ok',(state,name,disc)
++   for j in np.where(ok==0)[0][:20]:
++    code,w,_,_=s.check(c[j:j+1],np.ones(1))
++    d=grid.distances(b,(basis(w[TIME])@c[j])[None])[0]
++    assert code==0 and d<SAFE and w[L]<=w[TIME]<=w[H]
++   rows.append(dict(shape=name,cylinders=disc,pending14=pending,accepted=int(accepted.sum()),rejected=int((ok==0).sum()),unknown=int((ok<0).sum()),n=n))
++ e=np.zeros((1,6,3));e[0,0]=[0.,0.,-np.pi/2];e[0,1,2]=np.pi
++ s=Solid(partition('long')[0],dots=[[.6,0]],gate=2)
++ assert s.check(e,np.ones(1))[0]==0
++ write(OUT/'planes_checks.csv',rows)
++ print({k:sum(v[k] for v in rows) for k in ('n','accepted','rejected','unknown')})
++if __name__=='__main__':test11()

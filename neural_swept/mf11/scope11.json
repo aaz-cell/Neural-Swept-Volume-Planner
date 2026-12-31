@@ -1,0 +1,15 @@
+{
+  "version": "11.158",
+  "scope": "Reconstruct IDs, bitmap poses and endpoint rejections from the public archives without a planner, native code or NumPy. Verify both Nav2 scopes rather than assuming a route cut also proves its first window cut.",
+  "seed": 121580,
+  "pairs": 3850,
+  "atlas": "Existing positive capsule and frozen MF10-derived splice endpoints. Keep closed cells, unknown obstacles, XML centres, 90 mm.",
+  "cells_moving": 1,
+  "margin_microns": 1,
+  "scenario_hash": {
+    "maze-scen.zip": "b6123a77a45e6d7ad1f8a12bd675d1b551365fac0d837fb31cea15d388b40a67",
+    "random-scen.zip": "390baeec47835743bcae71165056f9c51b36c2dda6514e8b79087abaeda2359d",
+    "room-scen.zip": "ad0dc899eb3e78cf0af1569be4e3bde8f4c6d91f00bef8736ade11c2b97c0c61",
+    "street-scen.zip": "fed6a54c370a4041e07ec94f02aca9416d5149037151418f2908ebae28b4b6d2"
+  }
+}

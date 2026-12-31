@@ -1,0 +1,14 @@
+achieved,comparison,dataset,fixed_problem_ceiling,ideal,ideal_achieved,max_remaining_pp,method,metric,n,passed,target,test,threshold,unrecovered,value,violating
+1,>=,all,,0.85,1,,fast_bandcoarse-2,fraction,1600,1579,1,eval_independent,0.81,,0.986875,
+1,>=,all,2645,0.6,1,2.19672131147541,gate,fraction,3050,2578,2,oneclock_original,0.45,67,0.8452459016393442,
+1,>=,barn,268,0.85,1,0.0,gate,fraction,274,268,3,oneclock_original,0.75,0,0.9781021897810219,
+1,>=,room,724,,,0.23696682464454977,gate,fraction,844,722,4,oneclock_original,0.45,2,0.8554502369668247,
+1,>=,maze,752,,,3.604651162790698,gate,fraction,860,721,5,oneclock_original,0.4,31,0.8383720930232558,
+1,>=,random,635,,,4.748603351955308,gate,fraction,716,601,6,oneclock_original,0.3,34,0.8393854748603352,
+1,>=,street,266,,,0.0,gate,fraction,306,266,7,oneclock_original,0.5,0,0.869281045751634,
+0,>=,nav,0,,,0.0,gate,fraction,50,0,8,oneclock_original,0.4,0,0.0,
+1,>=,all,3123,0.45,1,15.993930197268588,expand,fraction,3295,2596,9,route_total,0.3,527,0.7878603945371775,
+1,>=,all,3123,0.45,1,0.09104704097116843,bucket,fraction,3295,3120,9-separate-front,wave_original,0.3,3,0.9468892261001517,
+1,<=,all,,,,,gate,ms,3050,,10,oneclock_original,15,,10.044226891773402,
+1,<=,all,,,,,gate,p95,3050,,11,oneclock_original,35,,26.385619887150803,
+1,<,all,,,,,solid_cut,initial_witness_given_point,2407,,12,cross_original,0.15,,0.02575820523473203,62

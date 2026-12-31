@@ -1,0 +1,10 @@
+{
+ "version":"11.127",
+ "question":"Could the unexplained local failures be due to 8 angular bins or to restrictions on simultaneous rotation, rather than physical impossibility? Test full unwrapped yaw and unchanged end PVA and timeline. Only use originally unresolved windows. An extra modulo check is a different problem.",
+ "names":["bonn.mit.59.rect.0.05","bonn.mit.31.recess11.0.05"],
+ "inputs":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
+ "specs":[[1,8,0],[1,8,1],[1,16,0],[1,16,1],[2,16,1],[2,32,1]],
+ "maximum":220000,
+ "watchdog":30000,
+ "scope":"Post-measurement diagnosis, not an independent sample or a retry under the original deadline."
+}

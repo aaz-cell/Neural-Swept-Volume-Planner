@@ -1,0 +1,185 @@
+--- a/late11.sh
++++ b/late11.sh
+@@ -144,8 +144,29 @@
+  pinned recess_continuous "$F/notch_cert11.py" --map "${MF11_MAPS2:-$O/raw/maps2}/mapf-map.zip"
+  pinned expense_check "$F/adviser11.py" test
+  pinned expense_oracle "$F/adviser11.py" report
++ pinned transport_lock "$F/transport11.py" freeze
++ pinned transport_report "$F/transport11.py" rescore
+  if [[ -f "$O/done/verify_book" ]];then
+   pinned all_book "$F/verify_book11.py"
+   pinned all_targets "$F/targets11.py"
+  fi
+ }
++# Optional experiment 11.108: a stronger sufficient test in optimization only.
++stage_subcover(){
++ run_one build_bend bash "$F/build_bend.sh"
++ run_one build_subcover bash "$F/build_subcover.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ pinned subcover_pairs "$F/subcover11.py" test regression
++ pinned subcover_pilot "$F/subcover11.py" dev
++ pinned subcover_sets "$F/subcover_trial11.py" dev original even4
++ certify_file_groups axial 'dev subcover_dev' 'original subcover_original' 'even4 subcover_even4'
++ pinned filter_summary "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned screened_book "$F/verify_book11.py"
++  pinned screened_targets "$F/targets11.py"
++ fi
++}
+--- a/pack11.py
++++ b/pack11.py
+@@ -44,7 +44,7 @@
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+-                "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4",
++                "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -135,5 +135,8 @@
+  late) stage_latest;;
+  references) stage_data;stage_train;stage_references;;
+  capacity) stage_data;stage_train;stage_references;stage_capacity;;
+- full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest;;
++ subcover) stage_data;stage_train;stage_subcover;;
++ full|complete)
++  stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
++  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;fi;;
+ esac
+--- a/reader11.py
++++ b/reader11.py
+@@ -176,6 +176,9 @@
+             blocks.append(("uniform_chords","复测  ·  减少凸包分配","gate B2",3050,
+                            GATE+" · 后缀 _points 是多点凸包对照，所有方法都验证整块区域"))
+         for ending,label,n in (("original","原始窗口",3050),("even4","新查询与分辨率",1496)):
++            if (out/("subcover_"+ending+".csv")).is_file():
++                blocks.append(("subcover_"+ending,label+"  ·  判定余量","plane_lift gate",n,
++                            GATE+" · plane / box 在优化阶段提前证明整段，lift 表示可以窗内重构"))
+             for prefix,title,pair in (("reference","固定支撑的求解器","base wide"),
+                                     ("controlled","同一重构，替换求解器","refine_base refine_wide"),
+                                     ("capacity","求解能力与截止","refine_base refine_wide")):
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+@@ -84,7 +84,7 @@
+ if [[ "$mode" == build ]]; then exit;fi
+ if [[ "$mode" == api ]];then source "$F/late11.sh";build_latest;exit;fi
+ archives
+-if [[ "$mode" == tests || "$mode" == full || "$mode" == smoke ]]; then
++if [[ "$mode" == tests || "$mode" == full || "$mode" == complete || "$mode" == smoke ]]; then
+  for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 test_release11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
+  if [[ "$mode" == smoke ]];then
+   pinned backends "$F/frozen_base.py" smoke_base
+--- a/subcover11.py
++++ b/subcover11.py
+@@ -144,7 +144,7 @@
+     print('checked',Counter(r['code']for r in results),flush=True)
+ 
+ def compare(tag,split,arms,contrasts,seed,n,params):
+-    from reference11 import report
++    from subcover_trial11 import report
+     startup(arms)
+     paired11.compare(tag,split,False,arms,params['cap'],seed,measure,control,stamp=params,population=n)
+     report(tag,contrasts)
+@@ -182,7 +182,8 @@
+     from clock11 import dataset
+     from integer11 import exact
+     from threshold11 import threshold
+-    wanted={r['uid']for r in read(OUT/'dev_planes.csv')if r['method']=='planes' and r['reason']=='audit_unresolved'}
++    from subcover_trial11 import PLAN
++    wanted=set(PLAN['history'])
+     require=len(wanted)
+     if require!=4:raise ValueError("wrong development controls")
+     pin()
+--- /dev/null
++++ b/subcover_trial11.json
+@@ -0,0 +1,12 @@
++{
++ "version":"11.109",
++ "decision":"In subcover_dev the directional certificate reduced charged exact pairs the most (fixed and inside reconstruction), with identical accepted motions. Use it as primary, and keep the x/y only prefilter as a workload diagnostic. Retain both controls even if slower or cases are lost to time.",
++ "cap":35,
++ "seed":121090,
++ "sizes":{"original":3050,"even4":1496},
++ "arms":["base","box","plane","gate","box_lift","plane_lift"],
++ "contrasts":[["plane","base"],["plane_lift","gate"],["box","base"],["box_lift","gate"]],
++ "clock":"One processor, one limit across repair and all online gates. Archive replay outside with power to veto successes.",
++ "primary":"Charge all exact entity tests, including those used only to choose a separating direction. Also report broad phase work, count in the independent fused and integer routines and extra archival time. Distinguish these counters; do not call one the total amount of computation.",
++ "history":["maze.maze512-1-0.map.2693","maze.maze512-16-9.map.6236","random.random512-25-8.map.1039","street.Denver_1_256.map.686"]
++}
+--- /dev/null
++++ b/subcover_trial11.py
+@@ -0,0 +1,57 @@
++"""Comparing like with like, including screening work in addition to exact pair queries."""
++import json,sys
++from pathlib import Path
++import numpy as np
++from protocol import OUT,group,write,read
++
++PLAN=json.loads(Path(__file__).with_suffix(".json").read_text())
++
++
++def report(name,comparisons):
++    from late_report11 import record
++    import inference11
++    record(name,comparisons)
++    rows=inference11.compute(name,comparisons)
++    p=0.
++    for i,w in enumerate(sorted(rows,key=lambda v:v['cluster_p'])):
++        p=max(p,w['cluster_p']*(len(rows)-i))
++        w['cluster_holm']=min(1.,p)
++    write(OUT/'tables'/name/'map_signs.csv',rows)
++
++
++def accounting(name):
++    details=read(OUT/(name+'.csv'))
++    totals=[]
++    keys=['queries','review_pairs','integer_pairs','portal_pairs','review_cells','review_poses',
++        'broad_cells','broad_occupied','tested','skipped','direction_pairs','veto_hull_calls',
++        'ms','audit_ms','area_ms','active','constraints','steps','area_checks','veto_ms']
++    for (method,),part in sorted(group(details,'method').items()):
++        for (dataset,),items in list(sorted(group(part,'dataset').items()))+[(('all',),part)]:
++            work={k:np.array([float(z.get(k) or 0)for z in items]) for k in keys}
++            # Different per-pair operations. Present components separately.
++            work['pairs_three']=work['queries']+work['review_pairs']+work['integer_pairs']
++            work['inclusive']=work['ms']+work['audit_ms']
++            totals.append(dict(method=method,dataset=dataset,n=len(items),
++                **{k:a.mean()for k,a in work.items()}))
++    write(OUT/'tables'/name/'counters.csv',totals)
++    for r in read(OUT/'tables'/name/'identity.csv'):
++        if int(r['same'])!=int(r['common'])or int(r.get('unexpected')or 0)>0:
++            print("PRESERVE NON-CLOCK DIFFERENCE",r)
++
++
++def measured(split):
++    from subcover11 import compare,PARAM
++    tag='subcover_'+split
++    config=dict(pilot=PARAM,specification=PLAN,cap=PLAN['cap'])
++    if split=='even4':
++        from even4 import design
++        config["design"]=design
++    compare(tag,split,PLAN['arms'],PLAN['contrasts'],PLAN['seed'],
++            PLAN['sizes'][split],config)
++    accounting(tag)
++
++
++if __name__=='__main__':
++    for key in sys.argv[1:]:
++        if key=='dev':accounting('subcover_dev')
++        else:measured(key)

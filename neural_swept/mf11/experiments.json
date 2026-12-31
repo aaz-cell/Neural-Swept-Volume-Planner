@@ -1,0 +1,65 @@
+{
+  "baseline_commit": "63ebcda36228725306bb231262240eb5c8279f5e",
+  "clearance_m": 0.09,
+  "frozen_cases": 3850,
+  "local_denominator": 3050,
+  "route_denominator": 3295,
+  "backend_ms": 35,
+  "route_ms": 500,
+  "methods": {
+    "11.1": "solid",
+    "11.2": [
+      "exchange",
+      "cut"
+    ],
+    "11.3": [
+      "pending",
+      "regular",
+      "balanced",
+      "paired"
+    ],
+    "11.4": [
+      "ribbon",
+      "side",
+      "escape",
+      "soft"
+    ],
+    "11.5": [
+      "locked",
+      "patch",
+      "expand"
+    ],
+    "11.6": [
+      "prune",
+      "planes",
+      "active_*"
+    ],
+    "11.7": [
+      "strip_full",
+      "strip_*",
+      "strip_hindsight"
+    ],
+    "11.8": [
+      "strip_band*"
+    ]
+  },
+  "slots": {
+    "timed_cpu": 8,
+    "pilot_cpu": 10,
+    "OMP_NUM_THREADS": 1,
+    "OPENBLAS_NUM_THREADS": 1,
+    "MKL_NUM_THREADS": 1
+  },
+  "nn_tests": {
+    "joint_metric": "success gain >= 0.03 or lower confidence limit >= -0.01 and either runtime reduction >= 0.15 or queries reduction >= 0.25 and time non-increasing",
+    "seeds": [
+      1101,
+      1102,
+      1103
+    ],
+    "bootstrap": 10000,
+    "seed": 112027,
+    "reference": "strongest validation-only geometric method, no public labels used",
+    "validation": "synthetic held-out only"
+  }
+}

@@ -1,0 +1,2326 @@
+--- a/common11.py
++++ b/common11.py
+@@ -6,8 +6,13 @@
+ from frozen_base import legacy
+ SET=json.loads(Path(__file__).with_suffix('.json').read_text())
+ 
+-def common(g,sc,name,method,cap):
+-    if method in ('axial','batch','gate'):return engine(g,sc,name,method,cap)
++def common(g,sc,name,method,cap,*,k=8,quota=np.inf,proposal='fast_base'):
++    if method in ('axial','batch','gate'):
++        # The reconstruction method can search a different number of knots.
++        # It must never be described as the fixed support K-step experiment.
++        if k!=8 or quota!=np.inf or proposal!='fast_base':
++            raise ValueError('A variable-support search has no fixed-step interpretation')
++        return engine(g,sc,name,method,cap)
+     if method not in BASES and method!='base': raise ValueError(method)
+     start=now()
+     check_map(g)
+@@ -16,10 +21,10 @@
+     gate=Fused(g)
+     body=partition(name)[0];out=None
+     if method=='base':
+-        r,c=exchange(gate,sc,cfg('fast_base',cap=cap))
++        r,c=exchange(gate,sc,cfg(proposal,cap=cap,steps=k,quota=quota))
+         r.update(inner_ms=r['ms'],third_inside=r['audit_ms'])
+     else:
+-        r,c=legacy.repair(sc,method,cap,8,np.inf)
++        r,c=legacy.repair(sc,method,cap,k,quota)
+         r.update(legacy_ms=r['ms'],point_ok=r['success'],legacy_inside=r['audit_ms'],area_ms=0.,area_checks=0,
+                  point_lower=r.get('lower'),point_clearance=r.get('clearance'))
+         if c is not None:
+--- /dev/null
++++ b/compare_release11.py
+@@ -0,0 +1,86 @@
++"""Compare a separate complete MF11 build to the recorded primary run.
++
++Usage: with MF11_OUT pointing to the original, run this script ABSOLUTE_REPLICA_ROOT.
++Never combine latencies from different runs and never count repeated UIDs as new tests.
++"""
++from collections import Counter
++from pathlib import Path
++import os
++import json
++import sys
++from replica11 import table
++import repeat11 as repeat
++from protocol import OUT, write, dump, sha, atomic
++
++def same_design(a,b,name):
++    # Only CPU placement can change in the paired workload declaration.
++    p=[t/name/'paired.json' for t in (a,b)]
++    if not any(x.exists() for x in p):
++        return None
++    conf=[json.loads(x.read_text()) for x in p]
++    old,new=[z.pop('cpu') for z in conf]
++    if conf[0]!=conf[1]:
++        raise RuntimeError((name,'experiment protocol differs'))
++    return dict(tag=name,pin=old,replica_pin=new,protocol=sha(p[0]),replica_protocol=sha(p[1]))
++
++def same_inputs(a,b):
++    for rel in ('maps2/tasks.csv','maps2/maps.csv','city/tasks.csv','transfer/manifest.csv',
++                'exclusions_original.csv','exclusions_sealed.csv','exclusions_unseen.csv',
++                'exclusions_maps2.csv','closure.csv'):
++        aa=table(a/rel)
++        bb=table(b/rel)
++        keys=tuple(k for k in aa[0] if rel!='closure.csv' or k in ('uid','book','outcome','initial_segments','inputs'))
++        def project(data):
++            return Counter(tuple(x[k] for k in keys) for x in data)
++        result=dict(file=rel,n=len(aa),same_records=int(project(aa)==project(bb)),
++                    raw=sha(a/rel),replica=sha(b/rel),keys=' '.join(keys))
++        if rel=='closure.csv':
++            hashes=[{x['uid']:x['hash'] for x in r if x.get('hash')}for r in (aa,bb)]
++            common=hashes[0].keys()&hashes[1].keys()
++            result.update(positive_pairs=len(common),identical=sum(hashes[0][i]==hashes[1][i] for i in common))
++        yield result
++
++def manifests(base):
++    return {p.stem for p in (base/'dyadic_axial').glob('*.csv')}
++
++def campaign(w):
++    w=w.resolve(strict=True)
++    if OUT.resolve()==w or w.is_relative_to(OUT.resolve()):
++        raise ValueError('refusing to compare within the same results tree')
++    root=OUT/'replication'/'release'
++    root.mkdir(exist_ok=True,parents=True)
++    repeat.root=root
++    repeat.verify(OUT,w,Path(os.getenv('MF11_MODEL','models/mf11')),root/'inputs.csv')
++    records=list(same_inputs(OUT,w))
++    write(root/'design.csv',records)
++    if not all(x['same_records'] for x in records):
++        raise RuntimeError('see design.csv for divergent tasks, evidence or labels')
++    if manifests(OUT)!=manifests(w):
++        raise RuntimeError(('different coverage of integer audits',manifests(OUT)^manifests(w)))
++    tags=sorted(manifests(OUT))
++    paired=[s for tag in tags if (s:=same_design(OUT,w,tag))]
++    write(root/'agreements.csv',paired)
++    keys=tags+['eval_independent','eval_shapes','eval_test','eval_confirm','extra_confirm',
++               'cross_original','cross_unseen','risk_original','risk_challenge','risk_holdout',
++               'risk_transfer','late_public','late_test']
++    repeat.check(w,sorted(set(keys)))
++    results=repeat.summary(w)
++    commands=w/'logs'/'commands.txt'
++    times=[p for p in (w/'done').iterdir() if p.is_file()]
++    write(root/'stages.csv',[dict(stage=p.name,done=p.read_text().strip())for p in sorted(times)])
++    for source in (commands,w/'execution.json',w/'tables'/'book.json',w/'tables'/'resource.csv',w/'tables'/'leaderboard.csv'):
++        atomic(root/source.name,source.read_bytes())
++    run=json.loads((w/'execution.json').read_text())
++    paired_data=table(root/'paired.csv')
++    summary=dict(pin=run['cpu_pin'],source=run['digest'],system=run['platform'],app_base=run['commit'],
++        done=len(times),commands_sha=sha(commands),board=len(results),audit_groups=len(tags),
++        workloads=len(paired),tags=len(set(keys)),rows=len(paired_data))
++    for name in ['n','both','gain','loss','timeout','other','comparable','identical']:
++        summary[name]=sum(int(row[name]) for row in paired_data)
++    if summary['timeout']+summary['other']!=summary['gain']+summary['loss']:
++        raise AssertionError('paired counts')
++    dump(root/'replica.json',summary)
++    print(summary,flush=True)
++
++if __name__=='__main__':
++    campaign(Path(sys.argv[1]))
+--- a/late11.sh
++++ b/late11.sh
+@@ -51,7 +51,10 @@
+  run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
+  pinned maps2_final "$F/maps2.py" window route report
+  pinned opportunity "$F/bounds_last11.py" cover maps2 decompose
++ pinned resource_check "$F/resource11.py" check
++ pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
++  'original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
+   'ros2 raster_dev raster_yaw raster_full raster_short' \
+@@ -73,4 +76,5 @@
+  pinned frontier_figures "$F/frontier11.py"
+  pinned publication "$F/publication11.py"
+  pinned verify_book "$F/verify_book11.py"
++ pinned targets "$F/targets11.py"
+ }
+--- a/oneclock11.py
++++ b/oneclock11.py
+@@ -10,7 +10,7 @@
+ import sys
+ SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
+ 
+-def execute(g,sc,name,method,cap,*,verification='checked'):
++def execute(g,sc,name,method,cap,*,verification='checked',backend=common):
+     """Every method receives exactly one call of the same geometry pipeline."""
+     start=now()
+     shape,poses,seconds,points=sc
+@@ -25,7 +25,7 @@
+         if g.discs or g.r>=.1:raise ValueError('fine occupancy cells required')
+         r,p=trial_flat(g,task,name,method,cap)
+     else:
+-        r,p=common(g,task,name,method,cap)
++        r,p=backend(g,task,name,method,cap)
+     r.update(before_veto_ms=ms(start),provisional=int(p is not None))
+     if p is not None:
+         p=finish(g,task,name,r,p,verification)
+--- /dev/null
++++ b/pack11.py
+@@ -0,0 +1,156 @@
++"""Build a deterministic, source-only reader kit and separate numerical supplements.
++
++Run from the repository root after "full" (including verify_book11.py). No maps,
++third-party binaries, Python object caches, home files or ROS files are bundled.
++"""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path, PurePosixPath
++import stat
++import zipfile
++
++
++def plain(root, paths):
++    base = root.resolve()
++    for p in sorted(paths):
++        if p.is_file() and not p.is_symlink():
++            relative=p.relative_to(root)
++            if p.resolve()!=base/relative:
++                raise ValueError("symlinked directory in release")
++            if any(part.startswith('.') for part in relative.parts):
++                continue
++            yield p,relative
++
++
++def reader(o):
++    folder=Path("neural_swept/mf11")
++    publication=Path("output/pdf/mf11-report.pdf")
++    if publication.is_file() and not publication.is_symlink():
++        yield publication,publication
++    for p,rel in plain(folder,folder.glob("*")):
++        if p.suffix in (".cpp",".py",".sh",".hpp",".json",".txt",".html",".cjs",".md"):
++            yield folder/rel,p
++    for p,rel in plain(Path("docs"),Path("docs").glob("mf11*.md")):
++        yield Path("docs")/rel,p
++    weight=Path(os.getenv("MF11_MODEL","models/mf11"))
++    for p,rel in plain(weight,weight.glob("*")):
++        if p.suffix in (".json",".npz"):
++            yield Path("models/mf11")/rel,p
++    base=Path("results/mf11")
++    files=[o/"mf11.html"]+list(o.glob("*.json"))+list(o.glob("tables/*.*"))
++    files += list(o.glob("versions/*/manifest.json"))
++    for folder in ("figures","changes","cases"):
++        files.extend((o/folder).rglob("*.*"))
++    for key in ("oneclock_original","maps2_window_fresh","maps2_route_fresh","wave_original",
++                "parity_original","common_original","eval_independent","eval_shapes",
++                "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
++                "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
++        files += list((o/"tables"/key).glob("*.csv"))
++    for p,rel in plain(o,set(files)):
++        if p.suffix in (".csv",".json",".svg",".pdf",".png",".gif",".patch",".html"):
++            yield base/rel,p
++
++
++def records(o):
++    files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
++    for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs"):
++        files.extend((o/folder).rglob("*.*"))
++    for folder in ("maps2","sealed","solids","city","transfer","risk_data","late","progress",
++                   "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
++        files.extend((o/folder).glob("*.*"))
++    if (o/"models").exists():
++        files+=list((o/"models").glob("*.csv"))
++    files += list(o.glob("versions/*/manifest.json"))
++    for p,rel in plain(o,set(files)):
++        if p.suffix not in (".csv",".json",".log",".txt",".sha256"):
++            continue
++        if rel.parts[0]=="logs" and p.suffix not in (".log",".txt"):
++            continue
++        if p.suffix in (".log",".txt"):
++            b=p.read_bytes().lower()
++            if any(v in b for v in (b"authorization:",b"ghp_",b"://user:",b"private key-----",b"password=",b"cookie:",b"access_token=")):
++                raise ValueError(("sensitive content in log",p))
++        yield Path("results/mf11")/rel,p
++
++
++def plans(o):
++    files=list(o.glob("*/accepted_*.npz"))
++    for folder in ("closed","positive_routes","cases","example"):
++        files.extend((o/folder).rglob("*.npz"))
++    for p,rel in plain(o,set(files)):
++        if rel.parts[0] in {"raw","compat","dependencies","mpl"}:
++            raise ValueError(p)
++        yield Path("results/mf11")/rel,p
++
++
++def members(o,kind):
++    return {"report":reader,"tables":records,"plans":plans}[kind](o)
++
++
++def add(z,entry,data):
++    meta=zipfile.ZipInfo(entry,(1980,1,1,0,0,0))
++    meta.external_attr=(stat.S_IFREG|0o644)<<16
++    z.writestr(meta,data,compress_type=zipfile.ZIP_STORED if entry.endswith((".npz",".gif",".png",".pdf")) else zipfile.ZIP_DEFLATED,compresslevel=3)
++
++
++def build(o,dest,kind):
++    dest.mkdir(exist_ok=True,parents=True)
++    path=dest/("mf11-"+kind+".zip")
++    tmp=path.with_suffix(".part")
++    if not (o/"tables/book.json").is_file():
++        raise ValueError("Finish the evidence audit before creating a release")
++    if kind=="report" and not (o/"mf11.html").is_file():
++        raise ValueError("Build the offline report first")
++    manifest={"scope":kind,"base":"63ebcda36228725306bb231262240eb5c8279f5e",
++              "format":1,"entries":{}}
++    with zipfile.ZipFile(tmp,"w",allowZip64=True)as z:
++        for destfile,p in sorted(members(o,kind)):
++            key=str(destfile.as_posix())
++            if key in manifest["entries"]:
++                raise ValueError("duplicate file")
++            b=p.read_bytes()
++            manifest["entries"][key]=hashlib.sha256(b).hexdigest()
++            add(z,key,b)
++        add(z,"CHECKSUMS-"+kind+".json",json.dumps(manifest,sort_keys=True,indent=1).encode()+b"\n")
++    check(tmp)
++    tmp.replace(path)
++    h=hashlib.sha256()
++    with path.open("rb") as f:
++        for block in iter(lambda:f.read(4<<20),b""):
++            h.update(block)
++    path.with_suffix(".sha256").write_text(h.hexdigest()+"  "+path.name+"\n")
++    print("verified",path,len(manifest["entries"]),path.stat().st_size,h.hexdigest(),flush=True)
++
++
++def check(path):
++    with zipfile.ZipFile(path) as z:
++        keys=z.namelist()
++        names=[k for k in keys if k.startswith("CHECKSUMS-")]
++        if len(names)!=1 or len(keys)!=len(set(keys)):
++            raise ValueError("invalid package")
++        entries=json.loads(z.read(names[0]))["entries"]
++        if set(entries)|{names[0]}!=set(keys):
++            raise ValueError("membership")
++        for key,digest in entries.items():
++            name=PurePosixPath(key)
++            if name.is_absolute() or ".." in name.parts or "\\" in key:
++                raise ValueError(key)
++            if hashlib.sha256(z.read(key)).hexdigest()!=digest:
++                raise ValueError((key,"digest"))
++    return True
++
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser()
++    parser.add_argument("parts",nargs="*",default=["report","tables","plans"])
++    parser.add_argument("--out",type=Path,default=os.getenv("MF11_OUT","results/mf11"))
++    parser.add_argument("--dest",type=Path,default=Path("results/mf11-release"))
++    parser.add_argument("--check",type=Path)
++    args=parser.parse_args()
++    if args.check:
++        print("manifest and member hashes",check(args.check))
++    else:
++        for k in args.parts:
++            build(args.out,args.dest,k)
+--- a/paper11.py
++++ b/paper11.py
+@@ -1,86 +1,561 @@
+-"""Supplementary evidence figures using stored trajectories and measured comparisons."""
+-from figures11 import *
+-
+-def witness():
+-    example='point_region'
+-    key='initial_0'
+-    cfg,g,sc,rows,frames=load_case(example)
+-    rec=next(r for r in read(OUT/'cases'/'violation_intervals.csv')if r['case']==example and r['frame']==key)
+-    t0=float(rec['time']);l=float(rec['left']);r=float(rec['right']);B=float(rec['speed_bound'])
+-    u=frames[key];j=int(rec['segment']);body=partition(sc[0])[0]
+-    tt=np.linspace(float(rec['bracket_left']),float(rec['bracket_right']),601)
+-    q=basis(tt-sum(u['t'][:j]))@u['c'][j]
+-    d=1000*np.maximum(0.,g.distances(body,q))
+-    p=basis(t0-sum(u['t'][:j]))@u['c'][j]
+-    points=np.array([json.loads(rec[k])for k in ('robot','obstacle')])
+-    b,o=g.local(points);center=.5*(b+o)
+-    fig,ax=figure('07   /   Violation evidence','A witness gives a certified unsafe time interval',
+-         f"Task {rec['uid']}. The proof uses the full footprint and a speed bound. The distance trace is for inspection only.",gap=.21,figsize=(10,5.8),width_ratios=[1,1.55])
+-    scene(ax[0],g,np.stack((center-.13,center+.13)),.33)
+-    a=ax[0]
+-    a.add_patch(Polygon(footprint(g,body,p),closed=True,facecolor=SKY,edgecolor=CYAN,lw=1.3))
+-    a.plot([o[0],b[0]],[o[1],b[1]],'o-',color=RUST,ms=4,lw=1.7)
+-    a.annotate(f"{1000*float(rec['exact_unsigned']):.1f} mm",xy=center,xytext=(14,40),textcoords='offset points',
+-               arrowprops={'arrowstyle':'->','color':RUST},color=RUST,fontweight='bold',bbox=dict(fc='white',ec='none',pad=2))
+-    a.set_title(f"Closest pair at {t0:.2f} s",loc='left')
+-    a=ax[1];panel(a,'Search bracket and a proven subset','Area clearance (mm)')
+-    a.axvspan(l,r,color=RUST,alpha=.14,label='Certified violation')
+-    a.axhline(90,color=RUST,lw=1.1,ls='--')
+-    a.text(tt[-1],93,'90 mm',ha='right',va='bottom',color=RUST,fontsize=8)
+-    a.plot(tt,d,color=CYAN,lw=2,label='Sampled for display')
+-    ds=1000*float(rec['exact_unsigned'])
+-    xx=np.linspace(l-.12,r+.12,121)
+-    a.plot(xx,ds+1000*B*np.abs(xx-t0),lw=1.35,color=INK,label='Lipschitz upper bound')
+-    a.plot(t0,ds,'o',color=RUST)
+-    a.set_xlim(tt[0],tt[-1]);a.set_xlabel('Trajectory time (s)')
+-    a.set_ylim(0,max(172,d.max()+8))
+-    a.legend(loc='upper right',frameon=True,framealpha=.94,fontsize=7)
+-    h=f"At least {(r-l)*1000:.1f} ms of this {(tt[-1]-tt[0]):.2f} s search bracket violate the threshold. A wider low-clearance region may exist."
+-    note(fig,h)
+-    finish(fig,'07_witness')
+-
+-def sealed():
+-    tab=table('sealed_window');base=tab['B2'];n=int(base['n'])
+-    tags=['B2','B3','B5','C0','C5','C6','dual_base','dual_memo']
+-    keys=['Row8','A3','Long','C0','C5','C6','Fixed knots','Reseed']
+-    f,ax=figure('08   /   Frozen confirmation','Repair gains on previously unused maps',
+-      f"42 Maze and Random maps. {n:,} windows under the 35 ms protocol with separate veto replay. No pooling across training seeds.",gap=.43,figsize=(10.6,6.))
+-    bars(ax[0],values(keylist(tab,tags),scale=100),keys,[GREY]*6+[CYAN,SEA])
+-    ax[0].set_title('Window success',loc='left');ax[0].set_xlabel('Strictly verified   (%)')
+-    vals=read(TABLES/'sealed_window'/'paired.csv')
+-    gains=[next(x for x in vals if x['dataset']=='all' and x['method']==k and x['ref']==r)for k,r in
+-           [('dual_memo','B2'),('dual_memo','C6'),('dual_memo','B5'),('dual_base','B2'),('dual_memo','dual_base')]]
+-    lab=['Reseed vs Row8','Reseed vs C6','Reseed vs Long','Fixed vs Row8','Reseed vs fixed']
+-    a=ax[1];y=np.arange(len(lab));a.set_yticks(y,lab);a.set_ylim(4.8,-.7)
+-    a.axvline(0,color=GREY,ls='--',lw=1);a.set_xlim(-3,94);a.grid(axis='x',color=FOG)
+-    for i,v in enumerate(gains):
+-        x,L,U=[100*float(v[k]) for k in ('gain','gain_lo','gain_hi')]
+-        col=CYAN if i==3 else SEA
+-        a.errorbar(x,i,xerr=np.array([[x-L,U-x]]).T,fmt='o',color=col,capsize=3,lw=1.5,ms=5.2)
+-        a.text(x,i+.34,f"+{x:.1f}  [{L:.1f}, {U:.1f}]",size=8,ha='center',color=col)
+-    a.set_title('Paired change by comparator',loc='left');a.set_xlabel('Percentage points   (95% intervals)')
+-    f.subplots_adjust(left=.118)
+-    note(f,'Fixed uses the original MINCO supports. Reseed may add stops inside the same window. Intervals resample all observations within a map together.')
+-    finish(f,'08_confirmation')
+-def checks():
+-    rows=read(OUT/'review_all.csv')
+-    f,ax=figure('09   /   Verification','Changing the distance backend without changing the tests',
+-      f"MF10 time intervals and dense replay. {len(rows):,} curves, including rejected inputs and approved outputs. Times include both area checks where applicable.",gap=.36)
+-    for i,new in enumerate([False,True]):
+-        a=ax[i];v=[r for r in rows if (r['method']!='input')==new]
+-        X=values(v,'geos_ms');Y=values(v,'scan_ms')
+-        assert all(r['geos_status']==r['scan_status']for r in v)
+-        lo=min(X.min(),Y.min())*.8;hi=max(X.max(),Y.max())*1.3
+-        a.loglog([lo,hi],[lo,hi],ls='--',color=GREY)
+-        a.scatter(X,Y,s=6,alpha=.21,color=CYAN if not new else SEA,lw=0,rasterized=True)
+-        a.set_xlim(lo,hi);a.set_ylim(lo,hi)
+-        a.set_xlabel('Original distance evaluator   (ms)');a.set_ylabel('Batched distance evaluator   (ms)')
+-        a.set_title(('Released trajectories' if new else 'Initial trajectories')+f'   ·   n = {len(v):,}',loc='left')
+-        a.text(.04,.93,f'Means   {X.mean():.2f}  →  {Y.mean():.2f} ms',size=8.3,color=INK,transform=a.transAxes,va='top')
+-    f.subplots_adjust(left=.105)
+-    note(f,'The dashed line denotes equal time. All paired dispositions agree, including six unresolved inputs. This plot isolates verification cost.')
+-    finish(f,'09_verification')
+-if __name__=='__main__':
+-    witness()
+-    sealed()
+-    checks()
++"""Typeset the Chinese research report for the *recorded* campaign.
++
++The statements describe the frozen campaign. Do not retitle an independent
++replication as the original trial. Always rebuild supplementary tables first.
++Requires reportlab and pypdf. The vector illustrations are the project figures.
++"""
++from __future__ import annotations
++import argparse
++import csv
++import io
++import json
++import math
++from pathlib import Path
++import re
++
++from reportlab.lib import colors
++from reportlab.lib.pagesizes import A4
++from reportlab.pdfbase import pdfmetrics
++from reportlab.pdfbase.ttfonts import TTFont
++from reportlab.pdfgen import canvas
++from pypdf import PdfReader, PdfWriter, Transformation
++
++W,H=A4
++M=43
++X=W-M
++D=X-M
++PAGES=15
++INK="#122E3B"
++DARK="#234557"
++SEA="#006C66"
++BLUE="#345F99"
++MUTED="#4A626D"
++TINT="#E8F3F1"
++LINE="#CFDADD"
++WARN="#9E3B20"
++LIGHT="#F2F5F6"
++FONT=Path("/usr/share/fonts/truetype")
++NAMES={"B2":"Row8","B3":"A3","B5":"Long","C0":"C0","C5":"C5","C6":"C6","base":"固定分段","gate":"窗内重构","levels":"分层复核","detour":"细格绕行"}
++NAMES.update(heap="堆队列",bucket="桶队列")
++FAMILY={"barn":"BARN","room":"Room","maze":"Maze","random":"Random","street":"Street","nav":"Nav2"}
++
++
++def fonts():
++    for name,f in {
++        "ZH":"droid/DroidSansFallbackFull.ttf",
++        "Song":"arphic-gbsn00lp/gbsn00lp.ttf",
++        "Sans":"liberation/LiberationSans-Regular.ttf",
++        "Bold":"liberation/LiberationSans-Bold.ttf",
++        "Code":"dejavu/DejaVuSansMono.ttf",
++        "Math":"dejavu/DejaVuSans.ttf"
++    }.items():
++        pdfmetrics.registerFont(TTFont(name,str(FONT/f)))
++    for name in ("ZH","Song","Sans","Bold","Code","Math"):
++        GLYPHS[name]=pdfmetrics.getFont(name).face.charToGlyph
++
++
++GLYPHS={}
++def runs(text,style):
++    active=""
++    fragment=""
++    for ch in str(text):
++        trial=[style if style in ("Bold","Sans","Code") else "Sans","Song" if style=="Song" else "ZH","Math","ZH","Song"]
++        selected=next((f for f in trial if GLYPHS[f].get(ord(ch))),None)
++        if not selected:raise ValueError(("missing glyph",ch,hex(ord(ch))))
++        if active!=selected:
++            if fragment:yield active,fragment
++            active=selected
++            fragment=""
++        fragment+=ch
++    if fragment:yield active,fragment
++
++
++def width(s,sz,style="Sans"):
++    return sum(pdfmetrics.stringWidth(t,f,sz)for f,t in runs(str(s),style))
++
++
++def text(x,y,s,sz=10.8,color=INK,style="Sans",anchor="left",bound=None):
++    total=width(s,sz,style)
++    if bound is not None and total>bound+.5:
++        raise ValueError(("line too long",PAGE,s,round(total,1),bound))
++    if anchor=="right":x-=total
++    if anchor=="mid":x-=total/2
++    if x<10 or x+total>W-10 or y>H-10:raise ValueError(("out of area",PAGE,s,x,y,total))
++    c.setFillColor(colors.HexColor(color))
++    for f,t in runs(str(s),style):
++        c.setFont(f,sz)
++        c.drawString(x,H-y,t)
++        x+=pdfmetrics.stringWidth(t,f,sz)
++
++
++def box(x,y,w,h,fill):
++    c.setFillColor(colors.HexColor(fill))
++    c.rect(x,H-y-h,w,h,fill=1,stroke=0)
++
++
++def line(y,x=M,w=D,col=LINE,h=.6):
++    box(x,y,w,h,col)
++
++
++def para(y,t,x=M,w=D,sz=10.7,lead=17,col=DARK,limit=742):
++    # Keep Latin words and most numbers intact when breaking CJK text.
++    bits=re.findall(r"[A-Za-z0-9_.%/+−-]+|.",t)
++    out=""
++    for bit in bits:
++        if width(out+bit,sz)>w and bit[0] not in "，。、！？）》」】]":
++            text(x,y,out.strip(),sz,col)
++            y+=lead
++            out=""
++        out+=bit
++    if out.strip():text(x,y,out.strip(),sz,col)
++    if y>limit:raise ValueError(("paragraph overflow",PAGE,t[-18:],y,limit))
++    return y+lead
++
++
++def head(chapter,title,deck,source):
++    global PAGE
++    PAGE+=1
++    toc.append(title)
++    box(M,27,13,13,SEA)
++    box(M+5,32,13,13,BLUE)
++    text(M+28,39,"MF11    /    CONTINUOUS TRAJECTORY REPAIR",9,INK,"Bold")
++    text(X,39,chapter,9,SEA,"Bold","right")
++    line(54,col=INK,h=1)
++    text(M,92,title,24,INK,"Song",bound=D)
++    para(118,deck,sz=10.7,lead=16,limit=140)
++    line(778)
++    text(M,795,source,8.3,MUTED,"Code",bound=D-52)
++    text(X,795,f"{PAGE:02}   /   {PAGES:02}",9,SEA,"Bold","right")
++    text(M,812,"Neural-Swept-Volume-Planner    /    静态二维地图与自由 SE(2) 离线研究",8.5,MUTED)
++    text(X,812,"BASE  63ebcda3",8.4,MUTED,"Code","right")
++
++
++def end():
++    c.showPage()
++
++
++def h2(y,subtitle):
++    box(M,y-11,3,13,SEA)
++    text(M+10,y,subtitle,13,INK,"Bold",bound=D-10)
++
++
++def note(y,s,emph=False,h=62):
++    color=WARN if emph else SEA
++    box(M,y,D,h,"#FAF0EC"if emph else TINT)
++    box(M,y,2.5,h,color)
++    para(y+18,s,M+12,D-24,10.1,15.2,color,limit=y+h-8)
++
++
++def metrics(y,items):
++    w=D/len(items)
++    line(y)
++    for i,(t,k,d) in enumerate(items):
++        x=M+i*w
++        text(x,y+19,t,9.8,MUTED,bound=w-5)
++        text(x,y+49,k,23.5,SEA if i==0 else INK,"Bold",bound=w-5)
++        text(x,y+67,d,9.3,DARK,bound=w-5)
++    line(y+80)
++
++
++def table(y,cols,records,widths,emphasize=(),rh=22,fs=10):
++    s=[D*i/sum(widths) for i in widths]
++    def row(v,z,header,mark):
++        color=SEA if mark else (MUTED if header else INK)
++        if mark:box(M,z,D,rh,TINT)
++        if header:box(M,z,D,rh,LIGHT)
++        x=M
++        if len(v)!=len(s):raise ValueError(v)
++        for j,(a,w)in enumerate(zip(v,s)):
++            text(x+(6 if not j else w-6),z+rh*.5+fs*.34,a,fs if not header else fs-.6,
++                color,"Bold"if mark or header else"Sans","left"if not j else"right",w-10)
++            x+=w
++        line(z+rh-.4,h=.4)
++    row(cols,y,True,False)
++    y+=rh
++    for i,r in enumerate(records):
++        row(r,y,False,i in emphasize)
++        y+=rh
++    line(y,col=DARK)
++    return y
++
++
++def picture(index,top,height,filename=None):
++    f=Path(filename)if filename else next((BASE/"figures").glob(f"{index:02}_*.pdf"))
++    asset=PdfReader(f).pages[0]
++    w,h=float(asset.mediabox.width),float(asset.mediabox.height)
++    scale=min(D/w,height/h)
++    x=M+(D-w*scale)/2
++    y=H-top-(height+h*scale)/2
++    if top+height>776:raise ValueError("figure overflow")
++    layers.setdefault(PAGE-1,[]).append((asset,Transformation().scale(scale).translate(x,y)))
++
++
++def sheet(tag,file="summary"):
++    return rows(BASE/"tables"/tag/(file+".csv"))
++
++
++def rows(f):
++    with f.open(newline="",encoding="utf8") as h:return list(csv.DictReader(h))
++
++
++def summary(tag,field="all"):
++    return {x["method"]:x for x in sheet(tag) if x["dataset"]==field}
++
++
++def pair(tag,k,b):
++    return next(r for r in sheet(tag,"paired")if r["dataset"]=="all" and r["method"]==k and r["ref"]==b)
++
++
++def pct(x,n=1):
++    return f"{100*float(x)/n:.2f}%"
++
++
++def count(r):
++    return f"{int(r['ok']):,} / {int(r['n']):,}"
++
++
++def fmt(r,k,d=2):
++    return f"{float(r[k]):.{d}f}"
++
++
++def spread(a):
++    return "["+", ".join(f"{100*float(a[k]):.2f}" for k in ("gain_lo","gain_hi"))+"]"
++
++
++def overview():
++    u=summary("oneclock_original")
++    n=summary("maps2_window_fresh")
++    j=summary("wave_original")
++    head("01     /     结论","让优化器看到验证器发现的碰撞",
++         "以完整障碍区域修复轨迹。原始首窗、新图首窗和更换前端的整路结果分别统计。","mf11_report.md    /    mf11_experiments.md    /    mf11_public_benchmarks.md")
++    metrics(159,[("历史窗口 · 35 ms",pct(u["gate"]["rate"]),count(u["gate"])),
++                 ("新图窗口 · 35 ms",pct(n["gate"]["rate"]),count(n["gate"])),
++                 ("换前端整路 · 500 ms",pct(j["bucket"]["rate"]),count(j["bucket"]))])
++    picture(1,262,212)
++    h2(512,"收益来自哪里")
++    y=para(539,f"在同一批原始任务上，Row8 通过 {u['B2']['ok']} 条，C6 通过 {u['C6']['ok']} 条。直接用完整占据区域修复，保持原有内部分段可通过 {u['base']['ok']} 条。允许在原窗口内重构后，通过 {u['gate']['ok']} 条。整个流程仍以连续时间下界、90 mm 净空和独立复核为准。")
++    para(y+7,"多次配对试验证实，几何约束与验收对象一致是首要改进。学习提前停止只在程序生成的实体图中有条件地减少计算。迁移到公开图后，成功率损失超过预设的非劣界，最终组合采用纯几何决策。")
++    note(683,"适合开始撰写几何方法和实验证据。当前结果不支持将学习作为必要模块，也没有证明差速可执行性、硬实时性或实车安全性。所有仿真均在离线环境中完成。",h=61)
++    end()
++
++
++def method():
++    head("02     /     研究问题","从点距离转向真实占据区域",
++         "沿用 MF10 的原始轨迹、机器人轮廓、端点及任务编号。方向由接触几何给出，允许失败或未决，只有最终验证可以放行。","cross_original.csv    /    cross_unseen.csv    /    cases/point_region")
++    h2(163,"分母的由来")
++    para(188,"原始公开任务 3,850 条。555 条全局起终点非法。其余 3,295 条中，245 条原轨迹直接通过，3,050 条取首个失败窗口。窗口边界恰好违反的 284 条仍作为失败计入。局部成功不能代替整条路线成功。")
++    h2(257,"两因素干预")
++    data=summary("cross_original")
++    second=summary("cross_unseen")
++    arms=[("proxy","点提议"),("proxy_cut","点提议加反馈"),("solid","完整实体提议"),("solid_cut","实体提议加反馈")]
++    table(273,["同一求解器","原组 / 3,050","扩展 / 833","均时 ms","P95 ms"],[
++        [v,data[k]["ok"],second[k]["ok"],fmt(data[k],"ms"),fmt(data[k],"p95")]for k,v in arms],
++        [170,99,85,77,72],(3,),rh=24)
++    para(421,"保持点验证的对照中，实体提议加反馈从 2,407 次通过点检的任务中找出 62 个首次区域违反，比例 2.58%。MF10 历史实验记录中，C6 的对应失配为 1,659 / 2,502。纯实体主方法不再计算这个条件比率。")
++    h2(498,"用验证见证补充约束")
++    para(524,"每条违反记录给出时间、障碍实体、最近点、法向和有效的旋转导数。分离状态用边与顶点的最近点。矩形穿透时在候选分离轴上选择脱离方向，圆柱使用圆心至整车轮廓的带符号距离。非凸或等距切换处可能有多个有效方向。")
++    para(595,"将新见证映射到同一条已接受轨迹的支撑点，保留有用的历史约束，合并时空重复项。求解器每步都重新检查真实几何。一次尝试中的所有更新、重构和失败共用截止时间。")
++    note(681,"直接改变几何表达带来 1,648 条新增通过。已有实体约束后，反馈仍净增 88 条，配对成功率差为 2.89 个百分点，95% 区间为 [1.95, 3.87]。两种干预解释的失败有重叠，增益不能直接相加。",h=65)
++    end()
++def certificate():
++    head("03     /     几何证据","一次碰撞见证与一整段安全证明",
++         "发现一处真实违反就可以拒绝当前解。要证明安全，必须覆盖整个时域、整车外轮廓、全部占据实体和地图边界。","solid11.cpp    /    exchange11.py    /    dyadic11.cpp    /    veto11.py")
++    picture(7,148,260)
++    h2(440,"轨迹增量怎样进入安全约束")
++    para(464,"固定时长下，五次 MINCO 系数对内部支撑点呈仿射关系。采用零位置、零速度、零加速度边界的响应矩阵。将航向增量乘包络半径，与平移统一到米。用接触法向和力臂对整车姿态求导，再乘支撑点响应得到 G。")
++    box(M,521,D,42,LIGHT)
++    text(M+12,546,"min  ½‖z−u‖² + 250‖ξ‖²       Gz + ξ ≥ b,   ξ ≥ 0,   −r ≤ z ≤ r",12,INK,"Code",bound=D-24)
++    para(585,"主方法取零先验 u。缺口 b 按 106 mm 目标计算，窄通道处可改用 94 mm 的优化缓冲。投影对偶坐标更新最多 24 遍。有限步最优性和可行性都不能由子问题保证。最终安全阈值始终为 90 mm。")
++    h2(658,"独立检查")
++    para(683,"将每段和导数化为 Bernstein 控制量。时间二分给出平移盒和旋转引起的整车位移上界。整数检查向外包络二进制输入与三角函数误差，另用完整几何谓词复核。连续速度、加速度、拼接、固定端点、截止时间均有独立拒绝条件。数值保护不覆盖定位、地图或跟踪误差。",limit=755)
++    end()
++
++
++def timed():
++    title="oneclock_original"
++    head("04     /     公平时钟","每种方法每个首窗限时 35 ms",
++         "原始 3,050 个窗口。单进程绑核，每个方法以相同状态和同一验收要求开始。失败及超时进入均值和分位数。","oneclock_original.csv    /    tables/oneclock_original/{summary,paired}.csv")
++    u=summary(title)
++    methods=["B2","B3","B5","C0","C5","C6","base","gate"]
++    table(154,["方法","通过","成功率","均时","P95","P99","超时","另审"],[
++        [NAMES[k],u[k]["ok"],pct(u[k]["rate"]),fmt(u[k],"ms"),fmt(u[k],"p95"),fmt(u[k],"p99"),u[k]["timeout"],fmt(u[k],"audit")]
++        for k in methods], [85,55,70,55,56,56,48,54],(6,7),rh=24,fs=10)
++    para(391,"时间单位为 ms。均时涵盖求解、实体连续验收、独立整数证书和 GEOS 阈值检查。另审为计时外按原始未加速日程重放的均摊成本，仍可撤销成功。协作式计时允许内核晚返回，超时的候选一律拒绝。",sz=10,col=MUTED)
++    h2(466,"窗内重构对每个基线各自的配对差")
++    rr=[]
++    for k in ("B2","B5","C6","base"):
++        r=pair(title,"gate",k)
++        rr.append([NAMES[k],r["win"],r["loss"],f"{float(r['gain'])*100:+.2f}",spread(r)])
++    table(482,["对照","挽救","退化","净增百分点","95% 区间"],rr,[100,60,60,100,144],rh=23)
++    r=u['gate']
++    note(627,f"如果必须等留档复核结束才能交付，窗内重构平均 {fmt(r,'with_audit')} ms，P95 为 {fmt(r,'audit_p95')} ms。这个口径包含逐时刻重放，不能用表中的后端时钟替代。",True,h=58)
++    para(714,"区间按地图整簇配对重采样。历史图是回归与诊断集，已多次使用。冻结后首次评估的独立位图另列。",sz=10.1,col=MUTED)
++    end()
++
++
++def scoped():
++    head("05     /     按场景复测","把失败分成计算损失和几何限制",
++         "原始任务。离线构造可以增加内部结点，同时固定总时长和首尾 PVA。每一条离线正例都对应可复查的系数文件。","closure.csv    /    tables/oneclock_original/by_reason.csv    /    navcut.csv")
++    rows_=[]
++    ledger=rows(BASE/"closure.csv")
++    for family in FAMILY:
++        s=summary("oneclock_original",family)
++        sub=[a for a in ledger if a["dataset"]==family]
++        ceiling=sum(r["outcome"]=="feasible" for r in sub)
++        r=s["gate"]
++        rows_.append([FAMILY[family],len(sub),s["B2"]["ok"],s["C6"]["ok"],r["ok"],pct(r["rate"]),ceiling])
++    table(154,["数据集","分母","Row8","C6","重构","重构率","离线构造"],rows_,[84,49,57,48,53,75,80],rh=24)
++    u=summary("oneclock_original")["gate"]
++    h2(359,"为什么其余窗口不能直接用更多迭代解决")
++    para(383,f"固定原始端点与时长时，离线已构造 2,645 条。线上尚有 {2645-int(u['ok'])} 条可解任务未在时限内通过。其余 405 条有四种互斥的否定证据。将这些失败从分母中剔除会抬高统计成功率。")
++    segments=[
++        ("284","窗口端点本身违反","改变内部系数无法移动端点。移到另一段拼接属于整路实验。"),
++        ("67","完整轮廓通道断开","自由空间外包图仍不连通。保留所有无法证明阻塞的位姿。"),
++        ("50","Nav2 内接圆被阻断","固定轮廓与地图下，允许的净空上限约 80.801 mm。"),
++        ("4","必要路径超过可达长度","给足速度容差和额外路长后，过门长度下界仍大于可用路长。")
++    ]
++    for i,(n,k,d)in enumerate(segments):
++        y=456+54*i
++        line(y-10)
++        text(M,y+16,n,19,WARN,"Bold")
++        text(M+59,y+6,k,11,INK)
++        text(M+59,y+24,d,10,MUTED,bound=D-59)
++    note(683,"Nav2 为 0 / 50，未达到 40% 的目标。证明仅针对原始占据定义、地图未知区策略、给定轮廓和 90 mm 要求。更小机器人或不同地图应重新计算。",True,h=58)
++    end()
++
++
++def reach():
++    head("06     /     失败反例","一条容易被误判为无解的轨迹",
++         "Random 25-0，第 1712 条任务。固定时长 45.6 s。局部插点、停走拼接和有限次数重定时均未修好。","random.random512-25-0.map.1712    /    closure.csv    /    closed/")
++    picture(11,153,267)
++    h2(454,"迟到的可行见证")
++    para(481,"另用带时间伸缩的样条和内近似锥约束优化，还原到原时长后得到 480 段。数值求解器返回近似求解状态。只有恢复原始几何、端点和时限要求，再逐段核对运动学与连续净空，才能把它计入离线可行集。")
++    metrics(546,[("连续净空下界","90.000091","单位 mm"),("取样距离上界","90.214656","非精确极小值"),("离线耗时","约 16.7 s","不计入在线成功")])
++    para(655,"另外四个窗口有反向证据。以最大平移速度乘总时长上界限制可走路径。在放宽后的连通图上逐一核对有向边的必要路长，即使允许绕出扩展区域，仍缺至少 27.59、6.32、9.89 和 6.98 m。")
++    para(721,"约 91 纳米的下界裕量无法覆盖真实系统的定位误差。该见证只回答输入几何上的存在性。",sz=10.1,col=WARN)
++    end()
++
++
++def entire():
++    head("07     /     整条路线","改变窗口边界和更换前端的收益",
++         "整路计算从静态地图已加载的起终点输入开始。保留 3,295 个有效任务，包括原本就无需修复的 245 条。总预算 500 ms，额外存档复核单列。","tables/route_total    /    tables/boundroute_original    /    tables/wave_original")
++    picture(15,153,226)
++    h2(416,"不能把重搜的结果归给首块修复")
++    a=summary("route_total")
++    b=summary("boundroute_original")
++    w=summary("wave_original")
++    data=[("保留原始独立块",a["locked"]),("合并或扩展支撑域",a["expand"]),
++          ("原前端加分轴证书",b["multi"]),("更换前端加分轴证书",b["axial"]),
++          ("固定新图 · 堆队列",w["heap"]),("固定新图 · 桶队列",w["bucket"])]
++    table(435,["协议","严格通过","均时 ms","P95 ms","额外复核 ms"],
++         [[k,v["ok"],fmt(v,"ms"),fmt(v,"p95"),fmt(v,"audit")]for k,v in data],
++         [186,72,76,76,99],(5,),rh=22)
++    para(616,"前三对各自使用相同的实验配置。改变前端可以重设内部航向和分段时间。离线构造和反证将整路通过数限定为 3,123 条。原 172 条路线在现有几何上断开。单块端点失败不意味着整路起终点不通。")
++    note(690,"保留原前端时，先识别全部失败块，独立支撑分别修复，相关支撑合并。另起的全路线搜索允许换通道。不同出发条件下的时间和成功率分别报告。",h=56)
++    end()
++def independent():
++    t="maps2_window_fresh"
++    r="maps2_route_fresh"
++    head("08     /     新位图确认","新拓扑、同一对起终点和三种轮廓",
++         "从 Moving AI 的 MAPF 静态地图中提取单个起终点对。对旋转与镜像后的占据掩码去重。此前使用过的三幅位图另列。","maps2/lock.json    /    tables/maps2_window_fresh    /    tables/maps2_route_fresh")
++    metrics(154,[("30 幅未用位图","2,880","含 700 个非法端点"),("局部 · 只计需修复者","1,617","另有 563 个直接安全"),("整路 · 全部有效任务","2,180","共用每条路线的总预算")])
++    u=summary(t)
++    h2(268,"局部 35 ms 复核")
++    table(284,["方法","严格通过","成功率","均时 ms","P95 ms","另审 ms"],
++        [[NAMES[k],count(u[k]),pct(u[k]["rate"]),fmt(u[k],"ms"),fmt(u[k],"p95"),fmt(u[k],"audit")]for k in ("B2","B5","C6","base","levels","gate")],
++        [96,88,63,62,63,63],(5,),rh=22)
++    a=pair(t,"gate","B2")
++    b=pair(t,"gate","levels")
++    para(462,f"与 Row8 相比，挽救 {a['win']} 条，退化 {a['loss']} 条，成功率差 {100*float(a['gain']):.2f} 个百分点，按地图聚类的 95% 区间为 {spread(a)}。同一求解器下，共享时间覆盖树相比分层检查的配对差为 {100*float(b['gain']):+.2f} 个百分点。")
++    h2(549,"从起终点开始的 500 ms 全路线结果")
++    w=summary(r)
++    table(568,["搜索","严格通过","成功率","均时 ms","P95 ms","另审 ms"],
++        [[("原方向搜索"if k=="axial"else NAMES[k]), count(w[k]), pct(w[k]["rate"]),fmt(w[k],"ms"),fmt(w[k],"p95"),fmt(w[k],"audit")]for k in ("axial","heap","bucket")],
++        [96,88,63,62,63,63],(2,),rh=22)
++    para(685,"每图固定 32 对，轮廓为矩形、U 形和此前未使用的 hook11。未借用测试图训练或选模。首次使用位图并不保证其生成器或城市来源也全部未见。这里不测多智能体避碰。",col=MUTED,sz=10.2)
++    end()
++
++
++def recorded():
++    head("09     /     实测地图的离线试验","更密的像素会改变搜索瓶颈",
++        "采用两份作者公开的实测地图。栅格分辨率、原点、朝向和未知区策略跟随各自配置。轮廓和起终点组合由研究程序指定。","scan_book.csv    /    tables/oneclock_ros2    /    tables/oneclock_rosplus")
++    picture(12,149,258)
++    h2(437,"保持同一局部 35 ms 截止")
++    rr=[]
++    for title,k in (("第一组","oneclock_ros2"),("迁移组","oneclock_rosplus")):
++        u=summary(k)
++        rr.append([title,u["gate"]["n"],u["B2"]["ok"],u["C6"]["ok"],u["gate"]["ok"],u["detour"]["ok"],fmt(u["detour"],"p95")])
++    table(455,["地图任务","分母","Row8","C6","重构","细格绕行","绕行 P95 ms"],rr,[82,53,53,52,52,76,93],rh=24)
++    para(557,"第一组的 169 个窗口中，95 个有独立验证的构造，60 个端点违反，14 个有乐观图仍然断开的证据。这个离线分类不享有 35 ms 成绩。360 个起终点中另有 21 个端点非法，88 个有断连证据，其余 251 个已取得全路证明。")
++    note(645,"地图出自 Glass-aware SLAM project 和 warehouse_project。我们只在静态占据图上离线运算，不重放真实控制，不评价玻璃检测、建图精度、动态避障或底盘跟踪能力。两幅图不足以支持真实场地总体泛化的统计推断。",h=75)
++    end()
++
++
++def synthesis():
++    head("10     /     合成场景","先看解析方法可以走多远",
++         "合成任务仍使用原定义的点障碍，按整车轮廓对点做连续距离检查。它与完整占据图是两个不同的问题。","eval_independent.csv    /    eval_shapes.csv    /    tables/budgets")
++    u=summary("eval_independent")
++    w=summary("eval_shapes")
++    labels=[("B2","Row8"),("B3","A3"),("B5","Long"),("C6","C6"),("fast_base","实体核校正"),
++            ("fast_bandrand-2","随机带中心"),("fast_bandhand-2","手工带中心"),
++            ("fast_policy1-1101","学习种子 1101"),("fast_policy1-1102","学习种子 1102"),("fast_policy1-1103","学习种子 1103"),
++            ("fast_bandcoarse-2","解析五档搜索")]
++    table(153,["方法","独立 / 1,600","新轮廓 / 400","均时 ms","P95 ms","更新次数"],[
++        [v,u[k]["ok"],w[k]["ok"],fmt(u[k],"ms",3),fmt(u[k],"p95",3),fmt(u[k],"steps")]for k,v in labels],
++        [117,98,87,71,66,70],(10,),rh=22)
++    h2(453,"独立种子的 1,600 个任务")
++    para(477,"解析带搜索相对 Long 多通过 300 条，没有损失原成功。增益 18.75 个百分点，95% 配对区间为 [16.88, 20.69]。未见轮廓为 388 / 400。均时包含未成功样本，额外复核均摊约 5.20 ms。")
++    para(539,"验证集独立选轮次。学习带中心能改善单点选择，多个控制点上的方向仍可能无法拼接。对低维平移带直接评估五档候选，再联合选择一条路径，是这个分布上更强的比较对象。")
++    note(636,"共同成功的 1,279 个任务里，解析法与 Long 的平均长度为 17.792 和 17.139 m，jerk 积分为 2.323 和 4.368，峰值侧向速度均值约 0.411 和 0.195 m/s。解析法成功率更高，也带来更明显的侧向运动。",True,h=76)
++    end()
++
++
++def learned():
++    head("11     /     神经引导","学习停止的收益能否迁移",
++        "与相同八步几何优化器配对，只在第二步后有条件地决定是否继续。以配对成功率差的 95% 下界高于 −1 个百分点作为非劣判据。","tables/risk_*    /    tables/late_*    /    rejection_oracle.csv")
++    h2(158,"先评估后续接触信息")
++    para(183,"841 个程序图修复任务。不设时间截止，最多八步。全行更新通过 238 个，假定知道哪些行持续活跃时通过 237 个，提前知道新增行通过 240 个。七种有限策略事后联合也只有 257 条。这个上限只针对已执行的候选。")
++    h2(265,"按实际代价学习提前停止")
++    items=[("程序留出","holdout"),("程序迁移","transfer"),("原公开","original"),("新公开","challenge")]
++    data=[]
++    for label,split in items:
++        tag="risk_"+split
++        s=summary(tag)
++        a=pair(tag,"net1101","full")
++        data.append([label,s["full"]["n"],s["full"]["ok"],s["net1101"]["ok"],spread(a),pct(a["query_reduction"]),pct(a["time_reduction"])])
++    table(284,["测试","分母","全程","学习","成功差区间","少查","省时"],data,
++          [72,50,48,48,125,64,64],rh=24,fs=9.9)
++    para(430,"主种子 1101，另用 1102、1103 重训。表中查询和时间以正数表示减少，区间单位为百分点。网络只使用当时可见的几何、约束和进度量，在独立验证集定阈值。失败样本消耗一并计入。",col=MUTED,sz=10)
++    h2(508,"保留正结果的适用条件")
++    para(534,"程序图上成功率非劣，首组查询降幅区间为 [33.78%, 43.25%]。但固定四步同样有竞争力。原公开组有 32 个净损失，新增公开组有 19 个净损失，两组都不能确认非劣。无法把程序分布的成本收益推广给真实地图。")
++    para(607,"另一次实验改为学习局部重搜选择。在 1,306 条公开修复上，从 1,104 降为 1,088。后端均时只少 3.11%。三个网络分别为 1,088、1,089、1,089 条，不能靠换种子解决。")
++    note(690,"保留训练、推理和失败记录，停止扩展此类控制器。公开主结果可以完全由解析几何得到。不同学习分支的种子相同，但样本和监督任务不同。",h=55)
++    end()
++def safety():
++    head("12     /     计算与复核","减少重复验证，不省略未决区间",
++        "复核成本独立于求解器质量。下图使用同一批 3,050 个窗口，比较保持相同验证判据时，如何减少 Python 调度和多次空间查询。","tables/veto_original    /    tables/together_original    /    tables/book.json")
++    picture(13,151,242)
++    h2(421,"相同求解器和相同截止时间")
++    para(446,"在成对运行的共享树实验里，分层检查通过 2,569 条，共享树通过 2,618 条，挽救 52 条、损失 3 条。均时从 10.56 降到 8.14 ms，P95 从 28.18 降到 20.77 ms。地图聚类的时间降幅区间为 [21.52%, 24.10%]。")
++    para(517,"共享树用同一中点的真实净空和该子区间的最坏运动，同时支持自适应与均匀中点覆盖所需的两个判据。无法证明时继续分裂或回到逐层检查。覆盖区间可以共用，不同分辨率的采样点不能随意混用。")
++    a=json.loads((BASE/"tables/book.json").read_text())
++    metrics(586,[("归档实验组",str(a['proofs']),"不合并重复样本"),("正证记录",f"{a['checks']:,}","核对系数与时长"),("不同几何与轨迹组合",f"{a['distinct_grid_body_trajectory']:,}","按三项摘要去重")])
++    note(688,f"独立复核未观察到错误放行。另有 {a['rejected_flags']} 条被拒绝的记录触发复核告警，均保留。重复出现的同一轨迹不能作为独立安全样本。有限复核没有给出未来错误率为零的保证。",h=61)
++    end()
++
++
++def resource():
++    head("13     /     计算量控制","去掉时钟限制后还差多少",
++         "历史 3,050 个首窗。固定原有端点、内部支撑时刻和段时长，分别限制更新次数与求解器的几何调用。全部运行采用相同终验。",
++         "resource11.json    /    tables/resource.csv    /    tables/resource_timed")
++    h2(164,"每次改变一种限额")
++    labels=["k4","k8","k16","q300","q1000"]
++    tests=[summary("resource_"+k)for k in labels]
++    options={"B2":"Row8","B5":"Long","C6":"C6","base":"固定实体","fast_bandcoarse-2":"解析五档","fast_policy1-1101":"学习带中心"}
++    table(184,["方法","4 步","8 步","16 步","300 次","1,000 次"],
++          [[title]+[g[k]["ok"]for g in tests]for k,title in options.items()],
++          [119,70,70,70,78,83],(3,),rh=23,fs=10.5)
++    para(370,"表中为严格成功数。两列查询对照最多更新八步。旧方法计点距离，实体方法计实体对。单次代价不等。整批调用跨限后拒绝，记录实际超支，不裁剪独立验证。")
++    g=tests[1]
++    para(421,f"同为八步且不受 35 ms 限制，固定支撑的实体法比 Row8 净多通过 {int(g['base']['ok'])-int(g['B2']['ok']):,} 例。允许内部重构的单独诊断通过 {int(g['gate']['ok']):,} 例，不能纳入相同支撑、相同步数的比较。")
++    h2(497,"同一求解器与 35 ms 预算")
++    ids=["base","fast_bandhand-2","fast_bandrand-2","fast_bandcoarse-2"]+["fast_policy1-"+str(i) for i in (1101,1102,1103)]
++    g=summary("resource_timed")
++    table(514,["提议","通过","均时 ms","P95 ms","平均实体对"],
++          [[title,g[k]["ok"],fmt(g[k],"ms"),fmt(g[k],"p95"),fmt(g[k],"queries",0)]for k,title in zip(ids,
++             ["零先验","手工带中心","随机带中心","解析五档","学习 1101","学习 1102","学习 1103"])],
++          [145,77,89,88,94],(0,),rh=21,fs=10.2)
++    para(709,"同一批输入上的三个训练种子分别列出。一个非零初始位移占一步。查询不含另外执行的证明和归档复核，在线时间包含所有候选，归档计时单列。")
++    end()
++
++def boundary():
++    head("14     /     结果边界","固定条件下还有多少改进空间",
++         "区分能否找到可行解、能否按时找到以及它在真实机器人上是否可执行。下表中的可行性仅讨论静态几何与本研究的速度和加速度约束。","closure.csv    /    bracket_audit.csv    /    isometry*.csv    /    barn*.csv")
++    a=summary("oneclock_original")["gate"]
++    m=summary("wave_original")["bucket"]
++    h2(161,"给定问题的经验边界与否定证据")
++    table(182,["条件","在线通过","离线有解","余量","最大净增百分点"],[
++        ["原窗口，固定总时长",a['ok'],"2,645",2645-int(a['ok']),f"{100*(2645-int(a['ok']))/3050:.2f}"],
++        ["全路线，允许换前端",m["ok"],"3,123",3123-int(m["ok"]),f"{100*(3123-int(m['ok']))/3295:.2f}"],
++        ],[173,73,72,63,112],rh=26)
++    para(293,"余量把所有尚未在线通过的可解任务都假设为成功。它限制了同样几何和时长下可再提升的成功率，不能说明计算时间已经最优。精简验收或更换物理模型都需要单列协议。")
++    h2(374,"三个混杂因素")
++    para(401,"BARN 中 236 幅地图的 grid 与 world 柱体列表有差异。相差的 3,193 个内部格都处于全占据的 3×3 邻域。主协议使用 world 实际列出的半径 75 mm 圆柱，保留全部 300 幅地图。")
++    para(470,"Moving AI 的 1 m/格是预先设定的换算。改变尺度会同时影响起终点合法性、时间分配和通道宽度。同一原始数据集上的地图类型与机器人轮廓还存在关联，不能把差异全部归给轮廓。")
++    para(539,"在 280 个开发窗口中换坐标和重排轮廓，重新求解的成败一致，但旋转后的路径最大差达 0.813 m。在地图坐标中规范化提议并恢复原输入逐项验证后，129 个采样位置的最大偏差低于 1.5×10⁻¹⁴ m。该补充接口未用于主时钟。")
++    note(658,"当前运动模型允许横移，且不考虑地图噪声、轮地约束和跟踪漂移。研究结论不等于真实底盘具备相同的可通行性。",True,h=65)
++    end()
++
++
++def conclusion():
++    head("15     /     科研判断","可以开始写哪些结论",
++        "最有依据的主线是闭实体接触、违反见证反馈与可审查的可行性边界。在这个主线上，学习实验提供了有价值的限制条件。","docs/mf11_paper_contributions.md    /    docs/mf11_reproduction.md")
++    h2(164,"保留的实现与证据")
++    para(191,"需要保持原始支撑点时优先用实体约束和有限次校正。固定首尾状态及总时长但允许换内部结点时，可增加窗内几何重构。遇到切块端点阻塞时，把支撑域移到可行位置或单列整路重搜。对每个输出保留系数、时长、验证和复核记录。")
++    h2(279,"不再扩大什么")
++    para(305,"不继续堆叠对偶或逐接触预测器，不以单一学习停止模型替换几何判断。给足简单几何搜索后，网络的跨图独立优势尚不成立。不能将已有的分离轴、约束交换、图搜索、Bernstein 包围或神经分类器本身宣称为首创。")
++    h2(397,"下一项值得投入的比较")
++    para(424,"先完成论文方法与消融章节，再进行同一实体模型、同一初始路径、同一验收器下的外部连续规划器盲测。面向部署应单设非完整动力学和误差余量，优先验证定位、地图和跟踪误差怎样影响净空与可行率。")
++    line(505)
++    h2(538,"如何核查")
++    para(563,"仓库基准提交 63ebcda36228725306bb231262240eb5c8279f5e。运行说明、完整统计表、失败分析、数学证明与研究日志分别在 docs/mf11_*.md。原始数据的索引、表格和证书位于 results/mf11。结果页可按方法、地图、轮廓和任务编号复查。",sz=10.2,limit=623)
++    text(M,648,"数据来源与说明",10.5,INK)
++    refs=[
++        ("BARN 官方资料","https://www.cs.utexas.edu/~xiao/BARN/BARN.html"),
++        ("Moving AI 静态地图与原始场景","https://movingai.com/benchmarks/mapf/index.html"),
++        ("Stern 等，SoCS 2019","https://movingai.com/benchmarks/mapf.html"),
++        ("Glass-aware SLAM","https://github.com/VincentasR/Glass-aware-SLAM-project/tree/c15f2b942e9d36da29a4284679831164175c0c56"),
++        ("warehouse_project","https://github.com/AlexanderRex/warehouse_project/tree/4566daf8e20437a70a3e00e7910aae939883a47d"),
++        ("研究仓库","https://github.com/aaz-cell/Neural-Swept-Volume-Planner")]
++    for i,(v,url)in enumerate(refs):
++        x=M+(i%2)*D/2
++        y=675+22*(i//2)
++        text(x,y,v,10.2,BLUE)
++        line(y+3,x,width(v,10.2),BLUE,.5)
++        c.linkURL(url,(x,H-y-5,x+width(v,10.2),H-y+12),relative=0,thickness=0)
++    text(M,748,"本报告为实验研究记录。公开任务用于静态离线比较，不构成官方导航竞赛成绩。",9.8,MUTED)
++    end()
++
++
++def build(root,output):
++    global c,BASE,PAGE,layers,toc
++    BASE=root
++    PAGE=0
++    layers={}
++    toc=[]
++    fonts()
++    primary=summary("oneclock_original")
++    if [int(primary[k]['ok']) for k in ('B2','C6','gate')]!=[840,784,2578]:
++        raise ValueError("This text refers to the original run. Use your own tables in a replica.")
++    data=io.BytesIO()
++    c=canvas.Canvas(data,pagesize=A4,pageCompression=1,invariant=1)
++    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,boundary,conclusion):
++        render()
++    c.save()
++    writer=PdfWriter()
++    pdf=PdfReader(io.BytesIO(data.getvalue()))
++    if not len(pdf.pages)==PAGE==PAGES:
++        raise RuntimeError(PAGE)
++    for i,p in enumerate(pdf.pages):
++        item=writer.add_page(p)
++        for fig,transform in layers.get(i,[]):
++            item.merge_transformed_page(fig,transform)
++        writer.add_outline_item(toc[i],i)
++    writer.add_metadata({"/Title":"MF11 | 连续时间实体轨迹修复与独立复核",
++       "/Subject":"公开地图与合成实验报告","/Author":"Neural-Swept-Volume-Planner"})
++    output.parent.mkdir(exist_ok=True,parents=True)
++    staging=output.with_suffix(".tmp")
++    with staging.open("wb")as f:writer.write(f)
++    check=PdfReader(staging)
++    if any(title not in p.extract_text().replace("\n","") for title,p in zip(toc,check.pages)):
++        raise ValueError("missing title")
++    staging.replace(output)
++    print(len(pdf.pages),"pages",output)
++
++
++if __name__=="__main__":
++    a=argparse.ArgumentParser()
++    a.add_argument("--source",type=Path,default=Path("results/mf11"))
++    a.add_argument("--output",type=Path,default=Path("output/pdf/mf11-report.pdf"))
++    args=a.parse_args()
++    build(args.source,args.output)
+--- /dev/null
++++ b/reader11.html
+@@ -0,0 +1,326 @@
++<!doctype html>
++<html lang="zh-CN">
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<meta name="color-scheme" content="light dark">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
++<title>MF11 · 逐例核验连续轨迹修复</title>
++<style>
++:root {
++  --paper:#fcfbf7;--ink:#182c34;--dim:#455c68;--line:#d7dddb;--tint:#eef2ef;--a:#00675f;--b:#405d9a;
++  --danger:#a03318;--ok:#14623e;--white:#fff;
++}
++@media(prefers-color-scheme:dark){
++ :root{--paper:#131d24;--ink:#e5eeef;--dim:#b5c8cb;--line:#435960;--tint:#21313a;--a:#6adfd2;--b:#a4bdff;--danger:#ffad94;--ok:#7ce3ac;--white:#19262e}
++}
++*{box-sizing:border-box}
++body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.65 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums}
++main{max-width:1152px;margin:auto;padding:26px clamp(14px,4vw,48px) 52px}
++p{margin:0 0 .5rem}
++nav,header,.row,.result,.paging,figcaption,.fields{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
++nav{padding-bottom:12px;border-bottom:2px solid var(--ink);font-size:14px}
++nav strong{color:var(--a);letter-spacing:.08em}
++nav a{padding:5px;text-decoration:none;color:inherit}
++nav a:hover{text-decoration:underline}
++nav span{display:flex;gap:10px}
++header{padding:22px 0 12px;align-items:flex-end}
++h1{font:700 clamp(26px,4.2vw,41px)/1.27 "Noto Serif CJK SC",serif;margin:0 0 .55rem;letter-spacing:.015em}
++h2{font-size:19px;margin:0;line-height:1.45}
++section>h2,.row h2{margin-bottom:6px}
++section{margin-top:27px;padding-top:18px;border-top:1px solid var(--line)}
++header p,.sub,small,figcaption{color:var(--dim);font-size:13px}
++small{display:block;overflow-wrap:anywhere}
++label{font-size:13px;font-weight:500;color:var(--dim);display:grid;gap:4px;min-width:0}
++select,input,button{padding:.48em .68em;border-radius:5px;background:var(--white);border:1px solid var(--line);color:var(--ink);line-height:1.5;font-family:inherit;font-size:15px;max-width:100%;min-width:0;height:42px}
++select,button{cursor:pointer}
++button:hover:not(:disabled){background:var(--tint);border-color:var(--a)}
++button:disabled{opacity:.52;cursor:default}
++:focus-visible{outline:3px solid var(--b);outline-offset:3px}
++.fields{align-items:end;justify-content:start;flex-wrap:wrap}
++.fields label{flex:1 1 145px}
++.mainpick{display:grid;gap:12px;align-items:end;grid-template-columns:1.65fr 1fr 45px 1fr}
++#swap{padding:0;font-size:20px;width:45px}
++#clock{margin-top:10px}
++.result{margin-top:18px;padding:20px 0 10px;border-top:1px solid var(--line);align-items:baseline;gap:7px}
++.result b{font-size:clamp(28px,4.2vw,45px);font-weight:575;letter-spacing:-.03em;line-height:1.15}
++.result span{display:block;font-size:13px}
++.result small{margin-top:6px}
++.a,.a select{color:var(--a)}.b,.b select{color:var(--b)}
++.good{color:var(--ok)}.bad{color:var(--danger)}
++#paired{background:var(--tint);padding:9px 13px;border-radius:5px;font-size:14px;display:flex;flex-wrap:wrap;gap:.3em 1.5em}
++.chart{margin:14px 0}
++.bar{display:grid;grid-template-columns:minmax(85px,18%) 1fr minmax(110px,15%);gap:10px;align-items:center;margin:.55em 0}
++.bar b{font-size:14px;font-weight:510}
++.bar small,.bar b{overflow-wrap:anywhere}
++.lanes{background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 50%,transparent calc(50% + .5px));display:grid;gap:4px}
++.lanes>div{height:11px;background:var(--tint);border-radius:2px}
++.lanes i{display:block;height:100%;background:currentColor;border-radius:2px}
++.dual{display:flex;justify-content:space-between;font-size:13px;gap:4px}
++.bar .dual{justify-content:end;gap:12px}
++.legend{display:flex;gap:16px;font-size:13px}
++.legend span::before{content:"";display:inline-block;width:14px;height:8px;margin-right:6px;background:currentColor;border-radius:1px}
++.scroll{overflow-x:auto}
++table{border-collapse:collapse;width:100%;margin:8px 0 4px;font-size:14px;text-align:right}
++th,td{padding:8px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
++th{font-size:13px;color:var(--dim);font-weight:550}
++th:first-child,td:first-child{text-align:left;padding-left:1px}
++tbody tr:hover{background:var(--tint)}
++tbody td:first-child{max-width:340px;white-space:normal;overflow-wrap:anywhere}
++details{margin:13px 0}
++summary{cursor:pointer;font-weight:550}
++.paging{margin:10px 0;justify-content:end}
++.paging span{margin-right:auto;font-size:13px}
++.source{font:12px/1.5 ui-monospace,monospace;word-break:break-all}
++figure{margin:14px 0}
++figure img{display:block;width:100%;height:auto;border-radius:5px;background:#fff}
++figcaption{margin:9px 0}
++#cases label{flex:1 1 310px}
++[hidden]{display:none!important}
++#banner{background:var(--tint);color:var(--danger);padding:15px}
++footer{border-top:2px solid var(--ink);margin-top:30px;padding-top:12px;font-size:13px;color:var(--dim)}
++@media(max-width:715px){
++ .mainpick{grid-template-columns:minmax(0,1fr) 45px minmax(0,1fr)}
++ .mainpick label:first-child{grid-column:1/-1}
++ .result{display:grid;grid-template-columns:1fr 1fr;row-gap:15px}
++ .result>div:last-child{grid-column:1/-1}
++ .bar{grid-template-columns:72px minmax(60px,1fr) 97px;gap:6px}
++ .bar .dual{gap:7px}
++ .bar b,.legend,.dual,.bar small{font-size:12px}
++ nav span{gap:4px}
++ select,button,input{height:44px;font-size:16px}
++}
++@media print{
++ :root{--paper:white;--ink:black;--dim:#474747;--a:#00675f;--b:#405d9a;--tint:#eee}
++ nav span,button,#querytools,.paging{display:none}
++ main{padding:0}tr,.bar,.result,figure{break-inside:avoid}
++ body{print-color-adjust:exact}
++}
++</style>
++<main>
++<nav><strong>MF11　/　SWEPT VOLUME</strong><span><a href="#scores">配对结果</a><a href="#tasks">追查任务</a><a href="#cases">轨迹案例</a></span></nav>
++<header>
++ <div><h1>哪一步让轨迹通过了验证？</h1><p>静态地图 · 自由 SE(2) · 90 mm 净空 · 超时和未决均计失败</p></div>
++</header>
++<noscript>请在本地浏览器开启 JavaScript，或直接阅读 docs/mf11_report.md。</noscript>
++<div id="banner" hidden role="alert"></div>
++<div class="mainpick">
++ <label>实验组<select id="protocol"></select></label>
++ <label class="a">方法 A<select id="armA"></select></label>
++ <button id="swap" aria-label="交换方法">⇄</button>
++ <label class="b">对照 B<select id="armB"></select></label>
++</div>
++<p id="clock" class="sub"></p>
++<div class="fields">
++ <label>数据类别<select id="dataset"></select></label>
++ <label>地图标识<select id="map"></select></label>
++ <label>机器人轮廓<select id="body"></select></label>
++ <label id="ledgerLabel">离线可行性证据<select id="ledger"></select></label>
++ <button id="all">恢复全组</button>
++</div>
++<div id="scores" aria-live="polite" aria-atomic="true"></div>
++<section>
++ <div class="row"><h2>同一批任务的严格通过率</h2><div class="legend" id="legend"></div></div>
++ <div id="groups" class="chart"></div>
++ <div class="scroll"><table id="cost"></table></div>
++ <small>时钟列涵盖所选任务的全部尝试。另列的追加复核仅在产生候选时发生，按所选任务总数均摊。不同内核的查询单价不同。</small>
++ <details><summary>仅比较双方都成功的轨迹</summary><div class="scroll"><table id="quality"></table></div>
++ <small>表中的净空取各轨迹记录的保守下界，再取最小值。轨迹质量取共同成功样本均值。该子集不用于主要性能结论。</small></details>
++</section>
++<section id="tasks">
++ <h2>追查每一次挽救与退化</h2>
++ <p class="sub">这里的筛选只改变明细。上方汇总分母保持不变。</p>
++ <div class="fields" id="querytools">
++  <label>配对结果<select id="verdict">
++   <option value="diff">所有差异</option><option value="win">仅 A 成功</option><option value="loss">仅 B 成功</option>
++   <option value="none">均拒绝</option><option value="both">均成功</option><option value="">全部</option>
++  </select></label>
++  <label>任务编号包含<input id="search" placeholder="输入编号或地图名" type="search"></label>
++  <button id="extract">导出选中行 CSV</button>
++ </div>
++ <div class="scroll"><table id="tasktable"></table></div>
++ <div class="paging"><span id="count" aria-live="polite"></span><button id="prev">上一页</button><button id="next">下一页</button></div>
++ <small class="source" id="source"></small>
++</section>
++<section id="cases">
++ <h2>十二个可复查的历史案例</h2>
++ <p class="sub">案例来自对应版本的逐轮记录，独立于上方筛选。绘图中的采样轮廓用于说明运动过程。整段是否安全以连续证书为准。</p>
++ <div class="fields">
++  <label>案例<select id="casepick"></select></label>
++  <button id="play" hidden>播放记录</button>
++ </div>
++ <figure><img id="track" alt=""><figcaption><b id="uid"></b><span id="casefile"></span></figcaption></figure>
++</section>
++<footer>MF11 · Neural-Swept-Volume-Planner　/　离线仿真。相同历史任务在多个协议中反复出现。请在各自组内比较，不要将不同组相加。复现细节见 docs/mf11_reproduction.md。</footer>
++</main>
++<script id="db" type="application/json">__LOCAL_EVIDENCE__</script>
++<script>
++"use strict";
++const by=id=>document.getElementById(id);
++const names={B2:"Row8",B3:"A3",B5:"Long",C0:"C0",C5:"C5",C6:"C6",base:"原支撑点",gate:"实体修复",detour:"细格绕行",memo:"记忆复用",levels:"分层检查",axial:"原搜索",heap:"堆队列",bucket:"桶队列",lift:"投影恢复",hybrid:"组合",proxy:"点提议",proxy_cut:"点与反馈",solid:"实体提议",solid_cut:"实体与反馈",fast_base:"直接校正","fast_bandcoarse-2":"五档解析","fast_bandhand-2":"手工","fast_bandrand-2":"随机",full:"连续八步",four:"固定四步",random:"随机",rule:"规则",depth:"深度"};
++const status={feasible:"有验证构造",fixed_endpoint:"端点违反",duration:"时长不足",geometry_path:"通道隔断",nav_ball:"内圆隔断"};
++const display={barn:"BARN",room:"Room",maze:"Maze",random:"Random",street:"Street",nav:"Nav2"};
++const name=k=>names[k]||k;
++const escapeHTML=s=>String(s).replace(/[&<>"']/g,x=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
++const fixed=(v,d=2)=>Number.isFinite(v)?v.toFixed(d):"—";
++const signed=v=>v>0?"+"+fixed(v):fixed(v);
++const avg=a=>a.length&&a.every(Number.isFinite)?a.reduce((x,y)=>x+y,0)/a.length:NaN;
++const rate=(n,d)=>d?fixed(100*n/d)+"%":"—";
++const unique=a=>Array.from(new Set(a)).sort((x,y)=>x.localeCompare(y,"zh-CN",{numeric:true}));
++const quant=(arr,q)=>{
++ if(!arr.length)return NaN;
++ const u=(arr.length-1)*q, j=Math.floor(u),a=arr[j];
++ return a+(u-j)*((arr[j+1]??a)-a);
++};
++const options=(id,entries,cur)=>{
++ const el=by(id);
++ el.innerHTML=entries.map(([k,s])=>'<option value="'+escapeHTML(k)+'">'+escapeHTML(s)+'</option>').join("");
++ if(entries.some(x=>String(x[0])===cur))el.value=cur;
++};
++function table(id,head,rows) {
++ const fmt=(a,tag)=>"<tr>"+a.map(x=>"<"+tag+">"+escapeHTML(x)+"</"+tag+">").join("")+"</tr>";
++ by(id).innerHTML="<thead>"+fmt(head,"th")+"</thead><tbody>"+rows.map(a=>fmt(a,"td")).join("")+"</tbody>";
++}
++function measure(a,i){
++ const t=a.map(r=>r[i][2]).sort((x,y)=>x-y);
++ const count=a.reduce((s,r)=>s+r[i][0],0);
++ const audit=a.map(r=>r[i][3]??0);
++ return {ok:count,mean:avg(t),q50:quant(t,.5),q95:quant(t,.95),q99:quant(t,.99),audit:avg(audit),
++   queries:avg(a.map(r=>r[i][5])),timeouts:a.filter(r=>r[i][1]==="timeout").length};
++}
++function classify(r,i,j){
++ return r[i][0]?(r[j][0]?"both":"win"):(r[j][0]?"loss":"none");
++}
++let DB,group,ia,ib,base=[],detail=[],page=0,slide=0;
++const fields=["dataset","map","body","ledger"];
++const pageSize=10;
++function fill(start,refresh){
++ let keep=group.data;
++ fields.forEach((field,z)=>{
++  const items=unique(keep.map(r=>r[z+1]));
++  if(z>=start){
++   const selected=refresh?"":by(field).value;
++   const labels=z===0?display:(z===3?status:{});
++   options(field,[["","全部"],...items.filter(x=>x).map(k=>[k,labels[k]||k])],selected);
++  }
++  const val=by(field).value;
++  if(val)keep=keep.filter(r=>r[z+1]===val);
++ });
++ by("ledgerLabel").hidden=!group.data[0][4];
++ base=keep;
++ render();
++}
++function switchTest(){
++ group=DB.tests[Number(by("protocol").value)];
++ const labels=group.methods.map(k=>[k,name(k)===k?k:name(k)+" · "+k]);
++ options("armA",labels,group.default[0]);
++ options("armB",labels,group.default[1]);
++ by("clock").textContent=group.note;
++ by("source").textContent="results/mf11/"+group.source+"　SHA256　"+group.sha;
++ by("search").value="";
++ by("verdict").value="diff";
++ fill(0,true);
++}
++function render(){
++ const ka=by("armA").value,kb=by("armB").value;
++ ia=group.methods.indexOf(ka)+5;ib=group.methods.indexOf(kb)+5;
++ const a=measure(base,ia),b=measure(base,ib),n=base.length;
++ const common=base.filter(r=>classify(r,ia,ib)==="both");
++ const p=a.ok-common.length,m=b.ok-common.length,v=100*(p-m)/n;
++ let interval="所选分组为描述性比较";
++ if(n===group.data.length){
++  const row=group.pairs.find(o=>(o[0]===ka&&o[1]===kb)||(o[0]===kb&&o[1]===ka));
++  if(row&&Number.isFinite(row[2])&&Number.isFinite(row[3])){
++    const [l,h]=row[0]===ka?row.slice(2,4):[-row[3],-row[2]];
++    interval="95% 配对区间 ["+signed(100*l)+", "+signed(100*h)+"]";
++  }else interval="该组合未预列配对区间";
++ }
++ const block=(s,title,klass)=>'<div class="'+klass+'"><span>'+escapeHTML(title)+'</span><b>'+rate(s.ok,n)+'</b><small>'+s.ok+' / '+n+' 通过</small></div>';
++ by("scores").innerHTML='<div class="result">'+block(a,"A　"+name(ka),"a")+block(b,"B　"+name(kb),"b")+
++  '<div><span>差值 A − B，百分点</span><b class="'+(v>0?"good":v<0?"bad":"")+'">'+signed(v)+'</b><small>'+interval+'</small></div></div>'+
++  '<div id="paired"><span>共同成功 '+common.length+'</span><span class="good">仅 A 成功 '+p+'</span><span class="bad">仅 B 成功 '+m+'</span><span>共同失败 '+(n-p-m-common.length)+'</span><span>净增 '+(p-m)+'</span></div>';
++ by("legend").innerHTML='<span class="a">A　'+escapeHTML(name(ka))+'</span><span class="b">B　'+escapeHTML(name(kb))+'</span>';
++ const categories=unique(base.map(r=>r[1]));
++ const axis=categories.length>1?1:(by("body").value?1:3);
++ by("groups").innerHTML=unique(base.map(r=>r[axis])).map(k=>{
++  const list=base.filter(r=>r[axis]===k),t=list.length;
++  const win=i=>list.reduce((x,y)=>x+y[i][0],0);
++  const u=win(ia),v=win(ib);
++  const lane=(n,c)=>'<div><i class="'+c+'" style="width:'+(n*100/t)+'%"></i></div>';
++  const label=axis===1?display[k]||k:k;
++  return '<div class="bar"><div><b>'+escapeHTML(label)+'</b><small>n = '+t+'</small></div><div class="lanes">'+lane(u,"a")+lane(v,"b")+
++   '</div><div class="dual"><span class="a">'+rate(u,t)+'</span><span class="b">'+rate(v,t)+'</span></div></div>';
++ }).join("");
++ table("cost",["方法","平均 ms","P50","P95","P99","超时数","追加复核 ms","平均查询"],
++ [a,b].map((m,i)=>[(i?"B　":"A　")+name(i?kb:ka),fixed(m.mean),fixed(m.q50),fixed(m.q95),fixed(m.q99),m.timeouts,fixed(m.audit),fixed(m.queries,1)]));
++ table("quality",["方法","共同成功","时钟 ms","下界 mm","长度 m","jerk 积分"],
++ [ia,ib].map((k,i)=>{
++  const mean=x=>fixed(avg(common.map(r=>r[k][x])),3);
++  const low=common.map(r=>r[k][4]);
++  return [name(i?kb:ka),common.length,mean(2),low.length&&low.every(Number.isFinite)?fixed(Math.floor(1e6*Math.min(...low))/1e3,3):"—",mean(7),mean(8)];
++ }));
++ filter();
++}
++function filter(){
++ const q=by("search").value.toLowerCase().trim(),s=by("verdict").value;
++ detail=base.filter(r=>{
++  const v=classify(r,ia,ib);
++  return (!s||v===s||(s==="diff"&&(v==="win"||v==="loss")))&&(r[0].toLowerCase().includes(q)||r[2].toLowerCase().includes(q));
++ });
++ page=0;
++ list();
++}
++function list(){
++ const before=page*pageSize,shown=detail.slice(before,before+pageSize);
++ const label=m=>m[0]?"通过":m[1]||"拒绝";
++ table("tasktable",["原任务 UID","轮廓","A","A ms","B","B ms","离线证据"],shown.map(r=>[r[0],r[3],label(r[ia]),fixed(r[ia][2]),label(r[ib]),fixed(r[ib][2]),status[r[4]]||"—"]));
++ by("prev").disabled=!page;
++ by("next").disabled=before+pageSize>=detail.length;
++ by("extract").disabled=!detail.length;
++ by("count").textContent=detail.length?(before+1)+"–"+(before+shown.length)+" / "+detail.length+" 条":"没有匹配的记录";
++}
++function download(){
++ const columns=["success","reason","ms","audit_ms","lower","queries","steps","length","jerk"];
++ const head=["trial","uid","dataset","map","body","evidence","A","B",...columns.map(x=>"A_"+x),...columns.map(x=>"B_"+x)];
++ const cell=x=>'"'+String(x??"").replace(/"/g,'""')+'"';
++ const csv=[head,...detail.map(r=>[group.tag,...r.slice(0,5),by("armA").value,by("armB").value,...r[ia],...r[ib]])].map(a=>a.map(cell).join(",")).join("\r\n");
++ const url=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
++ const a=document.createElement("a");
++ a.href=url;
++ a.download=group.tag+"-pairs.csv";
++ a.click();
++ setTimeout(()=>URL.revokeObjectURL(url),1000);
++}
++function trace(k=0){
++ const item=DB.cases[Number(by("casepick").value)];
++ slide=k;
++ by("track").src=item.media[k];
++ by("track").alt=item.title+"，"+item.uid;
++ by("uid").textContent=item.uid;
++ by("casefile").textContent="cases/"+item.kind+"/trace.csv";
++ by("play").hidden=item.media.length<2;
++ by("play").textContent=k?"显示静态图":"播放记录";
++}
++try{
++ DB=JSON.parse(by("db").textContent);
++ options("protocol",DB.tests.map((x,i)=>[i,x.title]));
++ options("casepick",DB.cases.map((x,i)=>[i,x.title]));
++ by("protocol").onchange=switchTest;
++ by("casepick").onchange=()=>trace();
++ by("play").onclick=()=>trace(1-slide);
++ by("armA").onchange=by("armB").onchange=render;
++ by("swap").onclick=()=>{const a=by("armA"),b=by("armB");[a.value,b.value]=[b.value,a.value];render()};
++ fields.forEach((k,i)=>by(k).onchange=()=>fill(i+1,false));
++ by("all").onclick=()=>fill(0,true);
++ by("prev").onclick=()=>{page--;list()};
++ by("next").onclick=()=>{page++;list()};
++ by("verdict").onchange=by("search").oninput=filter;
++ by("extract").onclick=download;
++ switchTest();
++ trace();
++}catch(e){
++ by("banner").hidden=false;
++ by("banner").textContent="本地记录未能载入。"+e.message;
++ throw e;
++}
++</script>
++</html>
+--- /dev/null
++++ b/reader11.py
+@@ -0,0 +1,170 @@
++"""Build a portable local evidence reader without a server or third-party JS.
++
++Input tables and tracks remain authoritative.  Never merge different clocks.
++This tool does not import the solver, create model files or run an experiment.
++"""
++import argparse
++import base64
++import csv
++import hashlib
++import json
++import math
++import os
++from pathlib import Path
++from collections import defaultdict
++
++DEFAULT = Path(os.getenv("MF11_OUT", "results/mf11"))
++# tag, Chinese label, initial pair, eligible n, clock note
++GATE = "局部 35 ms · 同一时钟含独立几何谓词 · 逐时刻存档重放另列"
++FULL = "整路 500 ms · 从起终点开始，允许更换前端和时长 · 归档重放另列"
++RISK = "固定几何求解器 · 第 2 步后可决定停止 · 拒绝、超时计入分母"
++SETS = [
++    ("oneclock_original", "历史  ·  首个失败窗口", "gate B2", 3050, GATE),
++    ("maps2_window_fresh", "确认  ·  30 幅新图的窗口", "gate B2", 1617, GATE+" · gate 共享覆盖树，levels 分层"),
++    ("cross_original", "消融  ·  实体与反馈", "solid_cut proxy", 3050, "同一求解配置 · 保留点验证对照 · 独立区域复核另列"),
++    ("parity_original", "计时  ·  预留归档复核", "memo C6", 3050, "局部 35 ms · 早期版本 · 额外复核另列"),
++    ("oneclock_sealed", "复测  ·  迷宫及随机障碍", "gate B2", 2098, GATE),
++    ("oneclock_city", "复测  ·  街区新尺寸", "gate B2", 451, GATE),
++    ("oneclock_ros2", "实测地图仿真  ·  第一组", "detour gate", 169, GATE),
++    ("oneclock_rosplus", "实测地图仿真  ·  迁移组", "detour gate", 218, GATE),
++    ("wave_original", "整路  ·  原任务", "bucket axial", 3295, FULL),
++    ("maps2_route_fresh", "整路  ·  30 幅新图", "bucket axial", 2180, FULL),
++    ("eval_independent", "合成  ·  独立种子", "fast_bandcoarse-2 B5", 1600, "点场景 35 ms · 使用完整轮廓与原始点障碍 · 不能作为占据图结论"),
++    ("eval_shapes", "合成  ·  未见轮廓", "fast_bandcoarse-2 B5", 400, "点场景 35 ms · 原始点障碍 · 新轮廓"),
++    ("risk_holdout", "神经停止  ·  程序图留出", "net1101 full", 2209, RISK),
++    ("risk_transfer", "神经停止  ·  程序图迁移", "net1101 full", 1135, RISK),
++    ("risk_original", "神经停止  ·  历史地图", "net1101 full", 3050, RISK),
++    ("risk_challenge", "神经停止  ·  公开图扩展", "net1101 full", 1159, RISK),
++]
++CASES = [
++    ("point_region", "点检通过，实体拒绝"),
++    ("feedback", "新接触送回下一步"),
++    ("row_only", "保留 Row 成功的反例"),
++    ("solid_only", "实体接触恢复通行"),
++    ("insert_win", "新增支撑点成功"),
++    ("insert_loss", "新增支撑点的退化"),
++    ("fixed", "窗口边界阻塞"),
++    ("narrow", "优化缓冲过大"),
++    ("portal", "内接圆隔断"),
++    ("lift", "固定时长的内部重构"),
++    ("stopped", "提前停止的损失"),
++    ("exchange", "从点提议进入约束交换"),
++]
++
++
++def rows(p):
++    with p.open(encoding="utf8", newline="") as f:
++        yield from csv.DictReader(f)
++
++
++def digest(path):
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def num(row, key):
++    v = row.get(key)
++    if v:
++        v = float(v)
++        if math.isfinite(v):
++            return v
++    return None
++
++
++def series(out, block, closure):
++    tag, title, pair, size, note = block
++    which = tag.removesuffix("_fresh")
++    path = out / (which + ".csv")
++    maps = None
++    if which != tag:
++        maps = {i["file"] for i in rows(out / "maps2/maps.csv") if not i["repeated"]}
++        if len(maps) != 30:
++            raise ValueError("MAPF split drift")
++    raw = defaultdict(dict)
++    meta = {}
++    for r in rows(path):
++        if r.get("front") == "endpoint" or (maps is not None and r["map"] not in maps):
++            continue
++        y, k, uid = int(r["success"]), r["method"], r["uid"]
++        if y not in (0,1) or (y and int(r.get("wrong") or "0")):
++            raise ValueError((tag,uid,"unverified"))
++        if k in raw[uid]:
++            raise ValueError((tag,uid,k,"duplicate"))
++        record = [uid,r["dataset"],r["map"],r["name"]]
++        if meta.setdefault(uid,record) != record:
++            raise ValueError((tag,uid,"different initial problem"))
++        trial = [y,r["reason"]]+[num(r,f) for f in ("ms","audit_ms","lower","queries","steps","length","jerk")]
++        if trial[2] is None or trial[2] < 0:
++            raise ValueError((tag,uid,k,"no duration"))
++        raw[uid][k]=trial
++    methods = sorted(next(iter(raw.values())))
++    keys = pair.split()
++    if len(raw)!=size or set(keys)-set(methods):
++        raise ValueError((tag,len(raw),methods))
++    data = []
++    for uid,m in raw.items():
++        if sorted(m)!=methods:
++            raise ValueError((tag,uid,"missing arm"))
++        label=closure[uid] if tag.endswith("_original") and tag!="wave_original" else ""
++        data.append(meta[uid]+[label]+[m[k] for k in methods])
++    s=out/"tables"/tag
++    pairs=[]
++    if (s/"summary.csv").is_file():
++        checks={r['method']:r for r in rows(s/'summary.csv') if r['dataset']=='all'}
++        for i,k in enumerate(methods):
++            n=int(checks[k]["n"])
++            ok=int(checks[k]["ok"])
++            if n!=size or ok!=sum(a[5+i][0] for a in data):
++                raise ValueError((tag,k,"wrong denominator or membership"))
++    if (s/"paired.csv").is_file():
++        for r in rows(s/"paired.csv"):
++            if r["dataset"]=="all" and {r["method"],r["ref"]}<=set(methods):
++                if int(r["n"])!=size:
++                    raise ValueError("wrong pairing")
++                pairs.append([r["method"],r["ref"],num(r,"gain_lo"),num(r,"gain_hi"),num(r,"clusters")])
++    return dict(tag=tag,title=title,default=keys,methods=methods,note=note,data=data,
++                pairs=pairs,source=path.name,sha=digest(path))
++
++
++def assets(out):
++    res=[]
++    for kind,title in CASES:
++        trace=list(rows(out/"cases"/kind/"trace.csv"))
++        p=out/"figures"/"cases"/(kind+".png")
++        media=[]
++        for ext in ("png","gif"):
++            z=p.with_suffix("."+ext)
++            if z.is_file():
++                media.append("data:image/"+ext+";base64,"+base64.b64encode(z.read_bytes()).decode("ascii"))
++        if not media:
++            raise FileNotFoundError(p)
++        res.append(dict(title=title,uid=trace[0]["uid"],kind=kind,media=media))
++    return res
++
++
++def build(out, target, preview=False):
++    closure={r['uid']:r['outcome'] for r in rows(out/'closure.csv')}
++    if len(closure)!=3050:
++        raise ValueError("closure ledger changed")
++    blocks=SETS
++    if preview:
++        blocks=[("oneclock_dev","开发组  ·  界面自测","gate B2",327,GATE),SETS[2],SETS[8],SETS[10]]
++    doc = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
++    package=dict(tests=[series(out,x,closure)for x in blocks],cases=assets(out))
++    body=json.dumps(package,allow_nan=False,separators=(",",":"),ensure_ascii=False).replace("<","\\u003c")
++    if doc.count("__LOCAL_EVIDENCE__")!=1:
++        raise ValueError("bad template")
++    target.parent.mkdir(parents=True,exist_ok=True)
++    tmp=target.with_suffix(".tmp")
++    tmp.write_text(doc.replace("__LOCAL_EVIDENCE__",body),encoding='utf8')
++    tmp.replace(target)
++    print(target,len(blocks),sum(len(x['data'])*len(x['methods']) for x in package['tests']),digest(target))
++
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser()
++    parser.add_argument("--out",type=Path,default=DEFAULT)
++    parser.add_argument("--file",type=Path)
++    parser.add_argument("--preview", action="store_true")
++    a=parser.parse_args()
++    name="preview.html" if a.preview else "mf11.html"
++    build(a.out,a.file or a.out/name,a.preview)
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,12 @@
++# CPython 3.10, Linux x86_64. A CPU-only build of PyTorch 2.8.0 is sufficient.
++numpy==2.2.6
++scipy==1.15.3
++shapely==2.0.7
++osqp==1.0.5
++PyYAML==6.0.3
++matplotlib==3.10.9
++pillow==12.2.0
++torch==2.8.0
++networkx==3.4.2
++mpmath==1.3.0
++clarabel==0.11.1
+--- /dev/null
++++ b/resource11.json
+@@ -0,0 +1,31 @@
++{
++  "version":"11.87",
++  "seed":118701,
++  "problem":"Frozen historical 3050 first failing windows, already inspected. Additional diagnostic. Never used to select a network.",
++  "hypothesis":"The advantage from correcting complete regions persists without the 35 ms clock, at matched update counts and at the previous two finite query allowances. Learned band placement must outperform analytic placement under the same solver and the same verifier.",
++  "censor":"For iteration and work controls a defensive 120 seconds per call must never trigger. Require no timeouts in these arms. A query overrun in a non-preemptible native call rejects the attempt. Report both spent and authorized work.",
++  "unit":"Solver native distance tests: MF10 sdf+extra+calls; MF11 full body and entity pairs. Additional validation after the solver is mandatory in every group and accounted independently. These two units have unequal FLOPs.",
++  "iteration":"A nonzero change of the predicted band costs one update. All successful fixed-support outputs must have exactly the original segment durations. Gate permits reconstruction and is included only as a separate upper-capability diagnostic.",
++  "clock":"Copy inputs, make the initial choice, run the solver, true area verification, dyadic tube, independent GEOS predicates. Legacy dense archive replay remains a separate veto.",
++  "arms":{
++    "k4":[4, null, 120000, "core"],
++    "k8":[8, null, 120000, "full"],
++    "k16":[16, null, 120000, "core"],
++    "q300":[8, 300, 120000, "core"],
++    "q1000":[8, 1000, 120000, "core"],
++    "timed":[8, null, 35, "placements"]
++  },
++  "methods":{
++    "core":["B2","B5","C6","base","fast_bandcoarse-2","fast_policy1-1101"],
++    "full":["B2","B3","B5","C0","C5","C6","base","fast_bandhand-2","fast_bandrand-2","fast_bandcoarse-2","fast_policy1-1101","gate"],
++    "placements":["base","fast_bandhand-2","fast_bandrand-2","fast_bandcoarse-2","fast_policy1-1101","fast_policy1-1102","fast_policy1-1103"]
++  },
++  "comparisons":[
++    ["base","B2"],["base","B5"],["base","C6"],
++    ["gate","base"],["gate","B2"],["gate","C6"],
++    ["fast_bandcoarse-2","base"],
++    ["fast_policy1-1101","base"],["fast_policy1-1101","fast_bandcoarse-2"],
++    ["fast_policy1-1101","fast_bandrand-2"],["fast_policy1-1101","fast_bandhand-2"],
++    ["fast_policy1-1102","base"],["fast_policy1-1103","base"]
++  ]
++}
+--- /dev/null
++++ b/resource11.py
+@@ -0,0 +1,141 @@
++"""Full historical repair population under K, work and cold wall-clock controls."""
++from functools import partial
++import hashlib
++import json
++from pathlib import Path
++import sys
++
++import numpy as np
++
++from protocol import OUT, BASES, SAFE, group, write, read, sha
++from common11 import common
++from oneclock11 import execute, control
++from paired11 import compare, dataset, check_lock
++from trial11 import startup
++
++SPEC = json.loads(Path(__file__).with_suffix(".json").read_text())
++TAGS = tuple("resource_" + v for v in SPEC["arms"])
++
++
++def restricted(grid, task, name, method, cap, *, k, allowance):
++    if method.startswith("fast_"):
++        return common(grid, task, name, "base", cap, k=k, quota=allowance, proposal=method)
++    return common(grid, task, name, method, cap, k=k, quota=allowance)
++
++
++def arm(which):
++    k, quota, cap, cohort = SPEC["arms"][which]
++    methods = SPEC["methods"][cohort]
++    allowance = np.inf if quota is None else quota
++    solve = partial(restricted, k=k, allowance=allowance)
++
++    def run(grid, sc, name, m, deadline):
++        r, plan = execute(grid, sc, name, m, deadline, backend=solve)
++        # The cap includes the call to the original solver, diagnostics are logged
++        # afterwards. A proposal rejected by the clock never becomes a plan.
++        if m != "gate" and int(r.get("steps",0)) > k:
++            raise ValueError((which,m,"excess outer corrections"))
++        n = int(r.get("queries", 0))
++        r["quota_excess"] = max(0,n-allowance)
++        r["unit"] = "sdf+extra+calls" if m in BASES else "entity"
++        if r["quota_excess"] and (plan is not None or r["success"]):
++            raise ValueError((which,m,"overspent plan"))
++        if which != "timed" and (r["reason"]=="timeout" or r["ms"]>deadline):
++            raise RuntimeError((which,m,"diagnostic watchdog changed result"))
++        if plan is not None:
++            if m != "gate" and not np.array_equal(plan.durations,sc[2]):
++                raise ValueError("changed time basis")
++            if not (r['lower'] >= SAFE and r['integer_code']==1 and r['success']):
++                raise ValueError("unverified output")
++        return r,plan
++
++    return methods,cap,run
++
++
++def identity(sc):
++    return hashlib.sha256(b"".join(x.tobytes()for x in sc[1:])).hexdigest()
++
++
++def check():
++    # Select the first raw development example from each family before solving.
++    check_lock()
++    cases={}
++    for _,g,items in dataset("dev"):
++        for meta,sc in items:
++            if sc is not None:
++                cases.setdefault(meta['dataset'],(g,meta,sc))
++        if len(cases)==6:break
++    if len(cases)!=6:raise ValueError(cases.keys())
++    records=[]
++    startup(SPEC["methods"]["full"] + SPEC["methods"]["placements"])
++    for d,(g,meta,sc) in cases.items():
++        initial=identity(sc)
++        name=meta["name"]
++        for test in SPEC["arms"]:
++            methods,cap,run=arm(test)
++            for m in methods:
++                r,p=run(g,sc,name,m,cap)
++                if p is not None:control(g,sc,name,m,r,p)
++                assert initial==identity(sc)
++                if test=="k8" and m in BASES+("base","gate"):
++                    old,traj=execute(g,sc,name,m,cap)
++                    if traj is not None:control(g,sc,name,m,old,traj)
++                    assert r['reason']==old['reason'] and r["success"]==old["success"]
++                    if r['success']:
++                        assert np.array_equal(traj.coefficients,p.coefficients)
++                        assert np.array_equal(traj.durations,p.durations)
++                records.append(dict(uid=meta["uid"],dataset=d,method=m,arm=test,seed=SPEC['seed'],
++                                    **{k:r.get(k)for k in ["success","ms","reason","lower","steps","queries","quota_excess"]}))
++        try:
++            common(g,sc,name,"gate",35,k=4)
++        except ValueError:
++            pass
++        else:
++            raise AssertionError("variable support included in matched K")
++    write(OUT/"resource_checks.csv",records)
++    print("checks",len(records),"families",len(cases),"passed",sum(v["success"]for v in records))
++
++
++def full(keys):
++    for test in keys:
++        methods,cap,run=arm(test)
++        startup(methods)
++        compare("resource_"+test,"original",False,methods,cap,SPEC["seed"],run,control,stamp=SPEC)
++
++
++def report():
++    from late_report11 import record
++    rows=[]
++    for tag in TAGS:
++        records=read(OUT/(tag+".csv"))
++        methods={v["method"]for v in records}
++        test=tag.split("_")[1]
++        k,quota,cap,cohort=SPEC["arms"][test]
++        if methods!=set(SPEC["methods"][cohort]):
++            raise ValueError((tag,methods))
++        costs=record(tag,SPEC["comparisons"])
++        indexed={a["method"]:a for a in costs}
++        for (m,),data in sorted(group(records,"method").items()):
++            assert len(data)==len({r["uid"]for r in data})==3050
++            excess=np.array([int(r["quota_excess"])for r in data])
++            good=np.array([int(r["success"])for r in data],bool)
++            assert not excess[good].any()
++            assert all(r["reason"]=="query" for r,x in zip(data,excess)if x)
++            r=indexed[m]
++            rows.append(dict(arm=test,method=m,denominator=len(data),k=k if m!="gate" else None,
++                             cap=cap if test=="timed" else None,quota=quota,unit=data[0]["unit"],
++                             steps=r["steps"],success=int(good.sum()),p95=r["p95"],ms=r["ms"],
++                             spent=r["queries"],over=int(np.sum(excess>0)),
++                             average_over=excess[excess>0].mean() if excess.any() else 0.,
++                             worst_over=excess.max(),archive_ms=r["audit"],digest=sha(OUT/(tag+".csv"))))
++        print(test,{r["method"]:r["success"]for r in rows if r["arm"]==test},flush=True)
++    write(OUT/"tables/resource.csv",rows)
++
++
++if __name__=="__main__":
++    for op in sys.argv[1:]:
++        if op=="check":check()
++        elif op=="full":full(SPEC["arms"])
++        elif op=="report":report()
++        elif op in SPEC["arms"]:full([op])
++        else:raise ValueError(op)
+--- a/restore11.py
++++ b/restore11.py
+@@ -1,34 +1,156 @@
+-"""Materialize the immutable MF10 CSVs shipped inside its publication archive.
+-Do not write into results/mf10. Check against the *measured* hashes from MF11.
++"""Rebuild any recorded flat MF11 source snapshot in a new directory.
++
++Only plain-text files are written. Diffs are interpreted as data; nothing from
++the tables is executed. No fuzzy matching, existing checkout or Git index.
+ """
++import argparse
++import csv
++import hashlib
++import json
+ import os
+-import json
+-import hashlib
+ from pathlib import Path
+-from zipfile import ZipFile
+-import shutil
++import re
++import tempfile
+ 
+-def main():
+- directory=Path(os.environ['MF11_OUT'])/'mf10-index'
+- folder=Path('results/mf10')
+- files=json.loads(Path(__file__).with_name('index11.json').read_text())
+- directory.mkdir(parents=True,exist_ok=True)
+- for name,h in files.items():
+-  p=directory/name
+-  if p.exists():data=p.read_bytes()
+-  elif (folder/name).is_file():data=(folder/name).read_bytes()
+-  else:
+-   with ZipFile(folder/'mf10_report.zip')as archive:data=archive.read('results/mf10/'+name)
+-  if hashlib.sha256(data).hexdigest()!=h:raise ValueError('unexpected historical result: '+name)
+-  if not p.exists():p.write_bytes(data)
+- print('MF10 index verified',len(files),directory)
+- if os.getenv('MF11_SLAM'):
+-  sources=json.loads(Path(__file__).with_name('slam_sources.json').read_text())
+-  for kind,entries in sources.items():
+-   for r in entries:
+-    src=Path(os.environ['MF11_SLAM'])/kind/r['path']
+-    if hashlib.sha256(src.read_bytes()).hexdigest()!=r['sha256']:raise ValueError(src)
+-    dest=directory.parent/'raw'/kind/r['path']
+-    dest.parent.mkdir(exist_ok=True,parents=True)
+-    if not dest.exists():shutil.copyfile(src,dest)
+-if __name__=='__main__':main()
++HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
++MISSING = "\\ No newline at end of file\n"
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++def leaf(s):
++    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",s):
++        raise ValueError(("invalid filename",s))
++    return s
++
++def path_header(line,prefix,folder):
++    if line==prefix+"/dev/null\n":
++        return None
++    if not line.startswith(prefix+folder+"/") or not line.endswith("\n"):
++        raise ValueError(("path header", line))
++    return leaf(line[len(prefix)+2:-1])
++
++def patch(d, raw):
++    lines=raw.splitlines(keepends=True)
++    i=0
++    while i<len(lines):
++        src=path_header(lines[i],"--- ","a")
++        dst=path_header(lines[i+1],"+++ ","b")
++        if (not src and not dst or src and src!=dst and dst or
++            src and src not in d or not src and dst in d):
++            raise ValueError(("invalid edit", src, dst))
++        i+=2
++        prior=d[src].splitlines(keepends=True) if src else []
++        pos=0
++        new=[]
++        nh=0
++        while i<len(lines) and lines[i].startswith("@@ "):
++            m=HEADER.fullmatch(lines[i])
++            if not m:
++                raise ValueError(("invalid hunk",lines[i]))
++            a,n,b,k=(int(s or 1) for s in m.groups())
++            i+=1
++            nh+=1
++            offset=a-int(bool(n))
++            if offset<pos or offset>len(prior):
++                raise ValueError(("discontinuous source",src))
++            new.extend(prior[pos:offset])
++            pos=offset
++            if b-int(bool(k))!=len(new):
++                raise ValueError(("discontinuous target",dst))
++            while n>0 or k>0:
++                op=lines[i][0]
++                text=lines[i][1:]
++                i+=1
++                if i<len(lines)and lines[i]==MISSING:
++                    text=text.removesuffix("\n")
++                    i+=1
++                if op not in (" ","+","-"):
++                    raise ValueError(("invalid diff command",op))
++                if op!="+":
++                    if pos>=len(prior) or prior[pos]!=text:
++                        raise ValueError(("original text mismatch",src,pos))
++                    pos+=1
++                    n-=1
++                if op!="-":
++                    new.append(text)
++                    k-=1
++                if min(n,k)<0:
++                    raise ValueError("negative hunk length")
++        if not nh:
++            raise ValueError(("no edits",src,dst))
++        new.extend(prior[pos:])
++        if dst:
++            d[dst]="".join(new)
++        elif new:
++            raise ValueError(("incomplete deletion",src))
++        else:
++            del d[src]
++
++def history(base,target=None):
++    src={}
++    previous="empty"
++    with (base/"changes/index.csv").open()as f:
++        chain=list(csv.DictReader(f))
++    for row in chain:
++        tag=leaf(row["version"])
++        if row["previous"]!=previous:
++            raise ValueError(("broken version link",previous,tag))
++        raw=(base/"changes"/(tag+".patch")).read_bytes()
++        if sha(raw)!=row["patch_sha"]:
++            raise ValueError((tag,"patch digest mismatch"))
++        patch(src, raw.decode())
++        m=json.loads((base/"versions"/tag/"manifest.json").read_text())
++        if row["base"]!=m["base"] or {k:sha(v.encode())for k,v in src.items()}!=m["files"]:
++            raise ValueError((tag,"source fingerprint mismatch"))
++        previous=tag
++        if tag==target:
++            break
++    if not chain or (target and previous!=target):
++        raise ValueError(("unknown target",target))
++    return previous,src
++
++def save(dest,files):
++    if dest.exists() or dest.is_symlink():
++        raise FileExistsError("Use a new folder. Existing paths are never updated.")
++    dest.parent.mkdir(parents=True,exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
++        root=Path(tmp)/"mf11"
++        root.mkdir()
++        for k,v in files.items():
++            (root/leaf(k)).write_bytes(v.encode())
++        if dest.exists()or dest.is_symlink():
++            raise FileExistsError(dest)
++        root.rename(dest)
++
++def test():
++    import difflib
++    state={}
++    def diff(a,b):
++        return "".join(r if r.endswith("\n") else r+"\n"+MISSING
++                    for r in difflib.unified_diff((a or "").splitlines(True),(b or "").splitlines(True),
++                         fromfile="a/demo" if a else "/dev/null",tofile="b/demo" if b else "/dev/null"))
++    chain=[None,"old first\nsame\nend","new first\nsame\nend revised\n",
++           "a\nb\nc\nd\n"*8+"z\n","a\nb\nc\nd\n"*7+"v\n",None]
++    for a,b in zip(chain,chain[1:]):
++        patch(state,diff(a,b))
++        if state.get("demo")!=b:raise ValueError("diff roundtrip failed")
++    for text in ("../danger","/escape","a/b","a\n","", ".."):
++        try:leaf(text)
++        except ValueError:continue
++        raise ValueError("unsafe path")
++    try:patch({"demo":"other\n"},diff("hi\n","bye\n"))
++    except ValueError:return
++    raise ValueError("wrong base contents accepted")
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser()
++    parser.add_argument("--out",type=Path,default=os.getenv("MF11_OUT","results/mf11"))
++    parser.add_argument("--to",help="Version tag from changes/index.csv")
++    parser.add_argument("--dest",type=Path,help="Optional new output folder")
++    a=parser.parse_args()
++    test()
++    tag,content=history(a.out,a.to)
++    if a.dest:
++        save(a.dest,content)
++    print("Verified to",tag,len(content),"files",a.dest or "in memory")
+--- /dev/null
++++ b/retrospect11.py
+@@ -0,0 +1,127 @@
++"""Post hoc capability diagnostics on independent problems with no earlier classification.
++
++Never adjust a recorded action, score or task list. Extra witnesses are archived
++separately and cannot be used as supervision or as online successes.
++"""
++import io
++import sys
++import json
++import hashlib
++from collections import Counter
++import numpy as np
++
++import maps2
++from closure11 import check
++from outer_int11 import IntegerCover
++from protocol import OUT,group,write,read,sha,dump,atomic,pin
++from trial11 import scene_hash
++
++book=OUT/'tables'/'maps2_book.csv'
++folder=OUT/'maps2_late'
++cfg=dict(max_ms=120000,f=96,k=512,action="gate",scope="all unknown rows, post hoc diagnostics only")
++
++def eligible():
++    pending={(r["uid"],r["kind"]):r for r in read(book) if r["state"]=="unknown"}
++    return pending
++
++def problems():
++    pending=eligible()
++    for (i,g,cases),(j,h,paths) in zip(maps2.stream(),maps2.stream(True),strict=True):
++        assert i==j and np.array_equal(g.a,h.a)
++        selected=[]
++        for (meta,task),(m,t) in zip(cases,paths,strict=True):
++            assert meta==m
++            uid=m["uid"]
++            for part in ("route","window"):
++                item=pending.pop((uid,part),None)
++                if item is None:continue
++                if part=="route":
++                    endpoints=np.c_[g.world(np.asarray(t[1:3])),np.zeros(2)]
++                else:
++                    assert scene_hash(task)==m['scene_sha']
++                    endpoints=task[1][[0,-1]]
++                selected.append((item,endpoints,task))
++        if selected:yield i,g,selected
++    if pending:raise ValueError("mismatched inputs")
++
++def replay():
++    rows=[]
++    for i,g,selected in problems():
++        for v,e,sc in selected:
++            if v["kind"]!="window":continue
++            uid=v["uid"]
++            key=hashlib.sha256(uid.encode()).hexdigest()
++            log=folder/(key+'.json')
++            output=folder/(key+'.npz')
++            if log.exists():
++                r=json.loads(log.read_text())
++            else:
++                raw,p=maps2.measure(g,sc,sc[0],"gate",cfg['max_ms'])
++                if raw['reason']=='timeout':raise RuntimeError("diagnostic watchdog")
++                r=dict(uid=uid,name=sc[0],map=v['map'],prior=v['result'],inputs=scene_hash(sc),
++                       ms=raw['ms'],reason=raw['reason'],constructed=0)
++                if p is not None:
++                    a,b=p.coefficients,p.durations
++                    ok,detail=check(g,sc,a,b)
++                    if not ok:
++                        raise RuntimeError((uid,"independent refusal",detail))
++                    r.update(detail)
++                    data=io.BytesIO()
++                    np.savez_compressed(data,c=a,t=b)
++                    atomic(output,data.getvalue())
++                    r.update(constructed=1,hash=hashlib.sha256(a.tobytes()+b.tobytes()).hexdigest(),
++                             file=output.name,archive_sha=sha(output))
++                dump(log,r)
++            assert r['inputs']==scene_hash(sc) and r['uid']==uid
++            if r['constructed']:
++                assert sha(output)==r['archive_sha']
++                with np.load(output,allow_pickle=False)as z:
++                    a,b=z['c'],z['t']
++                assert hashlib.sha256(a.tobytes()+b.tobytes()).hexdigest()==r['hash']
++                assert check(g,sc,a,b)[0]
++            rows.append(r)
++    write(folder/'witness.csv',rows)
++    print("no-clock check",Counter((r["prior"],r["reason"])for r in rows),flush=True)
++
++def refine():
++    positive={r['uid']for r in read(folder/'witness.csv')if int(r['constructed'])}
++    covers={}
++    rows=[]
++    for i,g,selected in problems():
++        components={}
++        for v,e,sc in selected:
++            uid=v['uid']
++            name=v['name']
++            result=dict(uid=uid,kind=v['kind'],map=v['map'],name=name,initial=v['result'])
++            if v['kind']=='window' and uid in positive:
++                result.update(state='constructed')
++            else:
++                if name not in covers:
++                    marker=(0.,-.12) if name=='hook11'else None
++                    c=IntegerCover(name,cfg['f'],cfg['k'],marker)
++                    covers[name]=c
++                    dump(folder/(name+".json"),dict(f=c.f,k=c.k,marker=c.marker.tolist(),
++                        meta=c.meta.tolist(),mask_sha=hashlib.sha256(c.masks.tobytes()).hexdigest()))
++                c=covers[name]
++                if name not in components:
++                    components[name]=c.solve(g)
++                find,info=components[name]
++                for x in e:c.validate_index(x)
++                u,w=find(e)
++                result.update(state='separated' if u!=w else 'unknown',
++                              component0=u,component1=w,components=info[0],nodes=info[1],links=info[2])
++            rows.append(result)
++        print("map",i,Counter(v['state']for v in rows),flush=True)
++    assert len(rows)==len(eligible())
++    write(folder/'report.csv',rows)
++    print(Counter((v['kind'],v['state'])for v in rows))
++
++if __name__=='__main__':
++    pin()
++    folder.mkdir(exist_ok=True)
++    conf=folder/'fixed.json'
++    plan=dict(cfg,original=sha(book),tasks=sha(OUT/'maps2'/'tasks.csv'))
++    if conf.is_file()and json.loads(conf.read_text())!=plan:raise ValueError("changed diagnostic inputs")
++    if not conf.exists():dump(conf,plan)
++    for key in sys.argv[1:]:
++        {'replay':replay,'refine':refine}[key]()
+--- a/snapshot11.py
++++ b/snapshot11.py
+@@ -3,7 +3,8 @@
+ import subprocess
+ def snapshot(tag):
+  root=OUT/'versions'/tag
+- files=sorted(p for p in Path('neural_swept/mf11').rglob('*') if p.suffix in ['.py','.sh','.cpp','.hpp','.json','.md'])
++ files=sorted(p for p in Path('neural_swept/mf11').iterdir() if p.is_file() and p.suffix in [
++     '.py','.sh','.cpp','.hpp','.json','.md','.html','.cjs','.txt'])
+  metadata=dict(base=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+   files={p.name:sha(p) for p in files})
+  if (root/'manifest.json').exists():
+--- a/span11.py
++++ b/span11.py
+@@ -1,42 +1,87 @@
+-"""Diagnostic only. Search beyond the initial trajectory's cropped bounding box.
+-The extra locations describe an extent to the graph. The path verifier and
+-dynamics use only the original state, time and geometry.
++"""Post-confirmation mechanism check. Change the spatial search region only.
++
++A finite path in this file is a witness after continuous verification.
++A failed graph search has no converse. Never included in online scores.
+ """
+-from within11 import *
++from collections import Counter
++import hashlib
++import io
++import json
++import numpy as np
++from protocol import OUT, read,write,dump,atomic,sha,partition,pin
++from retrospect11 import problems,folder
++from quick11 import lookup,lift,profile,Solid,now,ms
++from closure11 import check
+ 
+-def enlarged(s,q,g,extra):
+-    # In SparseLift::visit the interior input locations enter ONLY the AABB.
+-    # Preserve the two physical endpoints exactly.
+-    local=g.local(q[:,:2])
+-    xy=np.array([local.min(0)-extra,local.max(0)+extra])
+-    limits=np.c_[xy@old.rot(g.origin[2]).T+g.origin[:2],np.zeros(2)]
+-    return np.vstack([q[0],limits,q[1:]])
++settings=dict(phase=2,orientations=16,limit=150000,watchdog=120000,coincident_actions=True,
++              feature="position domain only",domain=["initial-window box","whole map"])
++def corners(g,e):
++    # sparse_lift11 uses the intermediate positions ONLY to bound the search.
++    # A hint for its spatial domain; never fitted, never a waypoint constraint.
++    pts=g.world(np.array([[0,0],np.array(g.a.shape)-1]))
++    return np.vstack([e[0],np.c_[pts,[0.,0.]],e[1]])
+ 
+-def rerun():
+-    unknown={r['uid']for r in read(OUT/'within_summary.csv')if not int(r['original'])}
+-    results=[]
+-    for job in old.spec():
+-        if not any(u.startswith(f'{job[0]}.{job[1]}.')for u in unknown):continue
+-        g,tasks=load(job)
+-        for m,sc in tasks:
+-            uid=key(m)
+-            if uid not in unknown:continue
+-            name,q,t,o=sc
+-            for sub,k,pad in [(2,8,18.),(4,16,18.),(8,32,12.)]:
+-                s=Solid(partition(name)[0],g,gate=1)
+-                tic=now()
+-                code,p,stats=lookup(s,enlarged(s,q,g,pad),sub,k,1,True,8000.,limit=600000)
+-                row=dict(uid=uid,f=sub,k=k,expansion_m=pad,status='limit' if code<0 else 'exhausted',code=code,ms=ms(tic),queries=s.counts()['pairs'],**stats)
+-                if p is not None:
+-                    assert np.allclose(q[[0,-1]],p[[0,-1]])
+-                    row.update(examine(g,sc,p))
+-                    row['length']=np.linalg.norm(np.diff(p[:,:2],axis=0),axis=1).sum()
+-                    if row['status']=='duration':
+-                        row['relaxed']=examine(g,sc,p,False)['status']
+-                    buf=io.BytesIO();np.savez_compressed(buf,path=p)
+-                    atomic(OUT/'span'/f'{uid}_{sub}.npz',buf.getvalue())
+-                results.append(row)
+-                print(uid,sub,round(row['ms'],3),row['status'],row.get('rest_s'),flush=True)
+-                write(OUT/'span.csv',results)
+-    assert len(results)==3*len(unknown)
+-if __name__=='__main__':rerun()
++def trial(g,entry,endpoints,sc,wide,settings):
++    name=entry['name']
++    tic=now()
++    reference=sc[1]if entry['kind']=='window'else endpoints
++    bounds=corners(g,endpoints) if wide else reference
++    assert np.array_equal(bounds[[0,-1]],endpoints)
++    s=Solid(partition(name)[0],g,gate=1)
++    code,path,cost=lookup(s,bounds,settings['phase'],settings['orientations'],True,1,settings['watchdog'],settings['limit'])
++    if code==-1:raise RuntimeError('diagnostic watchdog')
++    result=dict(uid=entry['uid'],map=entry['map'],name=name,kind=entry['kind'],wide=int(wide),
++            search_ms=ms(tic),pops=cost['extra_nodes'],edges=cost['extra_edges'],
++            queries=s.counts()['pairs'],code=code,constructed=0,
++            reason={-3:'node_limit',-2:'domain',0:'front'}.get(code,'path'))
++    if path is None:return result
++    assert np.max(abs(path[[0,-1]]-endpoints))<1e-10
++    result.update(path_length=np.linalg.norm(np.diff(path[:,:2],axis=0),axis=1).sum(),
++                  exit_m=max(0.,float(np.max(path[:,:2].max(0)-reference[:,:2].max(0))),
++                             float(np.max(reference[:,:2].min(0)-path[:,:2].min(0)))))
++    c,t=profile(path)
++    result['profile_time']=t.sum()
++    if entry['kind']=='window':
++        result['original_time']=sc[2].sum()
++        feasible=lift(path,sc[2])
++        if feasible is None:
++            result.update(reason='profile_time')
++            return result
++        c,t=feasible
++        task=sc
++    else:
++        task=(name,endpoints,t,np.empty((0,2)))
++    ok,verification=check(g,task,c,t)
++    result.update(verification)
++    if not ok:
++        result.update(reason='verification')
++        return result
++    output=folder/('wide_'+hashlib.sha256((entry['uid']+entry['kind']+str(wide)).encode()).hexdigest()+'.npz')
++    data=io.BytesIO()
++    np.savez_compressed(data,c=c,t=t,path=path)
++    atomic(output,data.getvalue())
++    with np.load(output,allow_pickle=False)as z:
++        assert np.array_equal(c,z['c'])and np.array_equal(t,z['t'])
++    result.update(file=output.name,archive_sha=sha(output),constructed=1,reason='verified',
++                  hash=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest())
++    return result
++
++def run():
++    pin()
++    records=[]
++    queue={(r['uid'],r['kind'])for r in read(folder/'report.csv') if r['state']=='unknown'}
++    for i,g,items in problems():
++        for v,e,sc in items:
++            key=(v['uid'],v['kind'])
++            if key not in queue:continue
++            queue.remove(key)
++            for wide in (False,True):
++                trial_row=trial(g,v,e,sc,wide,settings)
++                records.append(trial_row)
++        print(i,len(records),flush=True)
++    if queue:raise ValueError('missing cases')
++    write(folder/'span.csv',records)
++    dump(folder/'span.json',settings)
++    print(Counter((r['kind'],r['wide'],r['reason'])for r in records))
++
++if __name__=='__main__':run()
+--- /dev/null
++++ b/targets11.py
+@@ -0,0 +1,82 @@
++"""Score the requested MF11 targets without selecting methods from outcomes.
++
++Run after verify_book11.py.  The local ceiling uses fixed whole-window time
++and boundary states.  The route protocol permits changing intermediate times.
++The independent point simulation and training distributions stay separate.
++"""
++from collections import Counter
++import json
++from protocol import OUT, read, write, dump
++
++def require(flag,key):
++    if not flag:
++        raise ValueError(key)
++
++def summary(test,name,group='all'):
++    records=read(OUT/'tables'/test/'summary.csv')
++    [r]=[x for x in records if x['method']==name and x['dataset']==group]
++    return r
++
++def evaluate():
++    root=OUT/'tables'
++    book=json.loads((root/'book.json').read_text())
++    require(book['checks']>0 and book['classification']['local']['feasible']==2645,'independent proof totals')
++    counts=Counter(x['dataset'] for x in read(OUT/'closure.csv') if x['outcome']=='feasible')
++    counts['all']=sum(counts.values())
++    rows=[]
++    scope={}
++    def score(id,test,method,n,minimum,ideal=None,group='all'):
++        measurement=summary(test,method,group)
++        require(int(measurement['n'])==n,(id,'population'))
++        ok=int(measurement['ok'])
++        limit=counts[group]if test=='oneclock_original'else 3123 if test in ('route_total','wave_original') else n
++        if test=='oneclock_original' or test in ('route_total','wave_original'):
++            require(ok<=limit,(id,'more successes than feasible',ok,limit))
++        val=ok/n
++        record=dict(target=id,test=test,method=method,dataset=group,metric='fraction',passed=ok,n=n,
++                    value=val,comparison='>=',threshold=minimum,achieved=int(val>=minimum),
++                    ideal=ideal,ideal_achieved=None if ideal is None else int(val>=ideal))
++        if limit<n:
++            record.update(fixed_problem_ceiling=limit,unrecovered=limit-ok,max_remaining_pp=100*(limit-ok)/n)
++        rows.append(record)
++    score(1,'eval_independent','fast_bandcoarse-2',1600,.81,.85)
++    for j,(group,n,threshold,ideal)in enumerate([
++        ('all',3050,.45,.60),('barn',274,.75,.85),('room',844,.45,None),
++        ('maze',860,.40,None),('random',716,.30,None),('street',306,.50,None),('nav',50,.40,None)]):
++        score(2+j,'oneclock_original','gate',n,threshold,ideal,group)
++    score(9,'route_total','expand',3295,.30,.45)
++    score('9-separate-front','wave_original','bucket',3295,.30,.45)
++    sample=summary('oneclock_original','gate')
++    for j,stat,threshold in [(10,'ms',15),(11,'p95',35)]:
++        value=float(sample[stat])
++        rows.append(dict(target=j,test='oneclock_original',method='gate',dataset='all',metric=stat,
++                         value=value,n=3050,comparison='<=',threshold=threshold,achieved=int(value<=threshold)))
++    point=summary('cross_original','solid_cut')
++    bad,n=[float(point[f])for f in ('first_leak','passed_points')]
++    require(bad.is_integer()and n.is_integer(),'point event counts')
++    bad,n=int(bad),int(n)
++    require(0<=bad<=n<=3050 and n>0,'point control')
++    rows.append(dict(target=12,test='cross_original',method='solid_cut',dataset='all',metric='initial_witness_given_point',
++                     value=bad/n,violating=bad,n=n,comparison='<',threshold=.15,achieved=int(bad/n<.15)))
++    scope['clock']='oneclock_original/gate. Independent GEOS and interval checks in 35 ms. Archival replay separate and veto-only.'
++    scope['safety']=dict(goal=[13,14],audited=book['checks'],distinct=book['distinct_grid_body_trajectory'],
++              refused_flags=book['rejected_flags'],evidence='verify_book11.py requires archived set = strict successes = positive integer certificates')
++    learning=[]
++    for x in read(root/'cluster_sensitivity.csv'):
++        if not x['tag'].startswith('risk_') or x['ref']!='full':
++            continue
++        checks=['gain_3pp_lower','time_15_lower','query_25_lower']
++        learning.append(dict(target=15,test=x['tag'],method=x['method'],ref=x['ref'],
++                interval_condition_met=int(any(int(x[f])for f in checks)),
++                **{f:x[f]for f in checks+['n','gain','gain_lo','gain_hi','time_reduction','time_reduction_lo',
++                                          'query_reduction','query_reduction_lo','ni_1pp','clusters']}))
++    require(len(learning)==12 and len({(r['test'],r['method'])for r in learning})==12,'four groups, three seeds')
++    scope['learning']='The reference is the same full eight-step solver. All three seeds are shown separately. The two synthetic groups do not certify performance on public maps. Intervals are marginal, not simultaneous.'
++    write(root/'targets.csv',rows)
++    write(root/'learning_targets.csv',learning)
++    dump(root/'target_scope.json',scope)
++    print('Goals below numerical targets',[(r['target'],r['dataset']) for r in rows if not r['achieved']])
++    print('Learning check by model and study',[(x['method'],x['test']) for x in learning if x['interval_condition_met']])
++
++if __name__=='__main__':
++    evaluate()
+--- /dev/null
++++ b/test_reader11.cjs
+@@ -0,0 +1,85 @@
++// Local integration test. Only run this on output from the trusted reader11.py.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const {JSDOM} = require("jsdom");
++const filename = process.argv[2];
++const page = new JSDOM(fs.readFileSync(filename,"utf8"), {
++  runScripts: "dangerously", // Trusted generated script; no loading of external resources.
++  url: "https://localhost.invalid/",
++});
++const win = page.window;
++const get = id => win.document.getElementById(id);
++const tests = JSON.parse(get("db").textContent).tests;
++const select = (id,k) => {
++  const el=get(id);
++  el.value=String(k);
++  assert.equal(el.value,String(k));
++  el.dispatchEvent(new win.Event("change"));
++};
++function checkSummary(t,active=t.data){
++  assert.equal(get("banner").hidden,true);
++  const arms = ["armA","armB"].map(x=>5+t.methods.indexOf(get(x).value));
++  assert.ok(arms.every(x=>x>=5));
++  const success=arms.map(k=>active.filter(r=>r[k][0]===1).length);
++  const both=active.filter(r=>r[arms[0]][0]*r[arms[1]][0]).length;
++  const text=get("scores").textContent;
++  success.forEach(n=>assert.ok(text.includes(n+" / "+active.length+" 通过")));
++  assert.ok(text.includes("仅 A 成功 "+(success[0]-both)));
++  assert.ok(text.includes("仅 B 成功 "+(success[1]-both)));
++  assert.ok(text.includes("共同成功 "+both));
++  assert.equal(get("cost").rows.length,3);
++  for(let j=0;j<2;j++){
++    const avg=active.reduce((a,r)=>a+r[arms[j]][2],0)/active.length;
++    assert.ok(Math.abs(avg-Number(get('cost').rows[j+1].cells[1].textContent))<0.005001);
++  }
++  assert.ok(!text.includes('NaN'));
++}
++for(let i=0;i<tests.length;++i) {
++  const t=tests[i];
++  select("protocol",i);
++  assert.equal(get("armA").value,t.default[0]);
++  checkSummary(t);
++  get("swap").click();
++  checkSummary(t);
++  select("armB",t.methods[0]);
++  checkSummary(t);
++  const r=t.data[0];
++  select("dataset",r[1]);
++  checkSummary(t,t.data.filter(x=>x[1]===r[1]));
++  select("map",r[2]);
++  select("body",r[3]);
++  checkSummary(t,t.data.filter(x=>x[1]===r[1]&&x[2]===r[2]&&x[3]===r[3]));
++  get("all").click();
++  checkSummary(t);
++  if(r[4]){
++    select("ledger",r[4]);
++    checkSummary(t,t.data.filter(x=>x[4]===r[4]));
++    get("all").click();
++  }
++  select("verdict","");
++  assert.equal(get("prev").disabled,true);
++  get("next").click();
++  assert.match(get("count").textContent,/^11–/);
++  get("prev").click();
++  get("search").value=r[0];
++  get("search").dispatchEvent(new win.Event("input"));
++  assert.ok(get("tasktable").textContent.includes(r[0]));
++  get("search").value="</script><img>";
++  get("search").dispatchEvent(new win.Event("input"));
++  assert.equal(get("extract").disabled,true);
++}
++let clips=0;
++for(let j=0;j<12;j++){
++  select("casepick",j);
++  assert.ok(get("track").getAttribute("src").startsWith("data:image/png;base64,"));
++  if(!get("play").hidden){
++    ++clips;
++    get("play").click();
++    assert.ok(get("track").getAttribute("src").startsWith("data:image/gif;base64,"));
++    get("play").click();
++  }
++}
++assert.equal(clips,4);
++assert.equal(win.document.querySelectorAll('script[src],iframe,link').length,0);
++console.log(filename,tests.length,"cohorts, 12 cases, 4 clips, controls, denominators and means OK");
++win.close();
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -61,6 +61,14 @@
+     require(set(proofs)=={k for k,v in all_rows.items() if integer(v,'success')},tag,'proof coverage')
+     caps=stage/'paired.json'
+     cap=float(json.loads(caps.read_text())['cap']) if caps.exists() else np.inf
++    if tag.startswith('resource_'):
++        arm=tag.removeprefix('resource_')
++        design=json.loads(Path(__file__).with_name('resource11.json').read_text())
++        limit,quota,expected_cap,cohort=design['arms'][arm]
++        require(json.loads(caps.read_text())['spec']==design and cap==expected_cap,tag,'incorrect cap or schema')
++        require(set(x[0] for x in sets)==set(design['methods'][cohort]) and
++                population=={r['uid'] for r in read(OUT/'frozen.csv') if r['front']=='repair'},
++                tag,'resource experiment incomplete')
+     bad=0
+     for key,row in all_rows.items():
+         if key not in proofs:
+@@ -76,7 +84,11 @@
+                 not integer(row,'wrong') and float(row.get('over')or 0)==0,tag,key,'deadline or audit')
+         require(float(row['lower'])>=SAFE and (not row.get('area_lower') or float(row['area_lower'])>=SAFE),tag,key,'clearance')
+         require(row.get('integer_code','')in ('','1') and row.get('replay_code','') in ('','ok'),tag,key,'sweep')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window')):
++        if tag.startswith('resource_'):
++            require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
++            require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
++                    tag,key,'query cap')
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

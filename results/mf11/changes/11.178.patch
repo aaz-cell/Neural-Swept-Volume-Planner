@@ -1,0 +1,437 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff'}:
+-        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms or handoff')
++    if mode not in {'references','capacity','subcover','jointcover','lasers','rooms','handoff','reserve'}:
++        raise ValueError('expected references, capacity, subcover, jointcover, lasers, rooms, handoff or reserve')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -20,6 +20,7 @@
+     tags=sorted(TAGS+['uniform_boxes'])
+     if mode=='capacity':
+         tags+=['capacity_original','capacity_even4']
++    if mode=='reserve':tags=['reserve_dev','reserve_original','reserve_even5']
+     if mode=='handoff':
+         tags=['referral_dev','referral_original','referral_even4']
+     if mode=='subcover':
+@@ -38,6 +39,22 @@
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+     registered=['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']
++    if mode=='reserve':
++        registered+=['even5/tasks.csv']
++        if sha(OUT/'even5/lock.json')!=sha(w/'even5/lock.json'):
++            raise ValueError('fifth query digest differs')
++        for tag in tags:
++            def margins(base):
++                rec={(r['uid'],a):{k:v for k,v in r.items()if k!='arms'}
++                    for r in table(base/'portable'/tag/'checks.csv')
++                    for a in r['arms'].split(',')}
++                expected={(r['uid'],r['method']):r['coef_sha']for r in table(base/(tag+'.csv')) if int(r['success'])}
++                if expected!={k:r['sha']for k,r in rec.items()}:raise ValueError('supplementary audit missing')
++                return rec
++            a,b=margins(OUT),margins(w)
++            common=a.keys()&b.keys()
++            if not common or any(a[k]!=b[k]for k in common):raise ValueError(('additional clearance mismatch',tag))
++            dump(root/(tag+'_comparison.json'),dict(original=len(a),replicated=len(b),same=len(common)))
+     if mode=='lasers':
+         registered+=['bonn/tasks.csv','laserhold/tasks.csv']
+         for cohort in ('bonn','laserhold'):
+@@ -72,8 +89,8 @@
+     sources=[w/'logs'/'commands.txt',w/'execution.json']
+     if mode in ('references','capacity'):
+         sources+=[w/'tables'/'reference_checks.json',w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256']
+-    if mode=='jointcover':
+-        sources+=[w/'dependencies'/'references.sha256',w/'jointcover_tests.csv']
++    if mode in ('jointcover','reserve'):
++        sources+=[w/'dependencies'/'references.sha256',w/('jointcover_tests.csv' if mode=='jointcover' else 'reserve_tests.csv')]
+         for tag in tags:
+             checks=table(w/'tables'/tag/'separate_veto.csv')
+             required={x['coef_sha'] for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint') and int(x['success'])}
+@@ -116,7 +133,7 @@
+     for source in sources:
+         atomic(root/source.name,source.read_bytes())
+     for k in tags:
+-        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared']:
++        for label in ['map_signs','summary','scale_shape','by_design','identity','counters','handoff','shared','margin_counts','margin_pairs']:
+             p=w/'tables'/k/(label+'.csv')
+             if p.exists():atomic(root/k/p.name,p.read_bytes())
+     summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
+@@ -134,7 +151,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff']:
++    for key in ['capacity','subcover','jointcover','lasers','rooms','handoff','reserve']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- a/entry11.py
++++ b/entry11.py
+@@ -115,6 +115,8 @@
+         chords builds the exact same secondary hull without per-point objects.
+         joint combines the two GEOS proofs with a stricter shared margin.
+         directional adds a sufficient filter in the optimizer only.
++        high and allow change only the internal geometric buffer. Use with
++        review='joint'. They do not guarantee >90 mm or tracking feasibility.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+@@ -123,9 +125,12 @@
+         sc=(name,q,t,np.empty((0,2)))
+         if review in ('deadline','nested','boxes','chords','joint'):
+             from oneclock11 import execute
+-            if strategy not in ('gate','base','batch','detour','directional'):
++            if strategy not in ('gate','base','batch','detour','directional','high','allow'):
+                 raise ValueError('unknown local strategy')
+             backend=common
++            if strategy in ('high','allow'):
++                if review!='joint':raise ValueError('buffer proposals require joint review')
++                from reserve_qp11 import backend
+             if strategy=='directional':
+                 from subcover11 import backend
+             row,plan=execute(g,sc,name,strategy,cap,verification={'nested':'shared','deadline':'checked'}.get(review,review),backend=backend)
+--- a/late11.sh
++++ b/late11.sh
+@@ -8,6 +8,7 @@
+  pinned outlines "$F/test_outline11.py"
+  pinned entry "$F/test_entry11.py"
+  pinned entry_gate "$F/test_oneclock11.py"
++ pinned buffer_api "$F/test_buffer11.py"
+  pinned chord_check "$F/chord11.py" test
+  pinned frame_tests "$F/test_frame11.py"
+  pinned example "$F/example11.py"
+@@ -246,3 +247,35 @@
+   pinned handoff_targets "$F/targets11.py"
+  fi
+ }
++# Same 90 mm gate. The extra margin analysis is strictly posterior.
++stage_reserve(){
++ run_one build_reference bash "$F/build_reference.sh"
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ run_one fifth_inputs "$P" -u "$F/even5.py"
++ pinned reserve_equations "$F/reserve_qp11.py" test
++ pinned reserve_small "$F/reserve_qp11.py" dev
++ certify_file_groups axial 'dev reserve_dev'
++ run_one reserve_small_review "$P" -u "$F/reserve_check11.py" dev
++ pinned reserve_small_tables "$F/reserve_report11.py" reserve_dev
++ pinned reserve_compare "$F/reserve_qp11.py" original even5
++ certify_file_groups axial 'original reserve_original' 'even5 reserve_even5'
++ run_one reserve_bounds "$P" -u "$F/reserve_check11.py" original even5
++ pinned reserve_tables "$F/reserve_report11.py" reserve_original reserve_even5
++ pinned reserve_cause "$F/reserve_cause11.py" dev original even5
++ pinned reserve_replay "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned reserve_book "$F/verify_book11.py"
++  pinned reserve_targets "$F/targets11.py"
++ fi
++}
++stage_reserve_history(){
++ local shared=(--root "$O" --raw "$MF10_DATA" --workers "$WORKERS")
++ run_one historical_reserve_dev "$P" -u -I "$F/reserve11.py" pilot "${shared[@]}"
++ run_one historical_reserve_full "$P" -u -I "$F/reserve11.py" full "${shared[@]}"
++ pinned historical_reserve_table "$F/reserve_report11.py" jointcover_original
++}
+--- a/pack11.py
++++ b/pack11.py
+@@ -50,11 +50,12 @@
+         files.extend((o/folder).rglob("*.*"))
+     for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","tables/before","tables/exposure","tables/after"):
++    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","even5","tables/before","tables/exposure","tables/after"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
++                "reserve_dev","reserve_even5","reserve_original","reserve_history",
+                 "referral_original","referral_even4","referral_dev","jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+@@ -73,7 +74,7 @@
+         for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+-    for folder in ("bonn","maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","sealed","solids","city","transfer","risk_data","late","progress",
++    for folder in ("bonn","maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","even5","sealed","solids","city","transfer","risk_data","late","progress",
+                    "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
+         files.extend((o/folder).glob("*.*"))
+     if (o/"models").exists():
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -146,6 +146,7 @@
+  jointcover) stage_data;stage_train;stage_jointcover;;
+  lasers) stage_data;stage_train;stage_lasers;;
+  rooms) stage_data;stage_train;stage_rooms;;
++ reserve) stage_data;stage_train;stage_reserve;;
+  handoff) stage_data;stage_train;stage_handoff;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+@@ -158,5 +159,7 @@
+    pinned exposure_tables "$F/exposure_table11.py"
+    pinned initial_figures "$F/migration_plot11.py"
+    stage_handoff
++   stage_reserve_history
++   stage_reserve
+   fi;;
+ esac
+--- a/reader11.py
++++ b/reader11.py
+@@ -219,6 +219,8 @@
+         for stem, title, methods, n, note in [
+             ("ipa_window", "室内布局  ·  首窗", "detour_joint base_joint", 1775, GATE),
+             ("ipa_route", "室内布局  ·  整路", "compact_demand16 compact_diagonal", 2059, FULL),
++            ("reserve_original", "附加净空  ·  原首窗", "high_joint gate_joint", 3050, GATE+" · 仍按 90 mm 计成功，额外余量审计另见 margin_counts.csv"),
++            ("reserve_even5", "附加净空  ·  第五组新查询", "high_joint gate_joint", 1572, GATE+" · 同图不同端点。额外余量仅事后核验"),
+             ("referral_original", "点验后补救  ·  原首窗", "resume reset", 3050, GATE+" · C6 与补救共享八步。gate 另允许窗内重构"),
+             ("referral_even4", "点验后补救  ·  同图新查询", "resume reset", 1496, GATE+" · 不同端点与轮廓，不用旧表决策"),
+         ]:
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|rooms|handoff|reserve|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers rooms handoff reserve complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+--- /dev/null
++++ b/reserve_cause11.py
+@@ -0,0 +1,121 @@
++"""Separate fixed-endpoint upper bounds from interior shortfalls.
++
++Source coordinates, exact dyadic controls and the additional threshold
++brackets are read only. No rejected trajectory can affect a pass count.
++"""
++from fractions import Fraction as Q
++import math
++from collections import Counter
++from pathlib import Path
++import sys
++from protocol import OUT, read, write, partition
++from clock11 import dataset
++import reserve11 as R
++
++require=R.require
++# Allowed coordinate error epsilon, radial body displacement at most
++# sqrt(2)*epsilon+R*epsilon. The independent verifier disallows R >= 1.
++SHIFT=math.ceil(3*R.U*R.P['EPS'])
++
++def endpoint(grid, body, pts):
++    record={'ceiling_um':'','restricting_side':'','entity':''}
++    hi=len(R.levels)
++    for which,v in enumerate(pts):
++        v=tuple(map(Q,v))
++        for marker,d,error in R.D['shape'](body,[v],grid,padding=R.ceiling):
++            while hi and R.D['below'](marker,d,error+SHIFT,R.thresholds[hi-1]):
++                hi-=1
++                record=dict(ceiling_um=R.levels[hi],restricting_side=which,entity=marker)
++    return record
++
++def tests():
++    z=R.P['ZERO']
++    air=([bytearray(12)for _ in range(12)],R.U,12*R.U,12*R.U,False,z)
++    radius=max(Q(x) for x,y in R.P['LOCK']['bodies']['long'])
++    def line(d):return radius+Q(d),Q(2),Q(0)
++    cases=0
++    for i,k in enumerate(R.levels):
++        exact=Q(90000+k,1000000)
++        for offset in (-2,-1,0,1):
++            picked=endpoint(air,'long',[line(1),line(exact+Q(2*offset,1000000))])
++            expected=k if offset<0 else (R.levels+[''])[i+1]
++            require(picked['ceiling_um']==expected,'wall margin')
++            require(picked['restricting_side']==(1 if expected!='' else ''),'endpoint')
++            cases+=1
++        for delta in [0,-Q(1,10**8)]:
++            picked=endpoint(air,'long',[line(exact+delta)])
++            require(picked['ceiling_um']==(R.levels+[''])[i+1],'PVA tolerance')
++            cases+=1
++    print('endpoint/tolerance checks',cases,flush=True)
++
++def census(split):
++    records={}
++    for _,g,items in dataset(split):
++        pitch=round(R.U*Q(g.r))
++        h,w=g.a.shape
++        require(max(h,w)*abs(R.U*Q(g.r)-pitch)<16 and not g.origin[2],'map precision')
++        grid=tuple(row.tobytes()for row in g.a),pitch,w*pitch,h*pitch,g.discs,tuple(map(Q,g.origin))
++        for info,task in items:
++            if task is None:continue
++            name,q,_,_=task
++            b=partition(name)[0].tolist()
++            if name=='bay11':
++                from even5 import plan
++                require(plan.design[name]==b,'outline mismatch')
++                R.P['LOCK']['bodies'].setdefault(name,b)
++            require(R.P['LOCK']['bodies'][name]==b,'outline mismatch')
++            uid=info['uid']
++            require(uid not in records,'duplicate')
++            records[uid]=dict(uid=uid,body=name,**endpoint(grid,name,(q[0],q[-1])))
++    return records
++
++def outcome(data,uid,method,level,cert):
++    row=cert.get((uid,method))
++    bound=data[uid]['ceiling_um']
++    limited=bound!='' and int(bound)<=level
++    if row is None:return 'not_released'
++    if int(row['lower_um'])>=level:
++        require(not limited,'proof contradicted by endpoint')
++        return 'proved'
++    if row['upper_um']=='' or int(row['upper_um'])>level:
++        require(not limited,'uncertain despite endpoint upper bound')
++        return 'uncertain'
++    if limited:return 'fixed'
++    if row['knots_upper_um']!='' and int(row['knots_upper_um'])<=level:
++        return 'breakpoint'
++    return 'interior_witness'
++
++def analyse(split):
++    tag='reserve_'+split
++    by_uid=census(split)
++    root=OUT/'tables'/tag
++    inp=read(OUT/(tag+'.csv'))
++    arms=sorted({r['method'] for r in inp})
++    require(len(arms)==4 and set(by_uid)=={r['uid']for r in inp},'inputs')
++    keys={(r['uid'],r['method'])for r in inp if int(r['success'])}
++    records=read(OUT/'portable'/tag/'checks.csv')
++    cert={(r['uid'],method):r for r in records for method in r['arms'].split(',')}
++    require(set(cert)==keys,'replay differs from nominal')
++    write(root/'endpoint_bound.csv',[by_uid[u]for u in sorted(by_uid)])
++    groups={r['uid']:r['dataset']for r in inp}
++    table=[]
++    delim=lambda u,l:by_uid[u]['ceiling_um']!=''and int(by_uid[u]['ceiling_um'])<=l
++    for level in R.levels:
++        for scene in ['all',*sorted(set(groups.values()))]:
++            tasks=[u for u in by_uid if scene=='all'or groups[u]==scene]
++            count=sum(delim(u,level) for u in tasks)
++            for method in arms:
++                reason=Counter(outcome(by_uid,u,method,level,cert)for u in tasks)
++                table.append(dict(split=split,dataset=scene,extra_um=level,total=len(tasks),
++                    fixed_any=count,upper_bound=len(tasks)-count,method=method,**{k:reason[k]for k in (
++                     'not_released','proved','fixed','breakpoint','interior_witness','uncertain')}))
++    totals={(r['category'],int(r['extra_um']),r['method']):int(r['proven'])
++            for r in read(root/'margin_counts.csv')if r['split']in('all','dataset')}
++    require(totals=={(r['dataset'],r['extra_um'],r['method']):r['proved']for r in table},'marginal totals')
++    write(root/'reserve_cause.csv',table)
++    for r in table:
++        if r['dataset']=='all'and r['extra_um']==20000:print(r,flush=True)
++
++if __name__=='__main__':
++    tests()
++    for split in sys.argv[1:]:analyse(split)
+--- a/reserve_qp11.py
++++ b/reserve_qp11.py
+@@ -10,10 +10,9 @@
+ from subcover_trial11 import report
+ from door11 import screen
+ from integer11 import window
+-from controlled11 import backend as original
+ from fused11 import Fused
+ import joint_trial11
+-from reference11 import SPEC
++SPEC=json.loads(Path(__file__).with_name("reference11.json").read_text())
+ 
+ S=json.loads(Path(__file__).with_suffix('.json').read_text())
+ BUFFER=S['buffer_m']
+@@ -62,6 +61,7 @@
+ 
+ def backend(g,sc,name,k,cap):
+     if k not in PROVIDERS:
++        from controlled11 import backend as original
+         return original(g,sc,name,k,cap)
+     tic=now()
+     bad=screen(g,sc)[0]
+@@ -81,6 +81,8 @@
+     return execute(g,sc,name,arm.removesuffix('_joint'),cap,verification='joint',backend=backend)
+ 
+ def tests():
++    from reference11 import SPEC as loaded
++    assert SPEC==loaded
+     from subproblem11 import solve
+     from clock11 import dataset
+     from block import joints
+@@ -131,6 +133,8 @@
+     print('verification and refusal',seen,flush=True)
+ 
+ def trial(split):
++    from reference11 import SPEC as loaded
++    assert SPEC==loaded
+     assert split in S['trial']
+     tag='reserve_'+split
+     startup([])
+--- /dev/null
++++ b/test_buffer11.py
+@@ -0,0 +1,47 @@
++"""API invariants for both optional reserve controls; no STOMP library needed."""
++import sys
++from unittest.mock import patch
++import numpy as np
++from entry11 import World,footprint
++from protocol import OUT,write
++from test_entry11 import refused
++from block import joints
++
++def test():
++    body=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    cache=q.copy()
++    checks=[]
++    for circle in [False,True]:
++        occ=np.zeros((14,18),bool)
++        occ[7,8]=True
++        world=World(occ,1.,cylinders=circle)
++        for strategy in ['high','allow']:
++            def run(case,good,ms=500.):
++                sol=world.repair(body,q,t,strategy=strategy,review='joint',cap_ms=ms)
++                z,p=sol.stats,sol.plan
++                assert bool(z['success'])==good==(p is not None)
++                if good:
++                    assert z['through_return_ms']<=ms and z['veto_code']=='ok'
++                    assert z['integer_code']==1 and z['lower']>=.09
++                    assert not p.coefficients.flags.writeable and not p.durations.flags.writeable
++                    assert abs(t.sum()-p.durations.sum())<1.e-7
++                    j=joints(p.coefficients,p.durations)
++                    assert np.max(abs(j[1,0,0]-q[0]))<1.e-7 and np.max(abs(j[0,-1,0]-q[-1]))<1.e-7
++                    assert np.max(abs(j[0,:-1]-j[1,1:]))<1.e-7
++                checks.append(dict(strategy=strategy,cylinders=circle,case=case,**z))
++                assert np.array_equal(q,cache) and np.all(t==2.6)
++                return z['reason']
++            for review in ['archive','deadline','nested','chords','boxes']:
++                refused(world.repair,body,q,t,review=review,strategy=strategy)
++            run('pass',True)
++            with patch('jointcover11.combined',return_value=('unresolved',{})):
++                assert run('deny',False)=='veto_unresolved'
++            assert run('expired',False,1.e-10)=='timeout'
++            run('fresh',True)
++    write(OUT/'buffer_api_tests.csv',checks)
++    print('buffer proposals',len(checks),'no external solver dependency','reference11' not in sys.modules)
++    assert 'reference11' not in sys.modules
++
++if __name__=='__main__':test()
+--- a/test_sources11.py
++++ b/test_sources11.py
+@@ -21,6 +21,9 @@
+     'entry11':'',
+     'after11':'run clear',
+     'referral11':'handoff',
++    'reserve_qp11':'tests attempt allowance',
++    'reserve11':'bounds test run',
++    'reserve_check11':'replay',
+ }
+ 
+ def check(folder,api):

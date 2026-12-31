@@ -1,0 +1,14 @@
+{
+ "version":"11.120",
+ "description":"An isolated fix to a no-rotation resource check, then a separate test of missed diagonal transitions in the contracted reachability graph. Keep the originally published trials using the 11.119 mode unchanged.",
+ "mechanics":"Never evaluate a diagonal whose two row intervals share an x. For disjoint intervals with exactly one adjacent endpoint pair, try that diagonal with the same continuous sweep predicate as the dense grid. A successful diagonal connects the entire pair of run components. Test the reconstructed polyline in the unchanged release protocol.",
+ "seed":121200,
+ "wall_ms":500,
+ "test_seed":121201,
+ "control":["pages","bands","fixed","diagonal","staged"],
+ "hypotheses":[["diagonal","bands"],["diagonal","pages"],["fixed","bands"],["staged","diagonal"],["staged","pages"]],
+ "case_counts":{"ros2":339,"bonn":469},
+ "labels":{"pages":"sparse labels, full 8+2 adjacency","bands":"native horizontal intervals, axial moves","fixed":"axis 1x/3x, heading penalty checked only on lifts","diagonal":"native intervals with singleton diagonal links","staged":"diagonal first on native centres, only refine spatial scale after all 16 lifted orientations at the native pitch have failed"},
+ "test":"The native diagonal graph must agree in reachability, not in shortest path length, with the full graph. Verify all constructed curves independently, including rotations across the branch cut. Old limit on the one-heading branch is retained as a negative unit case.",
+ "scope":"Real-map diagnostic. No claims about an independent holdout or the MF10 3050-window denominator."
+}

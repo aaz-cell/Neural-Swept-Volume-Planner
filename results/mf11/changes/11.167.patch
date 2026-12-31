@@ -1,0 +1,201 @@
+--- a/evidence11.json
++++ b/evidence11.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "11.164",
++  "version": "11.167",
+   "purpose": "Audit every frozen global start/goal and each supplied repair-window boundary. Assemble exactly one positive or exclusion per scope, retaining all 555 global endpoint rejections. A missing witness, an unresolved condition or two incompatible statements must fail the run.",
+   "publication": "No map images or third-party software bundled. Use original map and scenario archives plus the hash-checked front table and 50 pairs from MF10. The portable capsules retain binary64 footprints and polynomial coefficients. Windows supplied, no claim to reproduce the A* path when only verifying.",
+   "scope": "A separate audit of immutable geometry and budget-independent witnesses. Does not recalculate the planning times or stochastic training. The global witnesses are for joint_original not an online combined choice.",
+@@ -25,6 +25,8 @@
+     "scope11.py",
+     "start11.py",
+     "start11.json",
++    "temporal11.py",
++    "temporal11.json",
+     "scope11.json",
+     "verify_capsule11.py",
+     "capsule11.json",
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -124,7 +124,8 @@
+     for p in inputs:write_locked(dest/p,(root/p).read_bytes())
+     write_locked(dest/'points.csv',index)
+     shared=['--root',dest,'--raw',raw,'--table',dest/'points.csv']
+-    for module,key,call in [('scope','scope',shared),('start','start',shared+['--workers',workers]),('cutset','cutset',shared),('portcheck','portals',shared),
++    for module,key,call in [('scope','scope',shared),('start','start',shared+['--workers',workers]),
++          ('temporal','sampling',shared+['--workers',workers]),('cutset','cutset',shared),('portcheck','portals',shared),
+           ('verify_capsule','full',[dest/'portable/capsule_full.json.gz','--raw',raw,'--workers',workers,'--out',dest/'portable/full']),
+           ('wholecase','routes',['verify',*shared,'--workers',workers])]:
+         mark=dest/(key+'.complete')
+--- a/late11.sh
++++ b/late11.sh
+@@ -109,6 +109,8 @@
+  run_one route_proof "$P" -u -I "$F/wholecase11.py" verify "${shared[@]}" --workers "$WORKERS"
+  run_one evidence "$P" -u -I "$F/evidence11.py" join --root "$O"
+  pinned initial_effect "$F/gain11.py"
++ run_one time_grid "$P" -u -I "$F/temporal11.py" "${shared[@]}" --workers "$WORKERS"
++ pinned time_cloud "$F/timecloud11.py"
+ }
+ stage_latest(){
+  stage_measure
+--- /dev/null
++++ b/temporal11.json
+@@ -0,0 +1,8 @@
++{
++  "version":"11.167",
++  "scope":"Initial frozen MF10 windows only. Full closed entity distances at nested times vs complete trajectories on diagnostic point witnesses. No timed planning results and no release decision here.",
++  "hypothesis":"If geometry and time sampling errors are distinct, some initial violations should be missed by only one of the two relaxations. Quantify their overlap without changing any denominator.",
++  "tests":"All true task-level events in portable/start. A uniform N test includes N+1 times per original segment, including both ends. Nested levels N=1,2,..,1024 powers of two. Entire time cells may be pruned only with a conservative proof. Point comparison is the earlier G5 plus fallback.",
++  "max_power":10,
++  "seed":121670
++}
+--- /dev/null
++++ b/temporal11.py
+@@ -0,0 +1,100 @@
++"""What solid violations evade initial support or boundary-cloud checks?"""
++from collections import Counter
++from pathlib import Path
++import argparse,gzip,json,multiprocessing,runpy
++BEGIN=runpy.run_path(str(Path(__file__).with_name('start11.py')))
++S,P,require,parts,point,bind=map(BEGIN.__getitem__,"S P require parts point bind".split())
++
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++def level(g,body,t,c):
++    tasks=[]
++    for j,(dt,raw)in enumerate(zip(t,c)):
++        v=parts(raw,dt)[0]
++        poly=[tuple(x-y for x,y in zip(pt,g[-1]))for pt in v]
++        tasks.append((j,0,poly))
++    uncertain=[]
++    stats=Counter()
++    for d in range(1,SPEC['max_power']+1):
++        children=[]
++        for seg,l,v in tasks:
++            if P['interval'](v,body,g,stats):continue
++            left,right=P['halves'](v)
++            if not P['interval']([right[0]],body,g,stats):
++                hit=point(g,body,right[0])
++                if hit is not None:
++                    return dict(first=d,maybe=min(uncertain,default=-1),segment=seg,
++                                sample=2*l+1,divisions=1<<d,entity=hit[0],part=hit[1])
++                uncertain.append(d)
++            children.extend(((seg,2*l,left),(seg,2*l+1,right)))
++        tasks=children
++        if not tasks:break
++    return dict(first=-1,maybe=min(uncertain,default=-1))
++
++def one(data):
++    key,g,rows=data
++    result=[]
++    for info,task,b in rows:
++        q,t,c,_=bind(g,info,task,b)
++        rec=level(g,info['name'],t,c)
++        result.append(dict(uid=info['uid'],dataset=info['dataset'],**rec))
++    return result
++
++def control():
++    # Quintic rest-to-rest, one side of a full square to the other.
++    u=S['U']
++    rows=[bytearray(16)for i in range(8)]
++    rows[3][7]=1
++    g=rows,u,u*16,u*8,False,(0,0,0)
++    z=[2.5,3.5,0]+[0]*6+[110,0,0,-165,0,0,66,0,0]
++    require(level(g,'rect',[1],[z])['first']==1,'midpoint')
++    rows[3][7]=0
++    require(level(g,'rect',[1],[z])['first']==-1,'clear')
++    rows[3][3]=1
++    require(level(g,'rect',[1],[z])['first']==2,'quarter')
++    return True
++
++def run(o,raw,points,workers):
++    doc,groups,nav,_=S['census'](o,raw,points)
++    start=S['readfile'](o/'portable/start/checks.csv')
++    truth={r['uid']:r for r in start if r['front']=='repair'}
++    cases=json.loads(gzip.decompress((o/'portable/capsule_start.json.gz').read_bytes()))['initial']
++    jobs=[]
++    detections=[]
++    for key,items in groups.items():
++        data=[]
++        for r in items:
++            if r['front']!='repair':continue
++            uid=r['uid']
++            status=truth[uid]['status']
++            if status=='interior':
++                source=doc['tasks'][uid]
++                data.append((r,{k:source[k]for k in ['start','goal','times','init']},cases[uid]))
++            else:
++                require(status in ('knot','verified'),'unknown tag')
++                detections.append(dict(uid=uid,dataset=r['dataset'],first=0 if status=='knot' else -1,maybe=-1))
++        if data:jobs.append((key,S['grid_data'](raw,doc,key,nav),data))
++    with multiprocessing.get_context('fork').Pool(workers)as p:
++        for block in p.imap_unordered(one,jobs):detections+=block
++    require(len(detections)==3050 and set(truth)=={r['uid']for r in detections},'scope')
++    for r in detections:
++        init=truth[r['uid']]
++        r['origin']=init['status']
++        if r['origin']=='interior' and int(init['denominator'])<=1<<SPEC['max_power']:
++            require(0<r['first'] and 1<<r['first']<=int(init['denominator']),'nesting')
++    area=o/'portable/sampling'
++    S['writefile'](area/'checks.csv',sorted(detections,key=lambda r:r['uid']))
++    stats=dict(first=Counter(r['first']for r in detections),maybe=Counter(r['maybe']for r in detections),
++               seed=SPEC['seed'],source=doc['source'])
++    print(stats)
++    (area/'summary.json').write_text(json.dumps(stats,indent=2,sort_keys=True)+'\n')
++
++if __name__=='__main__':
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--root',type=Path,default=Path('results/mf11'))
++    parser.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    parser.add_argument('--table',type=Path,default=Path('results/mf10/points.csv'))
++    parser.add_argument('--workers',type=int,default=1)
++    parser.add_argument('--test',action='store_true')
++    arg=parser.parse_args()
++    control()
++    if not arg.test:run(arg.root,arg.raw,arg.table,arg.workers)
+--- /dev/null
++++ b/timecloud11.py
+@@ -0,0 +1,43 @@
++"""Compare *initial* time and spatial observability, not solver success."""
++from collections import Counter
++from pathlib import Path
++import hashlib,json
++import numpy as np
++from protocol import OUT,old,key,original,read,write,group,coeff,sha,dump
++from repair11 import points
++
++T=json.loads(Path(__file__).with_name('temporal11.json').read_text())
++BASE=OUT/'tables/before'
++def measure():
++    x={r['uid']:r for r in read(OUT/'portable/sampling/checks.csv')}
++    fixed={r['uid']:r for r in read(OUT/'frozen.csv')}
++    results=[]
++    for job in old.spec():
++        for m,sc in original(job):
++            uid=key(m)
++            if sc is None:continue
++            name,q,t,o=sc
++            r=x.pop(uid)
++            assert hashlib.sha256(name.encode()+q.tobytes()+t.tobytes()+o.tobytes()).hexdigest()==fixed[uid]['init_sha']
++            passed,n=points(sc,coeff(q,t))
++            assert int(r['maybe'])<0 and (int(r['first'])>=0)==(r['origin']!='verified')
++            results.append(dict(r,map=str(m['map']),name=name,g5=int(passed),queries=n,proxy_size=len(o)))
++    assert not x and len(results)==3050
++    out=[]
++    for ds,m in [('all',results)]+[(p[0],a) for p,a in group(results,'dataset').items()]:
++        invalid=[r for r in m if r['origin']!='verified']
++        for k in range(T['max_power']+1):
++            n=len(invalid)
++            ok=sum(1 for r in invalid if int(r['first'])<=k)
++            missed=sum(int(r['g5'])for r in invalid)
++            overlap=sum(int(r['g5']) for r in invalid if int(r['first'])>k)
++            out.append(dict(dataset=ds,divisions=1<<k,n=len(m),violations=n,sampled_witness=ok,time_miss=n-ok,
++                        point_pass_on_violation=missed,both_miss=overlap,
++                        temporal_only_miss=n-ok-overlap,spatial_only_miss=missed-overlap,
++                        g5_pass=sum(int(r['g5'])for r in m),point_queries=sum(r['queries']for r in m)))
++    write(BASE/'timecloud.csv',results)
++    write(BASE/'sampling.csv',out)
++    dump(BASE/'sampling.json',dict(settings=T,source=sha(OUT/'portable/sampling/checks.csv'),pairs=sha(BASE/'timecloud.csv')))
++    print(Counter((a['origin'],a['g5'])for a in results))
++    print([r for r in out if r['dataset']=='all'and r['divisions']in(1,8,64,256)])
++if __name__=='__main__':measure()

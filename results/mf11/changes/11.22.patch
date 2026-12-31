@@ -1,0 +1,299 @@
+--- /dev/null
++++ b/barrier11.py
+@@ -0,0 +1,86 @@
++"""Negative certificates for untraversable whole-cell portals and route endpoints.
++This standalone screen never supplies a positive certificate.
++"""
++from feasibility11 import *
++from solid11 import Solid
++from functools import lru_cache
++from route11 import prepare
++
++@lru_cache(None)
++def cross_bound(name,r=1.,ny=48,nt=240):
++ # Two occupied r x r cells flanking one vacant cell at (3,3).
++ # Enumerate the continuous transversal segment *and* all orientations.
++ # The maximum of set distance is bounded even in penetration: use the
++ # unsigned solid distance 0 there, never a negative escape cost.
++ b=partition(name)[0]
++ if not Polygon(b).contains(Point(0.,0.)):return np.inf,None,None,None
++ a=np.zeros((7,7),bool);a[2,3]=a[4,3]=True
++ g=Grid(a,r).setup()
++ y,t=np.meshgrid(3*r+(np.arange(ny)+.5)*r/ny,2*np.pi*np.arange(nt)/nt)
++ q=np.c_[np.full(t.size,3.5*r),y.ravel(),t.ravel()]
++ d=g.distances(b,q)
++ direct=Solid(b,g).query(q,2*r)[:,0].clip(min=0)
++ assert abs(d-direct).max()<1.e-8
++ slack=.5*r/ny + np.linalg.norm(b,axis=1).max()*np.pi/nt + 1.e-8
++ return d.max()+slack,d.max(),slack,q[np.argmax(d)].tolist()
++
++def split_graph(g):
++ # Encode each cell by its negative half, central line and positive half.
++ # A blocked central line cuts the two halves apart. At an occupied wall no
++ # path through an open corner is possible with strictly positive clearance.
++ a=np.pad(g.a,1,constant_values=True)
++ across=a[:-2,1:-1]&a[2:,1:-1]&~g.a
++ up=a[1:-1,:-2]&a[1:-1,2:]&~g.a
++ b=(~g.a).repeat(3,0).repeat(3,1)
++ b[:,1::3]&=~across.repeat(3,0)
++ b[1::3,:]&=~up.repeat(3,1)
++ lab,n=label(b)
++ def part(q):
++  x=g.local(q[:,:2])[:,::-1]/g.r
++  i=np.floor(x).astype(int)
++  j=3*i+np.sign(x-i-.5).astype(int)+1
++  if (j<0).any() or (j>=lab.shape).any():raise ValueError('outside')
++  ans=lab[tuple(j.T)]
++  assert (ans>0).all(),(x,j)
++  return ans
++ return part,int(across.sum()+up.sum()),n
++
++def review():
++ cases=[];checks=[]
++ for name in sorted({j[2] for j in old.spec()}):
++  if name=='jackal':continue
++  upper,d,e,pose=cross_bound(name)
++  checks.append(dict(name=name,upper=upper,sample=d,error=e,pose=pose,blocked=int(upper<SAFE)))
++  print(checks[-1])
++ write(OUT/'portal_bounds.csv',checks)
++ for j in old.spec():
++  ds,f,name=j
++  if ds=='barn' or (ds!='nav' and cross_bound(name)[0]>=SAFE):continue
++  g,tasks=prepare(j)
++  if ds=='nav':comp,_,n,k=optimistic(g,partition(name)[0],8)
++  else:
++   assert g.r==1. and not g.discs
++   comp,k,n=split_graph(g)
++  for (m,sc),task in zip(original(j),tasks):
++   if m['front'] not in ('repair','direct'):continue
++   assert task[0]==m['id']
++   q=g.world(np.asarray(task[1:3]))
++   a,b=comp(q)
++   pair=dict(uid=key(m),dataset=ds,map=f,name=name,num_cuts=k,components=n,start=a,goal=b,blocked=int(a!=b),repair=int(sc is not None))
++   if sc is not None:
++    _,z,_,_=sc
++    if g.distances(partition(name)[0],z[[0,-1]]).min()>=SAFE:
++     a1,b1=comp(z[[0,-1]])
++     pair.update(local_blocked=int(a1!=b1),local_start=a1,local_end=b1)
++    else:pair.update(local_endpoint=1)
++   cases.append(pair)
++ for d,g in group(cases,'dataset').items():print(d,len(g),sum(v['blocked'] for v in g),sum(v.get('local_blocked',0) for v in g))
++ write(OUT/'route_topology.csv',cases)
++ for tag,field in [('route_front','blocked'),('route_original','blocked'),('regression','local_blocked'),('extra_original','local_blocked')]:
++  f=OUT/(tag+'.csv')
++  if not f.exists():continue
++  banned={x['uid'] for x in cases if x.get(field)}
++  positive={x['uid'] for x in read(f) if x['success']=='1'}
++  assert not positive&banned,(tag,positive&banned)
++ print('No certificate conflicts with observed successes.')
++if __name__=='__main__':review()
+--- a/front11.py
++++ b/front11.py
+@@ -41,11 +41,11 @@
+   points,_=path10(g,task)
+   if points is None:return finish(s,g,None,None,ep,v,'front',start,cap)
+   p=np.c_[points,np.full(len(points),yaw)]
+- elif method in ('lattice','still','fine','cascade','biased','turn'):
++ elif method in ('lattice','still','fine','cascade','biased','turn','densepath','prefixpath','shortcut'):
+   k=1 if method=='still' else 8
+   scales=[1,2] if method=='fine' and g.r<.3 else [1]
+   weight=2. if method in ('biased','cascade') else 1.
+-  stages=[(1,1),(1,8)] if method in ('cascade','turn') else [(scale,k) for scale in scales]
++  stages=[(1,1),(1,8)] if method in ('cascade','turn','densepath','prefixpath','shortcut') else [(scale,k) for scale in scales]
+   for scale,heading in stages:
+    if heading>1:v['turn_search']=1
+    code,p,info=search_front(s,task,yaw,scale,heading,cap-ms(start),weight)
+@@ -57,7 +57,12 @@
+  else:raise KeyError(method)
+  v['front_ms']=ms(start)
+  tic=now()
+- p=compact(p);c,t=profile(p)
++ p=compact(p)
++ if method in ('densepath','prefixpath','shortcut'):
++  from reduce11 import shorten
++  p,costs=shorten(s,p,method,max(0.,cap-ms(start)-.04*len(p)))
++  v.update(costs);v['shortcut_ms']=ms(tic)
++ c,t=profile(p)
+  v.update(dict(n=len(t),turns=int((np.abs(np.diff(p[:,2]))>1.e-8).sum()),fit_ms=ms(tic)))
+  return finish(s,g,c,t,ep,v,'ok',start,cap,record)
+ 
+--- a/portfolio11.py
++++ b/portfolio11.py
+@@ -12,10 +12,11 @@
+  stages={'adaptive':['expand','turn'],'reverse':['turn','expand'],'smooth':['shortcut','expand']}.get(method,[method])
+  start=now()
+  out=collections.Counter()
+- first={};verified=False
++ first={};verified=False;retries=0
+  for i,stage in enumerate(stages):
+   remaining=cap-ms(start)
+   if remaining<=0:break
++  chosen=stage;retries=i
+   r,candidate=attempt(stage,remaining)
+   for k in ['front_ms','fit_ms','locate_ms','steps','queries','area_ms','area_checks','windows','solved','attempts','constraints','active','expanded','verify_ms','qp_ms','audit_ms','wrong','events_ms','edges_saved','shortcut_ms']:
+    out[k]+=r.get(k,0)
+@@ -33,8 +34,8 @@
+   if record is not None:record.update(candidate)
+  for k,v in r.items():
+   if k not in out:out[k]=v
+- out.update() # Counter.update() adds; make overrides only after conversion.
+- return dict(dict(out),**first,ms=elapsed,reason=why,success=int(verified),selected=stage,second_try=int(i>0),over=max(0.,elapsed-cap))
++ # Use the last attempted stage even if a later check has no budget.
++ return dict(dict(out),**first,ms=elapsed,reason=why,success=int(verified),selected=chosen,second_try=int(retries>0),over=max(0.,elapsed-cap))
+ 
+ def pilot():
+  pin();shapes()
+--- /dev/null
++++ b/reduce11.hpp
+@@ -0,0 +1,88 @@
++// A DAG of short spans on a lattice route. Consecutive translations are
++// known to be valid primitives; every shortcut is certified separately.
++namespace mf11 {
++struct EdgeSearch {
++ Scene&s;
++ const Pose*p;
++ int n,H,mode;
++ double seconds;
++ double effort=0,saved=0;
++ using Clock=std::chrono::steady_clock;
++ Clock::time_point start;
++ std::vector<int> prev,edges;
++ std::vector<double> dist,f;
++ int checked=0,bad=0,passes=0;
++ EdgeSearch(Scene&scene,const Pose*poses,int len,int horizon,int select,double sec):
++ s(scene),p(poses),n(len),H(horizon),mode(select),seconds(sec),start(Clock::now()),
++ prev(n,-1),edges(n*(H+1),0),dist(n),f(n*(H+1)){
++  for(int j=1;j<n;j++){
++   edges[id(j-1,j)]=1;
++   for(int i=std::max(0,j-H);i<j;i++){
++    double d=(p[j].p-p[i].p).norm(),w=std::abs(p[j].a-p[i].a);
++    f[id(i,j)]=std::max({.6,1.875*d/1.2,1.875*w/1.95,std::sqrt(5.774*d/1.5),std::sqrt(5.774*w/4.3)});
++   }
++  }
++ }
++ int id(int i,int j)const{return j*(H+1)+j-i;}
++ bool ok(int i,int j){
++  int &z=edges[id(i,j)];
++  if(z)return z>0;
++  ++checked;
++  z=Lattice::check(s,p[i],p[j])?1:-1;
++  if(z<0)++bad;
++  return z>0;
++ }
++ bool stop() const {return std::chrono::duration<double>(Clock::now()-start).count()>seconds;}
++ void update(int j){
++  using Item=std::pair<double,int>;
++  std::array<Item,32> cand;
++  const int first=std::max(0,j-H);
++  int m=0;
++  double best=1e100;
++  for(int i=first;i<j;++i){
++   int z=edges[id(i,j)];
++   if(z<0)continue;
++   double cost=dist[i]+f[id(i,j)];
++   if(mode==0){
++    if(ok(i,j)&&cost<best){prev[j]=i;best=cost;}
++   }else if(mode==1)cand[m++]={cost,i};
++   else if(cost<best){prev[j]=i;best=cost;}
++  }
++  if(mode==1){
++   std::sort(cand.begin(),cand.begin()+m);
++   for(int k=0;k<m;++k)if(ok(cand[k].second,j)){
++    prev[j]=cand[k].second;best=cand[k].first;break;
++   }
++  }
++  dist[j]=best;
++ }
++ int run(int*out){
++  int first=1;
++  do{
++   ++passes;
++   for(int j=first;j<n;++j){
++    if((j&31)==0&&stop())return -1;
++    update(j);
++   }
++   first=n;
++   if(mode==2){
++    for(int j=n-1;j>0;j=prev[j]){
++     if(!ok(prev[j],j))first=j;
++     if((checked&63)==0&&stop())return -1;
++    }
++   }
++  }while(first<n);
++  int k=0;
++  for(int j=n-1;j>=0;j=prev[j])out[k++]=j;
++  return k;
++ }
++};
++}
++extern "C" int reduce11(Scene*s,const Pose*q,int n,int h,int mode,double sec,int*out,double*info){
++ if(n<2||n>100000||h<2||h>32||mode<0||mode>2)return -2;
++ EdgeSearch graph(*s,q,n,h,mode,sec);
++ int k=graph.run(out);
++ info[0]=graph.checked;info[1]=graph.bad;info[2]=graph.passes;
++ info[3]=graph.dist.back();
++ return k;
++}
+--- /dev/null
++++ b/reduce11.py
+@@ -0,0 +1,42 @@
++"""Three exact finite visibility optimizers; each is covered by the same final gate."""
++from solid11 import *
++native=define('reduce11',I,P,P,I,I,I,D,P,P)
++
++def shorten(s,p,mode='shortcut',cap=500.,h=8):
++ p=arr(p)
++ assert p.shape[1:]==(3,)
++ method={'densepath':0,'prefixpath':1,'shortcut':2}[mode]
++ ix=np.empty(len(p),np.int32);info=np.zeros(4)
++ count=native(s.handle,ptr(p),len(p),h,method,.001*max(cap,0.),ptr(ix),ptr(info))
++ if count==-2:raise ValueError('invalid shortcut input')
++ if count<0:return p,dict(fallback=1,priced=info[0],blocked=info[1])
++ ids=ix[:count][::-1]
++ assert ids[0]==0 and ids[-1]==len(p)-1 and np.min(np.diff(ids))>=1
++ return p[ids],dict(priced=info[0],blocked=info[1],passes=info[2],predicted_duration=info[3],edges_saved=len(p)-len(ids))
++
++def check():
++ from front11 import profile,compact,search_front
++ from route11 import full_audit
++ from solid_data11 import collection,arena
++ results=[]
++ for m,_ in collection('pilot',300,False):
++  if m['front']=='endpoint':continue
++  g,task,n,f=arena('pilot',m['map'])
++  s=Solid(partition(n)[0],g,gate=2)
++  yaw=np.pi/2 if g.discs else g.origin[2]
++  code,p,_=search_front(s,task,yaw,1,8,500.)
++  if code<=0:continue
++  p=compact(p)
++  ep=p[[0,-1]]
++  prev=None
++  for mode in ['densepath','prefixpath','shortcut']:
++   s.clear();a,r=shorten(s,p,mode)
++   if prev is not None:assert np.array_equal(prev,a)
++   prev=a
++   c,t=profile(a)
++   assert abs(r['predicted_duration']-t.sum())<1e-7
++   assert full_audit(g,s.body,c,t,ep)[0]=='ok'
++   results.append(dict(uid=m['uid'],n=len(p),mode=mode,pairs=s.counts()['pairs'],**r))
++ write(OUT/'edge_checks.csv',results)
++ for mode,a in group(results,'mode').items():print(mode,len(a),sum(v['priced'] for v in a),sum(v['edges_saved'] for v in a))
++if __name__=='__main__':check()
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -373,3 +373,4 @@
+ #include "front11.hpp"
+ #include "collector11.hpp"
+ #include "elastic11.hpp"
++#include "reduce11.hpp"
+--- a/synthetic11.py
++++ b/synthetic11.py
+@@ -1,7 +1,7 @@
+ """Point-scene regression retained separately from grid and real-object transfer."""
+ from run11 import *
+ SPLITS=['ID','hard','hard','Conflict','Density','Length','Topology','Combined']
+-OFFSETS=dict(dev=70000000,oracle=72000000,train=74000000,val=76000000,independent=78000000,shapes=81000000)
++OFFSETS=dict(dev=70000000,oracle=72000000,train=74000000,val=76000000,independent=78000000,shapes=81000000,quality=85000000)
+ def synth(split,i):
+  if split=='test':return legacy.sample('test',i)
+  sp=SPLITS[i%len(SPLITS)] if split!='shapes' else ['Scale','Polygon'][i%2]

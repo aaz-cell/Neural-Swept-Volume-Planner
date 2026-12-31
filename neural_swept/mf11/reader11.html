@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+<title>MF11 · 逐例核验连续轨迹修复</title>
+<style>
+:root {
+  --paper:#fcfbf7;--ink:#182c34;--dim:#455c68;--line:#d7dddb;--tint:#eef2ef;--a:#00675f;--b:#405d9a;
+  --danger:#a03318;--ok:#14623e;--white:#fff;
+}
+@media(prefers-color-scheme:dark){
+ :root{--paper:#131d24;--ink:#e5eeef;--dim:#b5c8cb;--line:#435960;--tint:#21313a;--a:#6adfd2;--b:#a4bdff;--danger:#ffad94;--ok:#7ce3ac;--white:#19262e}
+}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.65 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums}
+main{max-width:1152px;margin:auto;padding:26px clamp(14px,4vw,48px) 52px}
+p{margin:0 0 .5rem}
+nav,header,.row,.result,.paging,figcaption,.fields{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+nav{padding-bottom:12px;border-bottom:2px solid var(--ink);font-size:14px}
+nav strong{color:var(--a);letter-spacing:.08em}
+nav a{padding:5px;text-decoration:none;color:inherit}
+nav a:hover{text-decoration:underline}
+nav span{display:flex;gap:10px}
+header{padding:22px 0 12px;align-items:flex-end}
+h1{font:700 clamp(26px,4.2vw,41px)/1.27 "Noto Serif CJK SC",serif;margin:0 0 .55rem;letter-spacing:.015em}
+h2{font-size:19px;margin:0;line-height:1.45}
+section>h2,.row h2{margin-bottom:6px}
+section{margin-top:27px;padding-top:18px;border-top:1px solid var(--line)}
+header p,.sub,small,figcaption{color:var(--dim);font-size:13px}
+small{display:block;overflow-wrap:anywhere}
+label{font-size:13px;font-weight:500;color:var(--dim);display:grid;gap:4px;min-width:0}
+select,input,button{padding:.48em .68em;border-radius:5px;background:var(--white);border:1px solid var(--line);color:var(--ink);line-height:1.5;font-family:inherit;font-size:15px;max-width:100%;min-width:0;height:42px}
+select,button{cursor:pointer}
+button:hover:not(:disabled){background:var(--tint);border-color:var(--a)}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid var(--b);outline-offset:3px}
+.fields{align-items:end;justify-content:start;flex-wrap:wrap}
+.fields label{flex:1 1 145px}
+.mainpick{display:grid;gap:12px;align-items:end;grid-template-columns:1.65fr 1fr 45px 1fr}
+#swap{padding:0;font-size:20px;width:45px}
+#clock{margin-top:10px}
+.result{margin-top:18px;padding:20px 0 10px;border-top:1px solid var(--line);align-items:baseline;gap:7px}
+.result b{font-size:clamp(28px,4.2vw,45px);font-weight:575;letter-spacing:-.03em;line-height:1.15}
+.result span{display:block;font-size:13px}
+.result small{margin-top:6px}
+.a,.a select{color:var(--a)}.b,.b select{color:var(--b)}
+.good{color:var(--ok)}.bad{color:var(--danger)}
+#paired{background:var(--tint);padding:9px 13px;border-radius:5px;font-size:14px;display:flex;flex-wrap:wrap;gap:.3em 1.5em}
+.chart{margin:14px 0}
+.bar{display:grid;grid-template-columns:minmax(85px,18%) 1fr minmax(110px,15%);gap:10px;align-items:center;margin:.55em 0}
+.bar b{font-size:14px;font-weight:510}
+.bar small,.bar b{overflow-wrap:anywhere}
+.lanes{background:linear-gradient(to right,transparent calc(50% - .5px),var(--line) 50%,transparent calc(50% + .5px));display:grid;gap:4px}
+.lanes>div{height:11px;background:var(--tint);border-radius:2px}
+.lanes i{display:block;height:100%;background:currentColor;border-radius:2px}
+.dual{display:flex;justify-content:space-between;font-size:13px;gap:4px}
+.bar .dual{justify-content:end;gap:12px}
+.legend{display:flex;gap:16px;font-size:13px}
+.legend span::before{content:"";display:inline-block;width:14px;height:8px;margin-right:6px;background:currentColor;border-radius:1px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:8px 0 4px;font-size:14px;text-align:right}
+th,td{padding:8px 9px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:13px;color:var(--dim);font-weight:550}
+th:first-child,td:first-child{text-align:left;padding-left:1px}
+tbody tr:hover{background:var(--tint)}
+tbody td:first-child{max-width:340px;white-space:normal;overflow-wrap:anywhere}
+details{margin:13px 0}
+summary{cursor:pointer;font-weight:550}
+.paging{margin:10px 0;justify-content:end}
+.paging span{margin-right:auto;font-size:13px}
+.source{font:12px/1.5 ui-monospace,monospace;word-break:break-all}
+figure{margin:14px 0}
+figure img{display:block;width:100%;height:auto;border-radius:5px;background:#fff}
+figcaption{margin:9px 0}
+#cases label{flex:1 1 310px}
+[hidden]{display:none!important}
+#banner{background:var(--tint);color:var(--danger);padding:15px}
+footer{border-top:2px solid var(--ink);margin-top:30px;padding-top:12px;font-size:13px;color:var(--dim)}
+@media(max-width:715px){
+ .mainpick{grid-template-columns:minmax(0,1fr) 45px minmax(0,1fr)}
+ .mainpick label:first-child{grid-column:1/-1}
+ .result{display:grid;grid-template-columns:1fr 1fr;row-gap:15px}
+ .result>div:last-child{grid-column:1/-1}
+ .bar{grid-template-columns:72px minmax(60px,1fr) 97px;gap:6px}
+ .bar .dual{gap:7px}
+ .bar b,.legend,.dual,.bar small{font-size:12px}
+ nav span{gap:4px}
+ select,button,input{height:44px;font-size:16px}
+}
+@media print{
+ :root{--paper:white;--ink:black;--dim:#474747;--a:#00675f;--b:#405d9a;--tint:#eee}
+ nav span,button,#querytools,.paging{display:none}
+ main{padding:0}tr,.bar,.result,figure{break-inside:avoid}
+ body{print-color-adjust:exact}
+}
+</style>
+<main>
+<nav><strong>MF11　/　SWEPT VOLUME</strong><span><a href="#scores">配对结果</a><a href="#tasks">追查任务</a><a href="#cases">轨迹案例</a></span></nav>
+<header>
+ <div><h1>哪一步让轨迹通过了验证？</h1><p>静态地图 · 自由 SE(2) · 90 mm 净空 · 超时和未决均计失败</p></div>
+</header>
+<noscript>请在本地浏览器开启 JavaScript，或直接阅读 docs/mf11_report.md。</noscript>
+<div id="banner" hidden role="alert"></div>
+<div class="mainpick">
+ <label>实验组<select id="protocol"></select></label>
+ <label class="a">方法 A<select id="armA"></select></label>
+ <button id="swap" aria-label="交换方法">⇄</button>
+ <label class="b">对照 B<select id="armB"></select></label>
+</div>
+<p id="clock" class="sub"></p>
+<div class="fields">
+ <label>数据类别<select id="dataset"></select></label>
+ <label>地图标识<select id="map"></select></label>
+ <label>机器人轮廓<select id="body"></select></label>
+ <label id="ledgerLabel">离线可行性证据<select id="ledger"></select></label>
+ <button id="all">恢复全组</button>
+</div>
+<div id="diagnosis" hidden>
+ <div class="fields">
+  <label>原始输入的区域诊断<select id="inputStatus"></select></label>
+  <label>历史 C6 点验后的区域复核<select id="legacyStatus"></select></label>
+ </div>
+ <small>这里按离线证据分层。历史 C6 复算与本次计时相互独立。补充证据不会改变计时结果。</small>
+ <p id="witnessed" aria-live="polite"></p>
+</div>
+<div id="scores" aria-live="polite" aria-atomic="true"></div>
+<section>
+ <div class="row"><h2>同一批任务的严格通过率</h2><div class="legend" id="legend"></div></div>
+ <div id="groups" class="chart"></div>
+ <div class="scroll"><table id="cost"></table></div>
+ <small>时钟列涵盖所选任务的全部尝试。另列的追加复核仅在产生候选时发生，按所选任务总数均摊。不同内核的查询单价不同。</small>
+ <details><summary>仅比较双方都成功的轨迹</summary><div class="scroll"><table id="quality"></table></div>
+ <small>表中的净空取各轨迹记录的保守下界，再取最小值。轨迹质量取共同成功样本均值。该子集不用于主要性能结论。</small></details>
+</section>
+<section id="tasks">
+ <h2>追查每一次挽救与退化</h2>
+ <p class="sub">这里的筛选只改变明细。上方汇总分母保持不变。</p>
+ <div class="fields" id="querytools">
+  <label>配对结果<select id="verdict">
+   <option value="diff">所有差异</option><option value="win">仅 A 成功</option><option value="loss">仅 B 成功</option>
+   <option value="none">均拒绝</option><option value="both">均成功</option><option value="">全部</option>
+  </select></label>
+  <label>任务编号包含<input id="search" placeholder="输入编号或地图名" type="search"></label>
+  <button id="extract">导出选中行 CSV</button>
+ </div>
+ <div class="scroll"><table id="tasktable"></table></div>
+ <div class="paging"><span id="count" aria-live="polite"></span><button id="prev">上一页</button><button id="next">下一页</button></div>
+ <small class="source" id="source"></small>
+</section>
+<section id="cases">
+ <h2>十二个可复查的历史案例</h2>
+ <p class="sub">案例来自对应版本的逐轮记录，独立于上方筛选。绘图中的采样轮廓用于说明运动过程。整段是否安全以连续证书为准。</p>
+ <div class="fields">
+  <label>案例<select id="casepick"></select></label>
+  <button id="play" hidden>播放记录</button>
+ </div>
+ <figure><img id="track" alt=""><figcaption><b id="uid"></b><span id="casefile"></span></figcaption></figure>
+</section>
+<footer>MF11 · Neural-Swept-Volume-Planner　/　离线仿真。相同历史任务在多个协议中反复出现。请在各自组内比较，不要将不同组相加。复现细节见 docs/mf11_reproduction.md。</footer>
+</main>
+<script id="db" type="application/json">__LOCAL_EVIDENCE__</script>
+<script>
+"use strict";
+const by=id=>document.getElementById(id);
+const names={resume:"保留 C6 轨迹",reset:"退回原始轨迹",gate_joint:"窗内重构",base_joint:"原支撑点",detour_joint:"细格绕行",refine_wide_joint:"L-BFGS 与重构",B2_joint:"Row8",B3_joint:"A3",B5_joint:"Long",C0_joint:"C0",C5_joint:"C5",C6_joint:"C6",B2:"Row8",B3:"A3",B5:"Long",C0:"C0",C5:"C5",C6:"C6",base:"原支撑点",gate:"实体修复",detour:"细格绕行",memo:"记忆复用",levels:"分层检查",axial:"原搜索",heap:"堆队列",bucket:"桶队列",lift:"投影恢复",hybrid:"组合",proxy:"点提议",proxy_cut:"点与反馈",solid:"实体提议",solid_cut:"实体与反馈",fast_base:"直接校正","fast_bandcoarse-2":"五档解析","fast_bandhand-2":"手工","fast_bandrand-2":"随机",full:"连续八步",four:"固定四步",random:"随机",rule:"规则",depth:"深度"};
+const status={feasible:"有验证构造",fixed_endpoint:"端点违反",duration:"时长不足",geometry_path:"通道隔断",nav_ball:"内圆隔断"};
+const display={barn:"BARN",room:"Room",maze:"Maze",random:"Random",street:"Street",nav:"Nav2"};
+const name=k=>names[k]||k;
+const escapeHTML=s=>String(s).replace(/[&<>"']/g,x=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[x]));
+const fixed=(v,d=2)=>Number.isFinite(v)?v.toFixed(d):"—";
+const signed=v=>v>0?"+"+fixed(v):fixed(v);
+const avg=a=>a.length&&a.every(Number.isFinite)?a.reduce((x,y)=>x+y,0)/a.length:NaN;
+const rate=(n,d)=>d?fixed(100*n/d)+"%":"—";
+const unique=a=>Array.from(new Set(a)).sort((x,y)=>x.localeCompare(y,"zh-CN",{numeric:true}));
+const quant=(arr,q)=>{
+ if(!arr.length)return NaN;
+ const u=(arr.length-1)*q, j=Math.floor(u),a=arr[j];
+ return a+(u-j)*((arr[j+1]??a)-a);
+};
+const options=(id,entries,cur)=>{
+ const el=by(id);
+ el.innerHTML=entries.map(([k,s])=>'<option value="'+escapeHTML(k)+'">'+escapeHTML(s)+'</option>').join("");
+ if(entries.some(x=>String(x[0])===cur))el.value=cur;
+};
+function table(id,head,rows) {
+ const fmt=(a,tag)=>"<tr>"+a.map(x=>"<"+tag+">"+escapeHTML(x)+"</"+tag+">").join("")+"</tr>";
+ by(id).innerHTML="<thead>"+fmt(head,"th")+"</thead><tbody>"+rows.map(a=>fmt(a,"td")).join("")+"</tbody>";
+}
+function measure(a,i){
+ const t=a.map(r=>r[i][2]).sort((x,y)=>x-y);
+ const count=a.reduce((s,r)=>s+r[i][0],0);
+ const audit=a.map(r=>r[i][3]??0);
+ return {ok:count,mean:avg(t),q50:quant(t,.5),q95:quant(t,.95),q99:quant(t,.99),audit:avg(audit),
+   queries:avg(a.map(r=>r[i][5])),timeouts:a.filter(r=>r[i][1]==="timeout").length};
+}
+function classify(r,i,j){
+ return r[i][0]?(r[j][0]?"both":"win"):(r[j][0]?"loss":"none");
+}
+let DB,group,ia,ib,base=[],detail=[],page=0,slide=0;
+const fields=["dataset","map","body","ledger"];
+const pageSize=10;
+const dxNames={verified:"可证安全",knot:"支撑点有违反",interior:"仅段内违反",no_point_pass:"点验未通过"};
+const dxFields=["inputStatus","legacyStatus"];
+function dx(){return DB.history && group.data[0][4] ? DB.history.rows : null;}
+function fill(start,refresh){
+ let keep=group.data;
+ fields.forEach((field,z)=>{
+  const items=unique(keep.map(r=>r[z+1]));
+  if(z>=start){
+   const selected=refresh?"":by(field).value;
+   const labels=z===0?display:(z===3?status:{});
+   options(field,[["","全部"],...items.filter(x=>x).map(k=>[k,labels[k]||k])],selected);
+  }
+  const val=by(field).value;
+  if(val)keep=keep.filter(r=>r[z+1]===val);
+ });
+ by("ledgerLabel").hidden=!group.data[0][4];
+ const history=dx();
+ by("diagnosis").hidden=!history;
+ if(history){
+  dxFields.forEach((id,j)=>{
+   const cur=refresh?"":by(id).value;
+   const statuses=unique(keep.map(r=>history[r[0]][j]));
+   options(id,[["","全部"],...statuses.map(k=>[k,dxNames[k]])],cur);
+   const val=by(id).value;
+   if(val)keep=keep.filter(r=>history[r[0]][j]===val);
+  });
+ }
+ base=keep;
+ render();
+}
+function switchTest(){
+ group=DB.tests[Number(by("protocol").value)];
+ const labels=group.methods.map(k=>[k,name(k)===k?k:name(k)+" · "+k]);
+ options("armA",labels,group.default[0]);
+ options("armB",labels,group.default[1]);
+ by("clock").textContent=group.note;
+ by("source").textContent="results/mf11/"+group.source+"　SHA256　"+group.sha;
+ by("search").value="";
+ by("verdict").value="diff";
+ fill(0,true);
+}
+function render(){
+ const ka=by("armA").value,kb=by("armB").value;
+ ia=group.methods.indexOf(ka)+5;ib=group.methods.indexOf(kb)+5;
+ const a=measure(base,ia),b=measure(base,ib),n=base.length;
+ const history=dx();
+ if(history){
+  const originallyUnsafe=base.filter(r=>history[r[0]][0]!=="verified");
+  const fixed=k=>originallyUnsafe.filter(r=>r[k][0]).length;
+  by("witnessed").textContent="有输入违反见证 "+originallyUnsafe.length+" / "+n+"　实际消除违反　A "+fixed(ia)+"　B "+fixed(ib);
+ }
+ const common=base.filter(r=>classify(r,ia,ib)==="both");
+ const p=a.ok-common.length,m=b.ok-common.length,v=100*(p-m)/n;
+ let interval="所选分组为描述性比较";
+ if(n===group.data.length){
+  const row=group.pairs.find(o=>(o[0]===ka&&o[1]===kb)||(o[0]===kb&&o[1]===ka));
+  if(row&&Number.isFinite(row[2])&&Number.isFinite(row[3])){
+    const [l,h]=row[0]===ka?row.slice(2,4):[-row[3],-row[2]];
+    interval="95% 配对区间 ["+signed(100*l)+", "+signed(100*h)+"]";
+  }else interval="该组合未预列配对区间";
+ }
+ const block=(s,title,klass)=>'<div class="'+klass+'"><span>'+escapeHTML(title)+'</span><b>'+rate(s.ok,n)+'</b><small>'+s.ok+' / '+n+' 通过</small></div>';
+ by("scores").innerHTML='<div class="result">'+block(a,"A　"+name(ka),"a")+block(b,"B　"+name(kb),"b")+
+  '<div><span>差值 A − B，百分点</span><b class="'+(v>0?"good":v<0?"bad":"")+'">'+signed(v)+'</b><small>'+interval+'</small></div></div>'+
+  '<div id="paired"><span>共同成功 '+common.length+'</span><span class="good">仅 A 成功 '+p+'</span><span class="bad">仅 B 成功 '+m+'</span><span>共同失败 '+(n-p-m-common.length)+'</span><span>净增 '+(p-m)+'</span></div>';
+ by("legend").innerHTML='<span class="a">A　'+escapeHTML(name(ka))+'</span><span class="b">B　'+escapeHTML(name(kb))+'</span>';
+ const categories=unique(base.map(r=>r[1]));
+ const axis=categories.length>1?1:(by("body").value?1:3);
+ by("groups").innerHTML=unique(base.map(r=>r[axis])).map(k=>{
+  const list=base.filter(r=>r[axis]===k),t=list.length;
+  const win=i=>list.reduce((x,y)=>x+y[i][0],0);
+  const u=win(ia),v=win(ib);
+  const lane=(n,c)=>'<div><i class="'+c+'" style="width:'+(n*100/t)+'%"></i></div>';
+  const label=axis===1?display[k]||k:k;
+  return '<div class="bar"><div><b>'+escapeHTML(label)+'</b><small>n = '+t+'</small></div><div class="lanes">'+lane(u,"a")+lane(v,"b")+
+   '</div><div class="dual"><span class="a">'+rate(u,t)+'</span><span class="b">'+rate(v,t)+'</span></div></div>';
+ }).join("");
+ table("cost",["方法","平均 ms","P50","P95","P99","超时数","追加复核 ms","平均查询"],
+ [a,b].map((m,i)=>[(i?"B　":"A　")+name(i?kb:ka),fixed(m.mean),fixed(m.q50),fixed(m.q95),fixed(m.q99),m.timeouts,fixed(m.audit),fixed(m.queries,1)]));
+ table("quality",["方法","共同成功","时钟 ms","下界 mm","长度 m","jerk 积分"],
+ [ia,ib].map((k,i)=>{
+  const mean=x=>fixed(avg(common.map(r=>r[k][x])),3);
+  const low=common.map(r=>r[k][4]);
+  return [name(i?kb:ka),common.length,mean(2),low.length&&low.every(Number.isFinite)?fixed(Math.floor(1e6*Math.min(...low))/1e3,3):"—",mean(7),mean(8)];
+ }));
+ filter();
+}
+function filter(){
+ const q=by("search").value.toLowerCase().trim(),s=by("verdict").value;
+ detail=base.filter(r=>{
+  const v=classify(r,ia,ib);
+  return (!s||v===s||(s==="diff"&&(v==="win"||v==="loss")))&&(r[0].toLowerCase().includes(q)||r[2].toLowerCase().includes(q));
+ });
+ page=0;
+ list();
+}
+function list(){
+ const before=page*pageSize,shown=detail.slice(before,before+pageSize);
+ const label=m=>m[0]?"通过":m[1]||"拒绝";
+ const history=dx();
+ table("tasktable",["原任务 UID","轮廓","A","A ms","B","B ms","离线证据",...(history?["输入","历史 C6"]:[])],shown.map(r=>[r[0],r[3],label(r[ia]),fixed(r[ia][2]),label(r[ib]),fixed(r[ib][2]),status[r[4]]||"—",...(history?history[r[0]].map(k=>dxNames[k]):[])]));
+ by("prev").disabled=!page;
+ by("next").disabled=before+pageSize>=detail.length;
+ by("extract").disabled=!detail.length;
+ by("count").textContent=detail.length?(before+1)+"–"+(before+shown.length)+" / "+detail.length+" 条":"没有匹配的记录";
+}
+function download(){
+ const columns=["success","reason","ms","audit_ms","lower","queries","steps","length","jerk"];
+ const head=["trial","uid","dataset","map","body","evidence","input_audit","historic_C6_replay","A","B",...columns.map(x=>"A_"+x),...columns.map(x=>"B_"+x)];
+ const cell=x=>'"'+String(x??"").replace(/"/g,'""')+'"';
+ const csv=[head,...detail.map(r=>[group.tag,...r.slice(0,5),...(dx()?dx()[r[0]]:["",""]),by("armA").value,by("armB").value,...r[ia],...r[ib]])].map(a=>a.map(cell).join(",")).join("\r\n");
+ const url=URL.createObjectURL(new Blob(["\ufeff",csv],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");
+ a.href=url;
+ a.download=group.tag+"-pairs.csv";
+ a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function trace(k=0){
+ const item=DB.cases[Number(by("casepick").value)];
+ slide=k;
+ by("track").src=item.media[k];
+ by("track").alt=item.title+"，"+item.uid;
+ by("uid").textContent=item.uid;
+ by("casefile").textContent="cases/"+item.kind+"/trace.csv";
+ by("play").hidden=item.media.length<2;
+ by("play").textContent=k?"显示静态图":"播放记录";
+}
+try{
+ DB=JSON.parse(by("db").textContent);
+ options("protocol",DB.tests.map((x,i)=>[i,x.title]));
+ options("casepick",DB.cases.map((x,i)=>[i,x.title]));
+ by("protocol").onchange=switchTest;
+ by("casepick").onchange=()=>trace();
+ by("play").onclick=()=>trace(1-slide);
+ by("armA").onchange=by("armB").onchange=render;
+ by("swap").onclick=()=>{const a=by("armA"),b=by("armB");[a.value,b.value]=[b.value,a.value];render()};
+ fields.forEach((k,i)=>by(k).onchange=()=>fill(i+1,false));
+ dxFields.forEach(id=>by(id).onchange=()=>fill(fields.length,false));
+ by("all").onclick=()=>fill(0,true);
+ by("prev").onclick=()=>{page--;list()};
+ by("next").onclick=()=>{page++;list()};
+ by("verdict").onchange=by("search").oninput=filter;
+ by("extract").onclick=download;
+ switchTest();
+ trace();
+}catch(e){
+ by("banner").hidden=false;
+ by("banner").textContent="本地记录未能载入。"+e.message;
+ throw e;
+}
+</script>
+</html>

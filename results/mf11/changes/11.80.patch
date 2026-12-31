@@ -1,0 +1,198 @@
+--- a/predicate11.py
++++ b/predicate11.py
+@@ -36,6 +36,13 @@
+         z=(HALVES[:,None]@z[None,take]).reshape(-1,6,3)
+     raise AssertionError()
+ 
++def veto(g,b,mid,take,stats):
++    # Recheck every exact midpoint that the sufficient guard failed to
++    # remove. The equality band is refused, with no claim of collision.
++    if not stats.get("checked") or not take.any():return False
++    stats['doubt']+=take.sum()
++    return needs(g,b,mid[take],np.full(take.sum(),SAFE),stats).any()
++
+ def dense(g,b,c,t,z,radius,stats,grouped):
+     dv=5.*np.diff(z,axis=1)/t[:,None,None]
+     reach=(np.linalg.norm(dv[:,:,:2],axis=2)+radius*np.abs(dv[:,:,2])).max(1)*t
+@@ -56,13 +63,16 @@
+             sub=(basis(times)@c[ix[i]]).reshape(-1,3)
+             sub[:,:2]=g.local(sub[:,:2]);sub[:,2]-=g.origin[2]
+             take=needs(g,b,sub,np.repeat(margin[i],4),stats)
++            if veto(g,b,sub,take,stats):return 'unresolved'
+             keep=np.zeros(len(ix),bool)
+             keep[i[take.reshape(-1,4).any(1)]]=True
+             stats['dense_exact']+=len(sub)
+         else:
+             p=(basis(t[ix,None]*(np.arange(n)+.5)/n)@c[ix]).reshape(-1,3)
+             p[:,:2]=g.local(p[:,:2]);p[:,2]-=g.origin[2]
+-            keep=needs(g,b,p,np.repeat(margin,n),stats).reshape(len(ix),n).any(1)
++            take=needs(g,b,p,np.repeat(margin,n),stats)
++            if veto(g,b,p,take,stats):return 'unresolved'
++            keep=take.reshape(len(ix),n).any(1)
+             stats['dense_exact']+=len(p)
+         ix=ix[keep]
+         if not len(ix):return 'ok'
+@@ -72,7 +82,8 @@
+     stats=collections.Counter()
+     if (c.shape!=(len(t),6,3) or len(t)==0 or not np.isfinite(c).all() or
+         not np.isfinite(t).all() or t.min()<=0):return 'invalid',stats
+-    if mode not in ('direct','grouped'):raise ValueError(mode)
++    if mode=='checked':stats['checked']=1
++    if mode not in ('direct','grouped','checked'):raise ValueError(mode)
+     z=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
+     z[:,:,:2]=g.local(z[:,:,:2])
+     z[:,:,2]-=g.origin[2]
+@@ -82,7 +93,7 @@
+     stats['interval_ms']=1.e3*(perf_counter()-tic)
+     if status!='ok':return status,stats
+     tic=perf_counter()
+-    status=dense(g,b,c,t,z,radius,stats,mode=='grouped')
++    status=dense(g,b,c,t,z,radius,stats,mode!='direct')
+     stats['dense_ms']=1.e3*(perf_counter()-tic)
+     return status,stats
+ 
+@@ -112,7 +123,8 @@
+     return results
+ 
+ MODES=('nearest','direct','grouped')
+-def test():
++def test(checked=False):
++    modes=(*MODES,"checked")if checked else MODES
+     rows=[]
+     rng=np.random.default_rng(117902)
+     for i in range(360):
+@@ -125,17 +137,17 @@
+         c[:,0,:2]+=center
+         c[:,0,2]+=rng.normal()*9
+         t=rng.uniform(.2,1.4,len(c))
+-        rows.extend(evaluate(g,name,c,t,dict(i=i),MODES))
++        rows.extend(evaluate(g,name,c,t,dict(i=i),modes))
+     # Walls, arbitrary angles and entire cylinders. Exact contact remains
+     # unresolved, not accepted as strict clearance.
+     for j,dist in enumerate([.08,.09,.090000001,.09001,.091,.099]):
+         name='rect'
+         c=np.zeros((1,6,3));c[0,0,:2]=[dist-partition(name)[0][:,0].min(),2.]
+         g=Grid(np.zeros((5,5),bool),1.).setup()
+-        rows.extend(evaluate(g,name,c,np.ones(1),dict(i=360+j),MODES))
+-        if dist<=SAFE:assert all(z['code']!='ok'for z in rows[-3:])
++        rows.extend(evaluate(g,name,c,np.ones(1),dict(i=360+j),modes))
++        if dist<=SAFE:assert all(z['code']!='ok'for z in rows[-len(modes):])
+     print(collections.Counter((r['mode'],r['code'],r['changed'])for r in rows))
+-    write(OUT/'predicate_tests.csv',rows)
++    write(OUT/('predicate_strict.csv'if checked else 'predicate_tests.csv'),rows)
+ 
+ def bench():
+     from clock11 import dataset
+@@ -162,4 +174,5 @@
+     for s in sys.argv[1:]:
+         if s=='test':test()
+         elif s=='dev':bench()
++        elif s=='checked':test(True)
+         else:raise ValueError(s)
+--- /dev/null
++++ b/veto11.py
+@@ -0,0 +1,104 @@
++"""11.80. One clock from repair through all vetoes. No additional candidate."""
++from common11 import common
++from integer11 import *
++from predicate11 import check as geos
++from fused11 import problems
++
++def validate(g,sc,name,c,t,method):
++    tic=now()
++    r={}
++    ep=joints(c,t);bc=bc0(sc[1])
++    if (abs(t.sum()-np.sum(sc[2]))>1.e-7 or abs(ep[0,-1]-bc[3:]).max()>1.e-7 or
++        abs(ep[1,0]-bc[:3]).max()>1.e-7):
++        return 'endpoint',r
++    quality=metrics(c,t)
++    if not dynamic_ok(quality):return 'dynamic',r
++    r['veto_dynamic_ms']=ms(tic)
++    b=partition(name)[0]
++    tic=now()
++    state,checks=geos(g,b,c,t,method)
++    r.update(veto_near_ms=ms(tic),**{'veto_'+k:v for k,v in checks.items()})
++    if state!='ok':return state,r
++    tic=now()
++    why,lo,_,calls,_=threshold(g,b,c,t)
++    r.update(veto_hull_ms=ms(tic),veto_hull_calls=calls)
++    if why!='ok' or lo<SAFE:return 'threshold_'+why,r
++    return 'ok',r
++
++def finish(g,sc,name,r,p,method):
++    if p is None:raise ValueError("positive trajectory needed")
++    if not r['success'] or r.get('wrong') or r.get('integer_code')!=1 or not np.isfinite(r['lower']) or r['lower']<SAFE:
++        raise ValueError('uncertified input')
++    tic=now()
++    status,info=validate(g,sc,name,p.coefficients,p.durations,method)
++    r.update(info,veto_ms=ms(tic),veto_code=status)
++    if status!='ok':
++        r.update(success=0,reason='veto_'+status)
++        return None
++    return p
++
++def measure(g,sc,name,method,cap):
++    start=now()
++    r,p=common(g,sc,name,'gate',cap)
++    r.update(provisional_ms=r['ms'],provisional=int(p is not None))
++    if p is not None:
++        if method=='nearest':
++            audit_window(g,sc,name,'axial',r,p)
++            r['veto_ms']=r['audit_ms'];r['audit_ms']=0.
++            if not r['success']:p=None
++        else:
++            p=finish(g,sc,name,r,p,method)
++    dt=ms(start)
++    r.update(ms=dt,over=max(0.,dt-cap),before_deadline=r['reason'])
++    if dt>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def control(g,sc,name,k,r,p):
++    # This is independent research playback, never used as an extra attempt.
++    return audit_window(g,sc,name,'axial',r,p)
++
++def compare_all():
++    from frozen_base import legacy
++    rows=[]
++    pin()
++    accepted=group([r for r in read(OUT/'dual_full.csv')if int(r['success'])],'archive')
++    for i,job in enumerate(old.spec()):
++        tmp=OUT/'veto_regression'/f'{i}.csv'
++        if not tmp.is_file():
++            g,tasks=problems(job)
++            batch={key(m):sc for m,sc in tasks if sc is not None}
++            name=job[2];b=partition(name)[0]
++            sam=[(u,'initial',coeff(sc[1],sc[2]),sc[2])for u,sc in batch.items()]
++            z=f'accepted_{i}.npz'
++            with np.load(OUT/'dual_full'/z,allow_pickle=False)as data:
++                for r in accepted[z,]:
++                    k=r['record'];c,t=data[k+'_c'],data[k+'_t']
++                    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++                    sam.append((r['uid'],r['method'],c,t))
++            out=[]
++            for u,m,c,t in sam:
++                start=now()
++                status,meta=geos(g,b,c,t,'checked')
++                rec=dict(uid=u,method=m,mode='checked',code=status,ms=ms(start),**meta)
++                if m!='initial' and status!='ok':
++                    print('additional refusal',u,m,status,flush=True)
++                if m=='initial' and status=='ok':
++                    assert certify(g,b,c,t)[0]=='ok'
++                    old.audit_grid(g,b,c,t)
++                out.append(rec)
++            if out:write(tmp,out)
++        if tmp.exists():rows+=read(tmp)
++    assert len(rows)==3050+sum(map(len,accepted.values()))
++    print('geos',collections.Counter((r['method'],r['code'])for r in rows))
++    write(OUT/'veto_regression.csv',rows)
++
++def study(split):
++    names=['nearest','checked']
++    paired11.compare('veto_'+split,split,False,names,35.,118001,measure,control,
++                     stamp=dict(inside=['gate','endpoint','dynamics','adaptive','dense','hull'],legacy_replayed=True),
++                     **({'population':451} if split=='city'else{}))
++
++if __name__=='__main__':
++    for job in sys.argv[1:]:
++        if job=='regression':compare_all()
++        else:study(job)

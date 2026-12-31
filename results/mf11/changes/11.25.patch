@@ -1,0 +1,104 @@
+--- /dev/null
++++ b/decide11.json
+@@ -0,0 +1,17 @@
++{
++ "version":"11.26",
++ "hypothesis":"After a second correction many surviving costly verification witnesses predict no solution in the remaining six steps. An optional stop returns only a rejection.",
++ "solver":"fast_bridge",
++ "oracle_split":"oracle",
++ "decision_after":[1,2,4,6],
++ "research_gate":"At least 15 percent of online time or 25 percent of pairs can be saved at zero loss by perfect choice on the independent procedural Oracle. No public tuning.",
++ "fixed_decision_step":2,
++ "development":"procedural pilot + oracle only",
++ "profiles":{"train":4800,"val":1800,"holdout":2400,"transfer":1200},
++ "seeds":[1101,1102,1103],
++ "primary":"net1101",
++ "alpha":0.01,
++ "validation_loss_budget":0.003,
++ "comparisons":["full","depth","rule","random","net1101","net1102","net1103"],
++ "claim":"one-sided early rejection cost versus full bridge, never acceptance or global impossibility. Report all gains and lost successes."
++}
+--- a/flow11.py
++++ b/flow11.py
+@@ -27,7 +27,13 @@
+  z[:,5]-=(3*a+3*b)/t[:,None]**4
+  return z
+ 
+-def connect(s,p,c,t,cap=300.,rounds=5):
++reserve_fn=define('reserve11',I,P,P,I,D,P)
++def extended(s,c,t,level=.094):
++ ctrl=bern(c,t)
++ info=np.empty(len(t),np.int32)
++ if reserve_fn(s.handle,ptr(ctrl),len(t),level,ptr(info))!=len(t):raise ValueError('bad margin')
++ return info
++def connect(s,p,c,t,cap=300.,rounds=5,reserve=False):
+  start=time.perf_counter()
+  v=proposal(p,t)
+  w=np.ones(len(p))
+@@ -41,7 +47,12 @@
+   ok=limits(updated,affected)[0]==1
+   stats['speed_fails']+=int((~ok).sum())
+   if ok.any():
+-   good=s.check(updated[ok],affected[ok],all_segments=True)[3]==1
++   if reserve:
++    # Preserve strictly feasible primitive joins if a knot cannot be relaxed.
++    changed=np.any(updated[ok]!=c[dirty[ok]],axis=(1,2))
++    good=np.ones(len(changed),bool)
++    if changed.any():good[changed]=extended(s,updated[ok][changed],affected[ok][changed])==1
++   else:good=s.check(updated[ok],affected[ok],all_segments=True)[3]==1
+    ok[ok]=good
+    stats['tried_intervals']+=len(good)
+    stats['collision_fails']+=int((~good).sum())
+--- a/front11.py
++++ b/front11.py
+@@ -31,6 +31,8 @@
+ 
+ def replan(g,task,name,method='lattice',cap=500,record=None):
+  start=now()
++ reserve=method.startswith('reserve')
++ if reserve:method=method[7:]
+  velocity=method in ('flow','compactflow','shiftflow')
+  if velocity:method={'flow':'turn','compactflow':'prefixpath','shiftflow':'shift'}[method]
+  s=Solid(partition(name)[0],g,gate=2)
+@@ -75,7 +77,7 @@
+  if velocity:
+   from flow11 import connect,limits
+   tt=now()
+-  c,info=connect(s,p,c,t,cap-ms(start)-.04*len(p))
++  c,info=connect(s,p,c,t,cap-ms(start)-.04*len(p),reserve=reserve)
+   v.update(info)
+   v['flow_ms']=ms(tt)
+   if not (limits(c,t)[0]==1).all():return finish(s,g,None,None,ep,v,'dynamic_unresolved',start,cap)
+--- a/planes11.hpp
++++ b/planes11.hpp
+@@ -101,11 +101,12 @@
+  int calls=0;
+  double upper=1e100;
+  Hit w{};
++ double threshold=safe;
+  int run(const Curve&b,int idx,double l,double r,int d){
+   Curve a,c;Pose p=split(b,a,c);
+   if(!p.valid())return -2;
+   Envelope env(s,b,p);
+-  Hit z;int code=env.prove(safe,z,upper);++calls;
++  Hit z;int code=env.prove(threshold,z,upper);++calls;
+   s.count.depth=std::max(s.count.depth,int64_t(d));
+   if(code==1)return 1;
+   double t=.5*(l+r);
+@@ -127,3 +128,16 @@
+  // The bound is threshold-clipped. Full replay estimates a tighter value.
+  stats[0]=status==1?safe:-1e100;stats[1]=proof.upper;stats[2]=proof.calls;return status;
+ }
++
++// Used only before the final pass to avoid approaching the threshold too
++// closely while smoothing. This entry point cannot lower the 90 mm target.
++extern "C" int reserve11(Scene*s,const Curve*b,int n,double margin,int*out){
++ if(margin<safe || !std::isfinite(margin))return -1;
++ for(int j=0;j<n;j++){
++  AxisProof proof{*s,11};
++  proof.threshold=margin;
++  ++s->count.segments;
++  out[j]=proof.run(b[j],j,0,1,0);
++ }
++ return n;
++}

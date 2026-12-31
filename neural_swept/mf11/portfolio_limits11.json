@@ -1,0 +1,8 @@
+{
+ "version":"11.111",
+ "hypothesis":"Part of the apparent saving from perfect hindsight is obtained merely by denying difficult instances their reconstruction budget. Test what remains if every method has the ability to reconstruct.",
+ "clock":"Same seven-arm run. Restrict labels to four arms; fixed gateway reconstruction and three crossovers. Same masks and outcome constraints. One label per UID frozen on the primary clock. No training or hyperparameter selection on these data.",
+ "eligible":["gate","refine_base","refine_wide","refine_draw"],
+ "comparison":"Present the optimistic ceilings both at baseline coverage and with no coverage goal. Compare against gate for query cost and refine_wide for time. Gate may also insert support. This is a sensitivity analysis; no new causal attribution to model class.",
+ "eligibility":"For broad neural selection trials require room for the 3 pp, 15 percent time or 25 percent queries threshold in both cohorts including transfer of fixed retrospective labels. Exclude the cost of prediction only in this offline analysis."
+}

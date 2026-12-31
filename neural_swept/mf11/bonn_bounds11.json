@@ -1,0 +1,10 @@
+{
+ "version":"11.117",
+ "purpose":"Explain the loss of coverage on independently recorded 5 cm grids without changing the population, obstacles, deadlines or the planner. A local splice point can be infeasible when the route endpoints are legitimate. A conservative exterior graph gives a second, distinct negative condition.",
+ "input":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
+ "levels":[[4,256],[8,512]],
+ "check":"Only a verified end or a separated pair in a conservative pose superset can give an exclusion. Test grid distance and rounded integers independently. Never mark a route possible merely from connected pose boxes. All 720 raw tasks remain, including the invalid endpoints. Bin and time discrepancies must be reported.",
+ "budget":"Offline diagnostic. A witnessed success can use only a proposal fully reverified under the original task. Such a witness must not count for an online timeout. No re-ranking.",
+ "orientation":"Use actual first and last poses of the failed MF10 block for the window. On the route use the declared east-facing grid centres.",
+ "n":720
+}

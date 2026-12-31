@@ -1,0 +1,15 @@
+{
+  "rate_mean": [
+    "base",
+    "gate"
+  ],
+  "rate_mean_p95_audit": [
+    "base",
+    "gate"
+  ],
+  "rate_with_audit": [
+    "B2",
+    "base",
+    "gate"
+  ]
+}

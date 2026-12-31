@@ -1,0 +1,212 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -100,6 +100,7 @@
+         boxes filters non-overlapping subtrees with a swept AABB enclosure.
+         chords builds the exact same secondary hull without per-point objects.
+         joint combines the two GEOS proofs with a stricter shared margin.
++        directional adds a sufficient filter in the optimizer only.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+@@ -108,9 +109,12 @@
+         sc=(name,q,t,np.empty((0,2)))
+         if review in ('deadline','nested','boxes','chords','joint'):
+             from oneclock11 import execute
+-            if strategy not in ('gate','base','batch','detour'):
++            if strategy not in ('gate','base','batch','detour','directional'):
+                 raise ValueError('unknown local strategy')
+-            row,plan=execute(g,sc,name,strategy,cap,verification={'nested':'shared','deadline':'checked'}.get(review,review))
++            backend=common
++            if strategy=='directional':
++                from subcover11 import backend
++            row,plan=execute(g,sc,name,strategy,cap,verification={'nested':'shared','deadline':'checked'}.get(review,review),backend=backend)
+             elapsed=1000*(time.perf_counter()-start)
+             row.update(backend_with_adapter_ms=elapsed,through_return_ms=elapsed,
+                        adapter_overrun_ms=max(0.,elapsed-cap),review=review)
+--- /dev/null
++++ b/factor11.json
+@@ -0,0 +1,13 @@
++{
++  "version":"11.115",
++  "hypothesis":"The optimizer filter and merging the independent geometry passes act on different costs. Their joint use should reduce both optimizer entity-pair work and total online time. Screen-only should reduce workload but save little time. Record loss, time and archival work on the same input in a crossed comparison.",
++  "seed":121150,
++  "cap":35,
++  "methods":["gate","directional","gate_joint","directional_joint"],
++  "contrasts":[["directional","gate"],["gate_joint","gate"],["directional_joint","gate"],["directional_joint","gate_joint"],["directional_joint","directional"]],
++  "sizes":{"dev":327,"original":3050,"even4":1496},
++  "primary_metrics":["success","ms","queries","inclusive"],
++  "interaction":"(directional_joint - gate_joint) - (directional - gate) on every paired case. Whole-map cluster percentile bootstrap, 10000 replicates. No duplicated task across columns.",
++  "allow_large":"Only if both joint and split vetoes agree on all newly accepted outputs in dev and all common trajectories match. Reject and review non-timing status differences. At least 15% fewer optimizer pairs and 10% lower time than gate on the pilot to proceed.",
++  "decision":"Only recommend the optimizer filter if its incremental overhead relative to gate_joint leaves a competitive online time in both cohorts. No additional deadline for archived candidates."
++}
+--- /dev/null
++++ b/factor11.py
+@@ -0,0 +1,108 @@
++"""Cross the optimizer contact filter with the combined independent verifier."""
++from pathlib import Path
++import sys,json
++import numpy as np
++from subcover11 import backend
++from oneclock11 import execute
++from joint_trial11 import compare
++from subcover_trial11 import accounting
++from protocol import OUT,group,write,read
++
++P=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def attempt(g,sc,name,k,cap):
++    proposal=k.removesuffix('_joint')
++    return execute(g,sc,name,proposal,cap,backend=backend,
++                   verification='joint' if k!=proposal else 'chords')
++
++def effect(tag):
++    """Additive paired effect. Bootstrap whole bitmaps including all their rows."""
++    rows=read(OUT/(tag+'.csv'))
++    directory=OUT/'tables'/tag
++    checks=read(directory/'separate_veto.csv')
++    if any(r['verified']!='ok'for r in checks):raise ValueError('inconsistent extra replay')
++    keys=P['primary_metrics']
++    estimates=[]
++    trials=[]
++    for (uid,),part in group(rows,'uid').items():
++        r={s['method']:s for s in part}
++        if sorted(r)!=sorted(P['methods'])or len(part)!=4:raise ValueError('incomplete')
++        grid=part[0]['dataset']+'/'+part[0]['map']
++        for v in r.values():
++            v['inclusive']=float(v['ms'])+float(v['audit_ms'])
++        trials.append(dict(uid=uid,grid=grid,**{k:sum(sign*float(r[m][k])
++                for m,sign in zip(P['methods'],(1,-1,-1,1)))for k in keys}))
++    bymap=group(trials,'grid')
++    clusters=sorted(bymap)
++    size=np.array([len(bymap[t]) for t in clusters])
++    means=np.array([[sum(x[k] for x in bymap[t])for k in keys] for t in clusters])
++    seeds=np.random.default_rng(P['seed'])
++    # Independent maps, not estimates or trials, are resampled.
++    weights=seeds.multinomial(len(size),np.ones(len(size))/len(size),size=10000)
++    raw=weights@means/(weights@size)[:,None]
++    for i,k in enumerate(keys):
++        lo,hi=np.quantile(raw[:,i],[.025,.975])
++        estimates.append(dict(metric=k,n=size.sum(),maps=len(size),mean=means[:,i].sum()/size.sum(),
++                             lower=lo,upper=hi))
++    write(directory/'interaction.csv',estimates)
++    write(directory/'interaction_rows.csv',trials)
++    for k in read(directory/'identity.csv'):
++        if int(k['common'])!=int(k['same']) or int(k.get('unexpected')or 0):
++            raise ValueError(('check trajectory differences',k))
++    counts=group(rows,'method')
++    for m in ['directional','directional_joint']:
++        total=sum(int(r.get('tested')or 0)for r in counts[m,])
++        skips=sum(int(r.get('skipped')or 0)for r in counts[m,])
++        if not 0<skips<=total:raise ValueError('counter missing')
++    if tag=='factor_dev':
++        effects=[r for r in read(directory/'map_signs.csv') if r['ref']=='gate'and r['method']=='directional_joint']
++        if len(effects)!=1 or float(effects[0]['time_reduction'])<.10 or float(effects[0]['query_reduction'])<.15:
++            raise ValueError('pilot effect too small for full measurement')
++    print(estimates)
++
++def tests():
++    from entry11 import World,footprint
++    from unittest.mock import patch
++    a=np.zeros((14,18),bool)
++    a[7,8]=True
++    body=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    saved=[]
++    for discs in (False,True):
++        world=World(a,1.,cylinders=discs)
++        reference=None
++        def propose(strategy='directional',review='joint'):
++            result=world.repair(body,q,t,strategy=strategy,review=review,cap_ms=500.)
++            saved.append(dict(cylinder=discs,proposal=strategy,**result.stats))
++            return result
++        for strategy in ('gate','directional'):
++            for review in ('chords','joint'):
++                res=propose(strategy,review)
++                b=res.plan
++                if b is None:raise ValueError(res.stats)
++                k=b.coefficients.tobytes()+b.durations.tobytes()
++                if reference is not None and reference!=k:raise ValueError('changed response')
++                reference=k
++                if strategy=='directional' and not res.stats['tested']:raise ValueError('missing counter')
++        with patch('jointcover11.combined',return_value=('unresolved',{})):
++            res=propose()
++            if res.plan is not None or res.stats['reason']!='veto_unresolved':raise ValueError('veto')
++        with patch('oneclock11.ms',return_value=502.):
++            res=propose()
++            if res.plan is not None or res.stats['reason']!='timeout':raise ValueError('too late')
++    write(OUT/'factor_tests.csv',saved)
++    print('Two obstacle representations, unchanged coefficient arrays, unresolved and late refusals')
++
++if __name__=='__main__':
++    for key in sys.argv[1:]:
++        if key=='test':tests()
++        elif key=='dev' or (OUT/'tables/factor_dev/interaction.csv').exists():
++            if key!='dev':effect('factor_dev')
++            tag='factor_'+key
++            compare(tag,key,P,P['sizes'][key],run=attempt)
++            original=OUT/'tables'/tag/'counters.csv'
++            (original.parent/'veto.csv').write_bytes(original.read_bytes())
++            accounting(tag)
++            effect(tag)
++        else:raise ValueError('run factor11.py test dev first')
+--- a/joint_trial11.py
++++ b/joint_trial11.py
+@@ -20,7 +20,7 @@
+     return execute(g,sc,name,method,cap,verification=review)
+ 
+ 
+-def compare(tag,split,config,n):
++def compare(tag,split,config,n,*,run=attempt):
+     methods=config['methods']
+     contrasts=config['contrasts']
+     startup([m.removesuffix('_joint')for m in methods])
+@@ -31,7 +31,7 @@
+     if split=='even4':
+         from even4 import design
+         spec.update(even4=design)
+-    paired11.compare(tag,split,False,methods,config['cap'],config['seed'],attempt,control,
++    paired11.compare(tag,split,False,methods,config['cap'],config['seed'],run,control,
+                      stamp=spec,population=n)
+     report(tag,contrasts)
+     agreement=[]
+--- a/late11.sh
++++ b/late11.sh
+@@ -1,7 +1,7 @@
+ # Sourced from reproduce11.sh. Budgeted fast-path studies and map-scale tests.
+ build_latest(){
+  local b
+- for b in dyadic angle outer door fused stripe bi overgrid cell traverse runs fringe shadow flat; do
++ for b in dyadic angle outer door fused stripe bi overgrid cell traverse runs fringe shadow flat subcover; do
+   run_one "build_$b" bash "$F/build_$b.sh"
+  done
+  export MF11_TUBE=axial
+--- a/subcover11.py
++++ b/subcover11.py
+@@ -49,6 +49,17 @@
+     exchange_geometry=Planes
+ 
+ 
++class CountedPlanes(Planes):
++    def counts(self):
++        rec=super().counts()
++        rec.update(zip(("tested","skipped","broad_cells","broad_occupied","direction_pairs"),map(int,self.work)))
++        return rec
++
++
++class CountedDirections(Fused):
++    exchange_geometry=CountedPlanes
++
++
+ def fixed(geo,g,task,config):
+     def factory(*x,**y):
+         nonlocal s
+@@ -64,7 +75,7 @@
+     if method in ('base','box','plane'):
+         provider={"base":Solid,"box":Cover,"plane":Planes}[method]
+         return common(g,sc,name,"base",cap,fixed_backend=partial(fixed,provider))
+-    policy={'gate':Fused,'box_lift':Slabs,'plane_lift':Directions}[method]
++    policy={'gate':Fused,'box_lift':Slabs,'plane_lift':Directions,'directional':CountedDirections}[method]
+     start=now()
+     bad=screen(g,sc)[0]
+     overhead=ms(start)

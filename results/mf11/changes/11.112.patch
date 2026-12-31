@@ -1,0 +1,168 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover'}:
+-        raise ValueError('expected references, capacity or subcover')
++    if mode not in {'references','capacity','subcover','jointcover'}:
++        raise ValueError('expected references, capacity, subcover or jointcover')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -22,6 +22,8 @@
+         tags+=['capacity_original','capacity_even4']
+     if mode=='subcover':
+         tags=['subcover_dev','subcover_original','subcover_even4']
++    if mode=='jointcover':
++        tags=['jointcover_dev','jointcover_original','jointcover_even4','jointcover_ros2']
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+     for path in ['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']:
+@@ -34,7 +36,7 @@
+     write(root/'agreements.csv',agreements)
+     rep.check(w,tags)
+     # The nondev rows are a subset of original and must not count twice.
+-    if mode!='subcover':
++    if mode in ('references','capacity'):
+         rep.check(w,['reference_nondev'],'nondev')
+     rows=table(root/'paired.csv')
+     binary=[]
+@@ -47,8 +49,15 @@
+     times=[p for p in (w/'done').iterdir()if p.is_file()]
+     write(root/'stages.csv',[dict(stage=p.name,done=p.read_text().strip())for p in sorted(times)])
+     sources=[w/'logs'/'commands.txt',w/'execution.json']
+-    if mode!='subcover':
++    if mode in ('references','capacity'):
+         sources+=[w/'tables'/'reference_checks.json',w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256']
++    if mode=='jointcover':
++        sources+=[w/'dependencies'/'references.sha256',w/'jointcover_tests.csv']
++        for tag in tags:
++            checks=table(w/'tables'/tag/'separate_veto.csv')
++            required={x['coef_sha'] for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint') and int(x['success'])}
++            if {x['coef_sha'] for x in checks}!=required or not all(x['verified']=='ok' for x in checks):
++                raise ValueError((tag,'disagreement in extra vetoes'))
+     if mode=='capacity':
+         sources+=[w/'tables'/'transport'/'freeze.csv']
+     for source in sources:
+@@ -72,7 +81,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover']:
++    for key in ['capacity','subcover','jointcover']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- /dev/null
++++ b/joint_trial11.json
+@@ -0,0 +1,19 @@
++{
++ "version":"11.112",
++ "scope":"Second clock study after positive development pilot. Gate, base and the independent L-BFGS proposal with the same reconstruction fallback are tested against their paired two-traversal veto. Each MF9/MF10 method in original has the new veto. No other online work or budget is removed. Record all failures, independent unaccelerated replay, and additional replay with both separate GEOS predicates.",
++ "cap":35,
++ "seed":121120,
++ "cohorts":{
++    "original":{"n":3050,
++      "methods":["B2_joint","B3_joint","B5_joint","C0_joint","C5_joint","C6_joint","base","base_joint","gate","gate_joint","refine_wide","refine_wide_joint"],
++      "contrasts":[["gate_joint","gate"],["base_joint","base"],["refine_wide_joint","refine_wide"],["gate_joint","B2_joint"],["gate_joint","C6_joint"],["gate_joint","B5_joint"],["gate_joint","base_joint"],["gate_joint","refine_wide_joint"],["base_joint","B2_joint"]]},
++    "even4":{"n":1496,
++      "methods":["base","base_joint","gate","gate_joint","refine_wide","refine_wide_joint"],
++      "contrasts":[["gate_joint","gate"],["base_joint","base"],["refine_wide_joint","refine_wide"],["gate_joint","base_joint"],["gate_joint","refine_wide_joint"]]},
++    "ros2":{"n":169,
++      "methods":["base","base_joint","gate","gate_joint","detour","detour_joint"],
++      "contrasts":[["gate_joint","gate"],["base_joint","base"],["detour_joint","detour"],["detour_joint","gate_joint"]]}
++ },
++ "history":"Do not add these cases to the earlier test denominators. Repeated transfer and timing on frozen inputs. One deadline per attempt. No early prediction. All geometric checks charged except the extra veto-only archival replays.",
++ "watch":"If both arms succeed they should have identical support times and coefficients. Report every discrepancy even when time-dependent. Do not report query savings based only on fewer GEOS polygons."
++}
+--- a/joint_trial11.py
++++ b/joint_trial11.py
+@@ -14,6 +14,9 @@
+     method=k.removesuffix('_joint')
+     if method.endswith('_joint'):raise ValueError(k)
+     review='joint' if k!=method else 'chords'
++    if method=='refine_wide':
++        from controlled11 import backend
++        return execute(g,sc,name,method,cap,verification=review,backend=backend)
+     return execute(g,sc,name,method,cap,verification=review)
+ 
+ 
+@@ -22,6 +25,9 @@
+     contrasts=config['contrasts']
+     startup([m.removesuffix('_joint')for m in methods])
+     spec=dict(experiment=config,pilot=P)
++    if 'refine_wide' in methods:
++        from controlled11 import DESIGN,SPEC
++        spec.update(control=DESIGN,reference=SPEC)
+     if split=='even4':
+         from even4 import design
+         spec.update(even4=design)
+@@ -67,4 +73,7 @@
+ if __name__=='__main__':
+     for op in sys.argv[1:]:
+         if op=='dev':compare('jointcover_dev','dev',P,P['n'])
+-        else:raise ValueError(op)
++        else:
++            test=json.loads(Path(__file__).with_suffix('.json').read_text())
++            params=test['cohorts'][op]
++            compare('jointcover_'+op,op,{**test,**params},params['n'])
+--- a/late11.sh
++++ b/late11.sh
+@@ -146,6 +146,8 @@
+  pinned expense_oracle "$F/adviser11.py" report
+  pinned transport_lock "$F/transport11.py" freeze
+  pinned transport_report "$F/transport11.py" rescore
++ pinned restricted_lock "$F/transport11.py" --common freeze
++ pinned restricted_report "$F/transport11.py" --common rescore
+  if [[ -f "$O/done/verify_book" ]];then
+   pinned all_book "$F/verify_book11.py"
+   pinned all_targets "$F/targets11.py"
+@@ -170,3 +172,21 @@
+   pinned screened_targets "$F/targets11.py"
+  fi
+ }
++stage_jointcover(){
++ run_one build_reference bash "$F/build_reference.sh"
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ pinned combined_test "$F/test_jointcover11.py" test
++ pinned combined_dev "$F/joint_trial11.py" dev
++ pinned combined_trials "$F/joint_trial11.py" original even4 ros2
++ certify_file_groups axial 'dev jointcover_dev' 'original jointcover_original' 'even4 jointcover_even4' 'ros2 jointcover_ros2'
++ pinned combined_summary "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned combined_book "$F/verify_book11.py"
++  pinned combined_targets "$F/targets11.py"
++ fi
++}
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -136,7 +136,8 @@
+  references) stage_data;stage_train;stage_references;;
+  capacity) stage_data;stage_train;stage_references;stage_capacity;;
+  subcover) stage_data;stage_train;stage_subcover;;
++ jointcover) stage_data;stage_train;stage_jointcover;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+-  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;fi;;
++  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;fi;;
+ esac
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should

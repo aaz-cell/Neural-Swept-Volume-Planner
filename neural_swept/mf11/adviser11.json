@@ -1,0 +1,13 @@
+{
+ "version":"11.103",
+ "objective":"Given the additional solver controls, is the potential for a neural chooser large enough to justify new labels? Ideal hindsight single-method placement only. No method may claim this as a measured online planner, and timing from the independent host core is never used for choice.",
+ "splits":{"original":3050,"even4":1496},
+ "clocks":["controlled","capacity"],
+ "arms":["base","wide","draw","refine_base","refine_wide","refine_draw","gate"],
+ "incumbent":"gate",
+ "thresholds":{"success_gain":0.03,"noninferiority":0.01,"time":0.15,"queries":0.25},
+ "costs":["ms","queries"],
+ "rules":["union","equal","ni"],
+ "analysis":"Fix cap/timing per clock. A choice is one observed solver per attempt. Include every paid failure. Optimize total wall time or entity-pair query count at perfect finite coverage, at least as many strict passes as the incumbent, and at the prespecified one percentage point loss allowance. Lower bound on the observed table only. Re-score the chosen labels on the replica at the same task keys without looking at its outcomes.",
+ "decision":"Only consider new training if an ideal chooser could clear the thresholds and retain margins when rescored on the replica. A qualified oracle is necessary but insufficient. Joint cost and coverage may be statistically or operationally unattainable."
+}

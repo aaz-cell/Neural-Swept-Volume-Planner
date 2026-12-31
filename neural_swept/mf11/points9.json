@@ -1,0 +1,48 @@
+{
+  "version": "11.93",
+  "tag": "historic_6100",
+  "split": "mf9",
+  "count": 6100,
+  "offset": 10000000,
+  "file": "results/mf9/main.csv",
+  "sha256": "c8ddded21c3b9a04c9f14ab64d636d96fee1fd4e88fd163eadd74e16ee4d195d",
+  "config": "Methods and budgets are taken unchanged from final11.json (synthetic). Paired 35 ms 8 steps. The old table supplies identifiers only. Never replace the independent test, transfer point claims to grids, or use these outcomes to select a model.",
+  "contrasts": [
+    [
+      "fast_bandcoarse-2",
+      "B2"
+    ],
+    [
+      "fast_bandcoarse-2",
+      "B3"
+    ],
+    [
+      "fast_bandcoarse-2",
+      "B5"
+    ],
+    [
+      "fast_bandcoarse-2",
+      "C6"
+    ],
+    [
+      "fast_bandcoarse-2",
+      "fast_base"
+    ],
+    [
+      "fast_policy1-1101",
+      "fast_bandcoarse-2"
+    ],
+    [
+      "fast_policy1-1102",
+      "fast_bandcoarse-2"
+    ],
+    [
+      "fast_policy1-1103",
+      "fast_bandcoarse-2"
+    ],
+    [
+      "fast_policy1-1101",
+      "fast_bandhand-2"
+    ]
+  ]
+}

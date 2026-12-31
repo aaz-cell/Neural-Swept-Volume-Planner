@@ -1,0 +1,229 @@
+--- /dev/null
++++ b/build_mixed.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/mixed11.cpp" -o "$O/mixed11.so.tmp"
++mv "$O/mixed11.so.tmp" "$O/mixed11.so"
+--- /dev/null
++++ b/mixed11.cpp
+@@ -0,0 +1,42 @@
++// Separate library for arbitrary oriented boxes and heterogeneous disc sets.
++// Build as its own translation unit. The frozen grid binary is unchanged.
++#include "solid11.cpp"
++namespace mf11 {
++struct Rect11 { Pose center; V half; };
++static_assert(sizeof(Rect11)==5*sizeof(double));
++
++struct Mixed11 {
++ std::vector<V> body;
++ std::vector<Rect11> rect;
++ std::vector<Pose> disc; // (center, radius)
++ Poly work;
++ explicit Mixed11(const V* v,int n,const Rect11* a,int m,const Pose* b,int k):
++  body(v,v+n),rect(a,a+m),disc(b,b+k),work(n){
++   double twice=0;
++   V last=body.back();
++   for(auto x:body){twice+=last.left().dot(x);last=x;}
++   work.ccw=twice>0;
++ }
++ void query(Pose p,Hit* hits){
++  int i=0;
++  for(auto& box:rect){
++   const Pose& q=box.center;
++   work.reset(body,{Rot(-q.a)(p.p-q.p),p.a-q.a});
++   auto z=work.rect({box.half*(-1.),box.half});
++   z.id=i; z.n=Rot(q.a)(z.n);
++   z.b=q.p+Rot(q.a)(z.b); z.o=q.p+Rot(q.a)(z.o);
++   z.yaw=z.n.dot((z.b-p.p).left()); hits[i++]=z;
++  }
++  if(!disc.empty())work.reset(body,p);
++  for(auto& d:disc){
++   auto z=work.disc(d.p,d.a);
++   z.id=i; z.yaw=z.n.dot((z.b-p.p).left()); hits[i++]=z;
++  }
++ }
++};
++}
++extern "C" void mixed11(const V* v,int n,const Rect11* a,int m,const Pose* b,int k,
++ const Pose* p,int count,Hit* hits){
++ Mixed11 env(v,n,a,m,b,k);
++ for(int i=0;i<count;i++)env.query(p[i],hits+size_t(i)*(m+k));
++}
+--- /dev/null
++++ b/mixed11.py
+@@ -0,0 +1,105 @@
++"""Optional off-grid solids. Each OBB is (cx,cy,yaw,half_width,half_height)
++and each disk is (cx,cy,r). Scene coordinates are in metres and radians.
++No world boundary is assumed. Set it explicitly with wall boxes if needed.
++"""
++from repair11 import *
++from flow11 import limits
++from hull11 import clip
++import shapely as geos
++
++_mixed=ct.CDLL(str(OUT/'mixed11.so')).mixed11
++_mixed.argtypes=[P,I,P,I,P,I,P,I,P]
++_mixed.restype=None
++
++class Entities:
++ def __init__(self,body,boxes=(),discs=()):
++  self.body=arr(body)
++  self.boxes=arr(boxes).reshape(-1,5)
++  self.discs=arr(discs).reshape(-1,3)
++  self.n=len(self.boxes)+len(self.discs)
++  if not self.n or self.n>=2**30 or not all(np.isfinite(u).all() for u in [self.body,self.boxes,self.discs]):raise ValueError("invalid scene")
++  if self.body.ndim!=2 or self.body.shape[1]!=2 or len(self.body)<3 or np.any(np.linalg.norm(np.diff(np.vstack((self.body,self.body[0])),axis=0),axis=1)<1e-12) or not geos.Polygon(self.body).is_valid:raise ValueError("invalid polygon")
++  if np.any(self.boxes[:,3:]<=0) or np.any(self.discs[:,2]<0):raise ValueError('invalid extent')
++  self.radius=np.linalg.norm(self.body,axis=1).max()
++  corners=np.array([[-1,-1],[1,-1],[1,1],[-1,1]])
++  self.solids=np.array([geos.Polygon(corners*[a,b]@old.rot(theta).T+[x,y]) for x,y,theta,a,b in self.boxes]+[geos.Point(x,y) for x,y,_ in self.discs])
++  self.buffer=np.r_[np.zeros(len(self.boxes)),self.discs[:,2]]
++  self.pairs=0
++ def query(self,poses):
++  p=arr(poses).reshape(-1,3)
++  if len(p)>=2**30 or not np.isfinite(p).all():raise ValueError('invalid states')
++  hits=np.empty((len(p),self.n,13))
++  _mixed(ptr(self.body),len(self.body),ptr(self.boxes),len(self.boxes),ptr(self.discs),len(self.discs),ptr(p),len(p),ptr(hits))
++  if not np.isfinite(hits).all():raise ArithmeticError('invalid contact')
++  self.pairs+=len(p)*self.n
++  return hits
++ def reference(self,poses):
++  p=arr(poses).reshape(-1,3)
++  polygons=geos.polygons(self.body@old.rot(p[:,2]).transpose(0,2,1)+p[:,None,:2])
++  d=geos.distance(polygons[:,None],self.solids[None,:])-self.buffer
++  return np.maximum(d,0)
++ def prove(self,c,t,depth=11,independent=False):
++  if c.shape!=(len(t),6,3) or len(t)<1 or (t<=0).any() or not np.isfinite(t).all() or not np.isfinite(c).all() or depth<0:raise ValueError('invalid trajectory')
++  b=bern(c,t);ids=np.arange(len(t));l=np.zeros(len(t));h=t
++  low=np.inf;upper=np.inf
++  for i in range(depth+1):
++   # Use endpoint velocity control points instead of displacement on replay.
++   mid=np.einsum('j,ijk->ik',np.array([1.,5.,10.,10.,5.,1.])/32,b)
++   if independent:
++    derivative=np.diff(b,axis=1)*2.5
++    err=(np.linalg.norm(derivative[:,:,:2],axis=-1)+self.radius*np.abs(derivative[:,:,2])).max(1)
++    val=self.reference(mid).min(1)
++   else:
++    change=b-mid[:,None,:]
++    err=(np.linalg.norm(change[:,:,:2],axis=-1)+self.radius*np.abs(change[:,:,2])).max(1)
++    hits=self.query(mid)
++    val=hits[:,:,0].min(1)
++   if not np.isfinite(err+val).all():return 'invalid',None,-np.inf,np.nan
++   est=val-err-2.e-8
++   ok=est>=SAFE
++   upper=min(upper,val.min());low=min(low,est[ok].min(initial=np.inf))
++   if ok.all():return 'ok',None,low,upper
++   if val.min()<SAFE or i==depth or len(b)>=32000:
++    r='witness' if val.min()<SAFE else 'unresolved'
++    if independent:return r,None,-np.inf,upper
++    j=val.argmin();w=hits[j,hits[j,:,0].argmin()].copy()
++    w[TIME:]=[(l[j]+h[j])*.5,l[j],h[j],ids[j]]
++    return r,w,-np.inf,upper
++   b=clip(b[~ok]);ids=np.tile(ids[~ok],2)
++   l,h=l[~ok],h[~ok]
++   m=(l+h)/2
++   l,h=np.r_[l,m],np.r_[m,h]
++  raise ArithmeticError('unreachable')
++ def repair(self,q,t,steps=8,cap=35.):
++  st=now();pair0=self.pairs
++  q,t=arr(q),arr(t)
++  if q.shape!=(len(t)+1,3) or len(t)<2 or not (np.isfinite(q).all() and np.isfinite(t).all() and (t>0).all() and np.isfinite(cap) and cap>0) or steps<0:raise ValueError("invalid window")
++  c=coeff(q,t);J=control(t)
++  times=(t[:,None]*np.linspace(0,1,9)).ravel()
++  ids=np.arange(len(t)).repeat(9)
++  hist=[]
++  for i in range(steps+1):
++   if ms(st)>cap:why='timeout';break
++   why,w,lower,upper=self.prove(c,t)
++   hist.append(float(upper))
++   if why=='ok':
++    if np.min(limits(c,t)[0])!=1:why='dynamics'
++    elif not dynamic_ok(metrics(c,t)):why='sampled_dynamics'
++    elif np.max(abs(joints(c,t)[1,0]-bc0(q)[:3]))>1e-7 or np.max(abs(joints(c,t)[0,-1]-bc0(q)[3:]))>1e-7:why='pva'
++    break
++   if why=='invalid' or i==steps:break
++   ev=self.query((basis(times)[:,None]@c[ids])[:,0,:])
++   ev[:,:,SEG]=ids[:,None]
++   ev[:,:,TIME]=times[:,None]
++   h=np.vstack([w,ev[ev[:,:,0]<.14]])
++   c,_=step(c,t,J,self,h,cfg('fast_base'),j=i)
++  cost=ms(st)
++  if cost>cap:why='timeout'
++  audit_ms=0.
++  if why=='ok':
++   tic=now()
++   other,_,lo,_=self.prove(c,t,independent=True)
++   audit_ms=ms(tic)
++   if other!='ok':why='audit_'+other
++   else:lower=max(lower,lo)
++  return dict(reason=why,success=int(why=='ok'),ms=cost,queries=self.pairs-pair0,audit_ms=audit_ms,lower=lower if why=='ok' else None,values=hist),c if why=='ok' else None
+--- a/stats11.py
++++ b/stats11.py
+@@ -7,6 +7,7 @@
+ TABLES=OUT/'tables'
+ Q=['length','jerk','duration','speed','omega','acc','alpha','lateral','dynamic','join']
+ K=['queries','steps','area_checks','constraints','active','splits','poses','inserted','inner','expanded','refit_ms','ribbon_ms','features','feature_ms','inference','decoder_ms','qp_ms','model_ms','events','events_ms','area_ms','point_ms','dyn_ms','front_ms','fit_ms','verify_ms','windows','solved','attempts','turns']
++K+=['dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
+ def value(r,k,empty=np.nan):
+  x=r.get(k)
+  return float(x) if x is not None and x!='' else empty
+--- /dev/null
++++ b/test_mixed.py
+@@ -0,0 +1,55 @@
++from mixed11 import *
++
++def turn(p,a,b):
++ q=p.copy();q[:,:2]=q[:,:2]@old.rot(a).T+b;q[:,2]+=a
++ return q
++
++def test():
++ rng=np.random.default_rng(1128008)
++ rows=[]
++ for name in ['rect','long','U','jackal','hook','L']:
++  body=partition(name)[0]
++  boxes=np.array([[.2,.1,.2,.12,.47],[.3,-.2,1.61,.1,.09],[-1.,-.4,2.4,.46,.204]])
++  disks=np.array([[-1.,.7,.11],[.2,0.,.03]])
++  env=Entities(body,boxes,disks)
++  q=rng.uniform([-1.5,-1.5,-4.2],[1.5,1.5,4.2],size=(2000,3))
++  h=env.query(q)
++  diff=np.max(abs(env.reference(q)-np.maximum(0,h[:,:,0])))
++  assert diff<1.e-8
++  a=rng.uniform(-3,3);b=rng.normal(size=2)
++  moved=turn(disks,a,b);moved[:,2]=disks[:,2]
++  twin=Entities(np.roll(body,2,axis=0),turn(boxes,a,b),moved)
++  equiv=abs(twin.query(turn(q,a,b))[:,:,0]-h[:,:,0]).max()
++  assert equiv<1.e-8
++  dx=rng.normal(size=q.shape)
++  v=np.einsum('ijk,ik->ij',h[:,:,[NX,NY,YAW]],dx)
++  check=(env.query(q+dx*1.e-6)[:,:,0]-env.query(q-dx*1.e-6)[:,:,0])/2.e-6
++  err=abs(check-v).max()
++  assert err<3e-6,(name,err)
++  pen=h[:,:,0]<-1.e-6
++  for k in range(3):
++   p=q[pen[:,k]].copy();z=h[pen[:,k],k]
++   p[:,:2]+=(1.e-5-z[:,0,None])*z[:,2:4]
++   assert env.reference(p)[:,k].min()>9.99e-6
++  rows.append(dict(name=name,n=h.shape[0]*h.shape[1],penetrations=int(pen.sum()),gap=diff,derivative=err,equivariance=equiv))
++ print('combined OBB/disc cases',sum(x['n'] for x in rows),'max errors',*[max(x[k] for x in rows) for k in ('gap','derivative','equivariance')])
++ write(OUT/'mixed_checks.csv',rows)
++ q=np.array([[-2.,0,0],[-1,0,0],[0.,0.,0],[1,0,0],[2.,0,0]])
++ t=np.full(4,2.8)
++ trials=[]
++ for i in range(60):
++  body=partition(['rect','L','U','jackal'][i%4])[0]
++  boxes=[[0.,rng.uniform(.25,.48),rng.uniform(-.65,.65),.25,.18]]
++  env=Entities(body,boxes,[[1.,-.53,.1]])
++  result,c=env.repair(q,t)
++  assert bool(result['success'])==(c is not None)
++  assert not result['reason'].startswith('audit')
++  trials.append(dict(i=i,**result))
++ assert sum(r['success'] for r in trials)>0
++ print('mixed simulation',sum(r['success'] for r in trials),'first pose trace',trials[0])
++ write(OUT/'mixed_repair.csv',trials)
++ t=np.ones(1);c=np.zeros((1,6,3));c[0,0]=[-1.,0,0];c[0,1]=[4.,0,0]
++ env=Entities(partition('rect')[0],[[0.,0.,1.18,.005,.4]])
++ assert env.prove(c,t,depth=0)[0]=='unresolved'
++ assert env.prove(c,t)[0]=='witness' and env.prove(c,t,independent=True)[0]=='witness'
++if __name__=='__main__':test()

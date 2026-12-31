@@ -1,0 +1,260 @@
+--- /dev/null
++++ b/arith11.cpp
+@@ -0,0 +1,17 @@
++// Test-only entry points. Regular libraries do not export interval internals.
++#include "dyadic11.cpp"
++extern "C" int trig_test11(std::int64_t z, std::int64_t *out) {
++  try {
++    proof::A s, c;
++    proof::trig(z, s, c);
++    out[0]=s.l;out[1]=s.h;out[2]=c.l;out[3]=c.h;
++    return 1;
++  }catch(...){return 0;}
++}
++extern "C" int basis_test11(const double*c,double t,int d,std::int64_t*out){
++  try{
++    auto p=proof::controls(c,t,d);
++    for(auto &block:p)for(auto &v:block){*out++=v.l;*out++=v.h;}
++    return 1;
++  }catch(...){return 0;}
++}
+--- /dev/null
++++ b/arithmetic11.py
+@@ -0,0 +1,56 @@
++"""Intervals vs exact rationals for polynomial data, 60-place trig comparisons.
++The cross-check is a test, not part of the arithmetic proof.
++"""
++from test_dyadic import machin, simple, F
++import dyadic11 as cert
++from dyadic11 import *
++import mpmath
++import math
++
++def compare():
++    machin()
++    trial=ct.CDLL(str(OUT/'arith11.so'))
++    trig=trial.trig_test11
++    trig.argtypes=[L,P];trig.restype=I
++    basis=trial.basis_test11
++    basis.argtypes=[P,D,I,P];basis.restype=I
++    check=trial.dyadic11
++    check.argtypes=native.argtypes
++    check.restype=I
++    cert.native=check
++    simple()
++    rng=np.random.default_rng(115402)
++    mp=mpmath.mp
++    mp.dps=60
++    scale=2**40
++    raw=list(rng.integers(-2**55,2**55,1500))
++    for k in [-5000,-5,-3,-2,-1,0,1,2,3,4,5000]:
++        for i in range(-4,5):raw.append(int(k*mp.pi/4*scale)+i)
++    out=np.zeros(4,np.int64)
++    max_width=0
++    for a in raw:
++        z=int(a)
++        assert trig(z,out.ctypes.data)
++        x=mp.mpf(z)/scale
++        for r,l,h in [(mp.sin(x),out[0],out[1]),(mp.cos(x),out[2],out[3])]:
++            assert int(l)<=r*scale<=int(h),(z,out,r)
++            max_width=max(max_width,(h-l)/scale)
++    result=np.zeros((6,3,2),np.int64)
++    checks=0
++    for i in range(112):
++        T=float(np.exp(rng.uniform(-4,3)))
++        c=rng.normal(size=(6,3))/max(1,T)**np.arange(6)[:,None]
++        if i%8==0:c[i%6,0]=np.nextafter(0.,1.)
++        if i%6==0:c[:,2]=0.
++        for der in range(3):
++            assert basis(c.ctypes.data,T,der,result.ctypes.data)
++            for j in range(3):
++                for k in range(6):
++                    v=sum(F(float(c[h+der,j]))*F(T)**h*F(math.factorial(h+der),math.factorial(h))*F(math.comb(k,h),math.comb(5,h)) for h in range(min(k+1,6-der)))
++                    l,h=map(int,result[k,j])
++                    assert l<=v*scale<=h
++                    checks+=1
++    payload=dict(trigonometric_values=2*len(raw),max_width=max_width,rational_bounds=checks)
++    print(payload)
++    dump(OUT/'arithmetic.json',payload)
++if __name__=='__main__':compare()
+--- /dev/null
++++ b/arithmetic11.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O2 -DAXIAL11 -fsanitize=undefined,float-cast-overflow -fno-sanitize-recover=all -fno-fast-math -ffp-contract=off -shared -fPIC "$F/arith11.cpp" -o "$O/arith11.so"
++MF11_TUBE=axial "$P" "$F/arithmetic11.py"
+--- /dev/null
++++ b/audit_ab11.py
+@@ -0,0 +1,34 @@
++"""Paired effect of only the clearance envelope in the integer replay."""
++from protocol import *
++def compare():
++    output=[]
++    for file in sorted((OUT/'dyadic').glob('*.csv')):
++        path=OUT/'dyadic_axial'/file.name
++        if not path.exists():raise RuntimeError('missing '+str(path))
++        a=read(file);b=read(path)
++        keys=['uid','coef_sha','method','grid_sha','body_sha','archive_sha']
++        def index(rows):
++            r={tuple(row[k]for k in keys):row for row in rows}
++            assert len(r)==len(rows)
++            return r
++        x=index(a);y=index(b)
++        assert x.keys()==y.keys()
++        for (m,),group0 in group(a,'method').items():
++            results={}
++            for name,batch in [('sphere',group0),('axis',[y[tuple(row[k]for k in keys)] for row in group0])]:
++                results[name+'_unresolved']=sum(j['status']!='ok' for j in batch)
++                for k in ['intervals','pairs','proof_ms']:
++                    values=[float(j[k])for j in batch]
++                    results[name+'_'+k]=np.mean(values)
++                    results[name+'_max_'+k]=max(values)
++            output.append(dict(tag=file.stem,method=m,n=len(group0),**results))
++    write(OUT/'tables/tube_compare.csv',output)
++    print('Empirical totals with same maps, bodies and coefficients',sum(r['n']for r in output))
++    print('Initial work limit 500k. Axial cap 10M, count above 500k is reported below.')
++    overlap=[(r['tag'],r['method'])for r in output if r['axis_max_intervals']>500000]
++    print('Geometric count above 500k',overlap)
++    full=[]
++    for file in sorted((OUT/'dyadic').glob('*.csv')):
++        full+=read(OUT/'dyadic_axial'/file.name)
++    print('All-in intervals above 500k',sum(int(r['intervals'])+int(r['dynamic'])>500000 for r in full))
++if __name__=='__main__':compare()
+--- a/build_dyadic.sh
++++ b/build_dyadic.sh
+@@ -3,3 +3,5 @@
+ source neural_swept/mf11/env.sh
+ "${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fPIC -fno-fast-math -ffp-contract=off -shared "$F/dyadic11.cpp" -o "$O/dyadic11.so.tmp"
+ mv "$O/dyadic11.so.tmp" "$O/dyadic11.so"
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fno-fast-math -ffp-contract=off -DAXIAL11 -fPIC -shared "$F/dyadic11.cpp" -o "$O/axial11.so.tmp"
++mv "$O/axial11.so.tmp" "$O/axial11.so"
+--- a/dyadic11.cpp
++++ b/dyadic11.cpp
+@@ -171,8 +171,19 @@
+    center[k]=(l+h)/2;
+   }
+   Int shift=0;
++#ifdef AXIAL11
++  // Differences to a single fixed translation. For a rectangle one can
++  // move the obstacle by the *negative* of the translation uncertainty.
++  // This is exact in the direction parallel to a straight wall.
++  Int dx=0,dy=0,turn_max=0;
++#endif
+   for(auto& t:p){
+    Int turn=up(Big(radius)*t[2].err(center[2]),q);
++#ifdef AXIAL11
++   dx=max(dx,t[0].err(center[0]));
++   dy=max(dy,t[1].err(center[1]));
++   turn_max=max(turn_max,turn);
++#endif
+    shift=max(shift,t[0].err(center[0])+t[1].err(center[1])+turn);
+   }
+   if(shift>q)return false;
+@@ -189,10 +200,17 @@
+    l.x=min(l.x,w.x);l.y=min(l.y,w.y);
+    h.x=max(h.x,w.x);h.y=max(h.y,w.y);
+   }
++  Int mx=0,my=0;
++#ifdef AXIAL11
++  if(!disc){
++   mx=up(dx,scale);my=up(dy,scale);
++   shift=turn_max;
++  }
++#endif
+   Int m=SAFE+up(extra+shift,scale);
+   // BARN obstacles are full discs inside their cells. For both kinds
+   // subtract the map wall distance even when all cells are free.
+-  Int xmin=l.x-m,ymin=l.y-m,xmax=h.x+m,ymax=h.y+m;
++  Int xmin=l.x-m-mx,ymin=l.y-m-my,xmax=h.x+m+mx,ymax=h.y+m+my;
+   if(xmin<=0||ymin<=0||xmax>=down(Big(cols)*pitch.l,scale)||
+      ymax>=down(Big(rows)*pitch.l,scale))return false;
+   Int y0=max(Int(0),down(Big(ymin)*scale,pitch.h)-1),y1=min(rows-1,up(Big(ymax)*scale,pitch.l));
+@@ -208,6 +226,7 @@
+    }else{
+     Pt a{down(Big(x)*pitch.l,scale),down(Big(y)*pitch.l,scale)};
+     Pt b{up(Big(x+1)*pitch.h,scale),up(Big(y+1)*pitch.h,scale)};
++    a.x-=mx;a.y-=my;b.x+=mx;b.y+=my;
+     if(!clear(poly,a,b,m,false))return false;
+    }
+   }
+--- a/dyadic11.py
++++ b/dyadic11.py
+@@ -8,7 +8,11 @@
+ from protocol import *
+ import shapely as sh
+ P,I,D,L=ct.c_void_p,ct.c_int,ct.c_double,ct.c_int64
+-native=ct.CDLL(str(OUT/'dyadic11.so')).dyadic11
++tube=os.getenv('MF11_TUBE','isotropic')
++if tube not in ('isotropic','axial'):raise ValueError(tube)
++root=OUT/('dyadic' if tube=='isotropic' else 'dyadic_axial')
++module=OUT/('dyadic11.so' if tube=='isotropic' else 'axial11.so')
++native=ct.CDLL(str(module)).dyadic11
+ native.argtypes=[P,I,I,D,I,P,P,I,P,P,I,L,P]
+ native.restype=I
+ status={1:'ok',0:'clearance_unresolved',-1:'domain',-2:'velocity_unresolved',-3:'acceleration_unresolved',-4:'join_unresolved'}
+@@ -45,18 +49,18 @@
+         for tag,by_file in entries.items():
+             runs=by_file.pop((label,),[])
+             if not runs:continue
+-            stage=OUT/'dyadic'/tag
++            stage=root/tag
+             ck=stage/f'{i}.csv'
+             full=OUT/tag/label
+             fingerprint=sha(full)
+             if ck.exists():
+                 part=read(ck)
+                 assert len(part)==len(runs) and [r['coef_sha']for r in part]==[r['coef_sha']for r in runs]
+-                assert all(r['grid_sha']==grid_sha and r['archive_sha']==fingerprint and r['checker']==sha(OUT/'dyadic11.so') for r in part)
++                assert all(r['grid_sha']==grid_sha and r['archive_sha']==fingerprint and r['checker']==sha(module) for r in part)
+                 allrows+=part
+                 continue
+             part=[]
+-            native_sha=sha(OUT/'dyadic11.so')
++            native_sha=sha(module)
+             with np.load(full,allow_pickle=False) as archive:
+                 for r in runs:
+                     key=r['record']
+@@ -69,7 +73,7 @@
+                     reused=sig in memo
+                     if not reused:
+                         begin=time.perf_counter()
+-                        result=verify(g,b,c,t)
++                        result=verify(g,b,c,t,limit=(10000000 if tube=='axial' else 500000))
+                         result['proof_ms']=(time.perf_counter()-begin)*1000
+                         memo[sig]=result
+                     row={k:r[k]for k in ('dataset','map','uid','name','method','coef_sha','archive','record')}
+@@ -83,18 +87,18 @@
+     for tag, in group(allrows,'tag'):
+         part=[r for r in allrows if r['tag']==tag]
+         assert len(part)==len(set((r['method'],r['uid'])for r in part))
+-        write(OUT/'dyadic'/f'{tag}.csv',part)
++        write(root/f'{tag}.csv',part)
+         print(tag,len(part),collections.Counter(r['status']for r in part),flush=True)
+     return allrows
+ 
+ def summary():
+     runs=[]
+-    for source in sorted((OUT/'dyadic').glob('*.csv')):runs+=read(source)
++    for source in sorted(root.glob('*.csv')):runs+=read(source)
+     rows=[]
+     for (tag,m),part in group(runs,'tag','method').items():
+         good=sum(r['status']=='ok'for r in part)
+         rows.append(dict(tag=tag,method=m,ok=good,records=len(part),max_join=max(int(r['join_units'])for r in part)/2**40,max_depth=max(int(r['depth'])for r in part),mean_intervals=np.mean([int(r['intervals'])for r in part]),ms=np.mean([float(r['proof_ms'])for r in part])))
+-    write(OUT/'tables/dyadic.csv',rows)
++    write(OUT/'tables'/(root.name+'.csv'),rows)
+     unique={(r['grid_sha'],r['body_sha'],r['coef_sha'])for r in runs}
+     print('rows',len(runs),'distinct map-body-curves',len(unique),'status',collections.Counter(r['status']for r in runs))
+     if not runs or any(r['status']!='ok' for r in runs):raise RuntimeError('unresolved extra certificate requires investigation')
+--- a/test_dyadic.py
++++ b/test_dyadic.py
+@@ -63,7 +63,7 @@
+         upper=g.distances(body,points).min()
+         assert (upper>=.09 and r['code']==1) or (upper<.091 and r['code']==0),(j,upper,r)
+         rows.append(dict(j=j,shape=name,pitch=pitch,disc=g.discs,upper=upper,**r))
+-    write(OUT/'dyadic_tests.csv',rows)
++    write(OUT/(root.name+'_tests.csv'),rows)
+     print(collections.Counter(r['status']for r in rows))
+ 
+ if __name__=='__main__':machin();simple();randomized()

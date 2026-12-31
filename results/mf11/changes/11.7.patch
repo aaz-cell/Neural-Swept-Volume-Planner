@@ -1,0 +1,208 @@
+--- /dev/null
++++ b/lazy11.hpp
+@@ -0,0 +1,99 @@
++// Each cell in this trellis is a trial state, not an accepted trajectory.
++// Dijkstra-like lazy constraint generation: dropping rows underestimates
++// every chain cost. If the minimizer visits no dropped positive penalty,
++// it also minimizes the fully evaluated finite problem.
++extern "C" int lazy11(Scene*s,const Pose*q,const V*dir,int n,int radius,double h,double target,
++                      double beta,int mode,unsigned char*keep,Pose*out,double*stats){
++ int m=2*radius+1,cols=2*m-1;
++ using Vec=std::vector<double>;
++ const double infinity=1e30;
++ Vec dp(m*m),next(m*m);
++ std::vector<int> parent((n+1)*m*m,-1),idx(n+1,radius);
++ std::vector<V> relative((n+1)*m);
++ for(int j=0;j<=n;++j)for(int a=0;a<m;++a)relative[j*m+a]=dir[j]*(h*(a-radius));
++ auto off=[&](int j,int a){return relative[j*m+a];};
++ Vec costs((n*2)*cols,0.);
++ auto state=[&](int row,int j){
++  int k=1+row/2;
++  if(row%2==1)return Pose{q[k].p+off(k,j),q[k].a};
++  Pose p=(q[k]+q[k-1])*.5;
++  p.p=p.p+(dir[k]+dir[k-1])*((j-2*radius)*h*.25);
++  return p;
++ };
++ auto risk=[&](Pose p,double cap){
++  Hit z;s->query(p,cap,&z,1);
++  double gap=std::max(0.,target-z.d);
++  return 1300*gap*gap+18*gap;
++ };
++ int touched=0;
++ auto fill=[&](int i){
++  int k=i%2?m:cols;
++  for(int j=0;j<k;++j)costs[i*cols+j]=risk(state(i,j),target);
++  ++touched;keep[i]=1;
++ };
++ // Rows represent edge midpoint, knot, ..., fixed end. Endpoints are
++ // constants, independent of every path; no reason to inspect them here.
++ for(int i=0;i<2*n-1;++i){
++  if(mode==1 || mode==2 || mode==3){
++    Hit z;double margin=mode==1?0.:mode==2?.08:.20;
++    s->query(state(i,i%2?radius:2*radius),target+margin,&z,1);
++    keep[i]=z.d<target+margin;
++  }
++  if(keep[i])fill(i);
++ }
++ auto minimize=[&](){
++  std::fill(dp.begin(),dp.end(),infinity);
++  dp[radius*m+radius]=0;
++  for(int k=1;k<=n;k++){
++   int l=k==n?radius:0,r=k==n?radius:m-1;
++   std::fill(next.begin(),next.end(),infinity);
++   for(int a=0;a<m;++a){
++    if(k==1&&a!=radius)continue;
++    for(int b=l;b<=r;++b){
++     int key=a*m+b;
++     V change=off(k,b)-off(k-1,a);
++     double inertia=(k==1||k==n?5.:2.5)*change.sq();
++     double base=.15*off(k,b).sq()+costs[(2*k-1)*cols+b]+costs[(2*k-2)*cols+a+b]+inertia;
++     double best=infinity;int arg=-1;
++     V vv=change-off(k-1,a);
++     for(int p=0;p<m;++p){
++      double u=dp[p*m+a];
++      if(u>=best)continue;
++      V e=k==1?change:vv+off(k-2,p);
++      double v=u+beta*e.sq();
++      if(v<best){best=v;arg=p;}
++     }
++     next[key]=best+base;parent[k*m*m+key]=arg;
++    }
++   }
++   dp.swap(next);
++  }
++  double best=infinity;
++  for(int a=0;a<m;++a){
++   double v=dp[a*m+radius]+beta*off(n-1,a).sq();
++   if(v<best){best=v;idx[n-1]=a;}
++  }
++  if(best>=infinity)return -1.;
++  for(int k=n;k>=2;--k){
++   idx[k-2]=parent[k*m*m+idx[k-1]*m+idx[k]];
++   if(idx[k-2]<0)return -1.;
++  }
++  return best;
++ };
++ int passes=0;
++ double best;
++ do{
++  best=minimize();++passes;
++  if(best<0)return -1;
++  if(mode!=4&&mode!=5)break;
++  int before=touched;
++  for(int row=0;row<2*n-1;row++)if(!keep[row]){
++   int j=row/2+1;int a=idx[j]+(row%2?0:idx[j-1]);
++   if(risk(state(row,a),target)>0)fill(row);
++  }
++  if(touched==before)break;
++ }while(true);
++ for(int j=0;j<=n;j++)out[j]={q[j].p+off(j,idx[j]),q[j].a};
++ stats[0]=best;stats[1]=passes;stats[2]=touched;
++ return 0;
++}
+--- a/repair11.py
++++ b/repair11.py
+@@ -2,6 +2,7 @@
+ from solid11 import *
+ from block import joints
+ from correct11 import smoothing,dynamics
++import strip11
+ from dataclasses import dataclass,replace,asdict
+ now=time.perf_counter
+ def ms(t0):return 1000*(now()-t0)
+@@ -46,6 +47,8 @@
+   c=replace(cfg('side' if method=='plane_side' else 'pending'),name=method,gate=1 if method=='prune' else 2)
+  elif method.startswith("active_"):
+   c=replace(cfg('prune'),name=method,mask=method[7:])
++ elif method.startswith('strip_'):
++  c=replace(cfg('side'),name=method,gate=1,seed=method)
+  else:raise KeyError(method)
+  return replace(c,**kw)
+ def metrics(c,t):
+@@ -170,7 +173,8 @@
+    if ms(start)>conf.cap:status='timeout';break
+    tic=now()
+    if conf.seed!='none' and j==conf.seed_at:
+-    seed,score=ribbon(s,q,global_frame=conf.seed=='side')
++    if conf.seed.startswith('strip_'):seed,score=strip11.prior(s,q,conf.seed[6:],stats)
++    else:seed,score=ribbon(s,q,global_frame=conf.seed=='side')
+     if conf.seed=='soft':seed[1:-1]=.75*seed[1:-1]+.125*(seed[:-2]+seed[2:])
+     if np.linalg.norm(seed-q)>1e-6:
+      c=coeff(seed,t)
+@@ -190,7 +194,7 @@
+  if latency>conf.cap:status='timeout'
+  result=dict(ms=latency,over=max(0.,latency-conf.cap),reason=status,success=int(status=='ok'),wrong=0,audit_ms=0.,
+   queries=counts['pairs'],area_lower=low,area_upper=high,**counts,
+-  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms rows oracle_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
++  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms rows oracle_ms oracle_pairs passes touched pending_cuts point_checks point_calls point_ok point_leak'.split()})
+  if status=='ok':
+   tic=now()
+   outcome,v=audit(grid,sc,c)
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -365,3 +365,4 @@
+ #include "planes11.hpp"
+ 
+ extern "C" void prune11(Scene*s,int k){s->prune=k!=0;}
++#include "lazy11.hpp"
+--- /dev/null
++++ b/strip11.py
+@@ -0,0 +1,58 @@
++from solid11 import *
++native_strip=define('lazy11',I,P,P,P,I,I,D,D,D,I,P,P,P)
++def normals(q,style='axis'):
++ x=q[:,:2]
++ if style=='axis':
++  v=x[-1]-x[0]
++  if v@v>1e-12:
++   return np.tile(np.array([-v[1],v[0]])/np.linalg.norm(v),(len(q),1))
++ v=np.gradient(x,axis=0)
++ r=np.linalg.norm(v,axis=1)
++ v[r<1e-6]=np.c_[np.cos(q[r<1e-6,2]),np.sin(q[r<1e-6,2])]
++ v=v/np.maximum(1e-6,np.linalg.norm(v,axis=1))[:,None]
++ return arr(np.c_[-v[:,1],v[:,0]])
++def project(s,q,dir_,mask,mode=0,rad=9,target=.133,bend=3.):
++ q=arr(q);dir_=arr(dir_);n=len(q)-1
++ assert dir_.shape==(n+1,2) and q.shape==(n+1,3) and n>1 and mask.dtype==np.uint8 and mask.shape==(2*n,) and mask.flags.c_contiguous and 0<rad<=40
++ z=np.empty_like(q)
++ info=np.zeros(3)
++ rc=native_strip(s.handle,ptr(q),ptr(dir_),n,rad,(2*s.radius+.52)/rad,target,bend,mode,ptr(mask),ptr(z),ptr(info))
++ if rc<0:raise ArithmeticError('chain')
++ return z,info
++def oracle(s,q,dir_,rad=9):
++ mask=np.zeros(2*(len(q)-1),np.uint8)
++ z,info=project(s,q,dir_,mask,4,rad)
++ return mask,z,info
++def prior(s,q,k,stats,rad=9):
++ n=len(q)-1
++ v=normals(q)
++ mask=np.zeros(2*n,np.uint8)
++ mode=dict(risk=1,near=2,wide=3,lazy=4,full=0,sparse=0,random=0,hindsight=0)[k]
++ if k=='full':mask[:]=1
++ if k=='sparse':mask[::2]=1
++ if k=='random':
++  mask[:]=np.random.default_rng(183+n).uniform(size=len(mask))<.35
++ if k=='hindsight':
++  start=time.perf_counter()
++  a=s.counts()
++  mask,_,_=oracle(s,q,v,rad)
++  stats['oracle_ms']+=(time.perf_counter()-start)*1e3
++  stats['oracle_pairs']+=s.counts()['pairs']-a['pairs']
++ z,info=project(s,q,v,mask,mode,rad)
++ stats['passes']+=info[1];stats['touched']+=info[2]
++ return z,info[0]
++def test():
++ from synthetic11 import synth
++ results=[]
++ for i in range(120):
++  sc,m=synth('oracle',i)
++  n,q,t,o=sc
++  s=Solid(partition(n)[0],dots=o,gate=1)
++  v=normals(q);mask,z,x=oracle(s,q,v)
++  full,info=project(s,q,v,np.ones(2*len(t),np.uint8))
++  assert abs(x[0]-info[0])<1.e-7
++  z1,y=project(s,q,v,mask)
++  assert abs(x[0]-y[0])<1.e-7
++  results.append((info[2],x[2],x[1]))
++ print('mean section counts, lazy, passes',np.mean(results,0))
++if __name__=='__main__':test()

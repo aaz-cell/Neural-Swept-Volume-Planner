@@ -1,0 +1,6 @@
+{
+ "version":"11.139","test_seed":121391,"repeat_seed":121392,
+ "question":"Can lazy evaluation of free rows retain the exact tie order and improve full search on larger 5cm grids? No reuse between queries. No safety decisions rely on graph connectivity.",
+ "controls":"288 random small tasks compare generated path, visited, arcs, and exact dyadic validation on each connected path; 16 floor plans x four settings compare all 64 aligned timings and identify label-limit rows.",
+ "rule":"Retain as a candidate for an online comparison only if exact, median costs on the 1024/2048 maps decrease for the 3x spatial and 32-angle graph, and no new memory limit is hit on previously successful tasks."
+}

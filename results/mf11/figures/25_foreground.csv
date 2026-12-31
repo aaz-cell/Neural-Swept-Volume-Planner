@@ -1,0 +1,21 @@
+count,end,gap,label,method,n,panel,start
+,interior,,,,354,A,knot
+,verified,,,,366,A,knot
+,knot,,,,208,A,knot
+,interior,,,,1010,A,interior
+,verified,,,,471,A,interior
+,knot,,,,87,A,interior
+,verified,,,,6,A,verified
+6,,Map exit,,,,B,
+125,,0–50,,,,B,
+299,,50–60,,,,B,
+385,,60–70,,,,B,
+456,,70–80,,,,B,
+186,,80–85,,,,B,
+159,,85–89,,,,B,
+43,,89–90,,,,B,
+123,,,Point proposals,cross_proxy,,C,
+1430,,,Points + witness cuts,cross_proxy_cut,,C,
+1474,,,Solid proposals,cross_solid,,C,
+1548,,,Solids + witness cuts,cross_solid_cut,,C,
+1637,,,Window reconstruction,joint_gate_joint,,C,

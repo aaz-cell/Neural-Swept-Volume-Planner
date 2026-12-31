@@ -2,6 +2,18 @@
 
 本项目基于 [iSweep](https://github.com/Poseforgecheng/Implicit_Swept_Volume_Planner) 的 `03a0643`，保留原提交历史。研究分支使用局部几何编码和 MINCO 轨迹预测连续扫掠距离，结合单侧误差校准、几何筛查与局部支撑点选择。最终轨迹仍由几何模块验收。
 
+## MF11　连续时间实体碰撞约束与局部轨迹修复
+
+MF11 使用完整机器人轮廓与障碍实体，把连续验证发现的违反时刻反馈给局部优化器。在 MF10 冻结的 3,050 个首窗口中，`gate_joint` 通过 2,634 个。其中 6 个输入经复查原已安全，实际修复 2,628 个。净空要求为 90 mm。35 ms 单窗预算下后端平均 5.48 ms，P95 为 13.48 ms。另计归档复核后平均 41.85 ms。结果限于静态地图上的自由 SE(2) 离线仿真，整条路线另行评估。
+
+- [中文研究报告](docs/mf11_report.md) · [PDF](output/pdf/mf11-report.pdf) · [算法与运行入口](neural_swept/mf11/README.md) · [复现指南](docs/mf11_reproduction.md)
+- [主实验表](results/mf11/tables/jointcover_original/summary.csv) · [逐任务结果](results/mf11/tables/task_index.csv) · [配对统计与消融](docs/mf11_experiments.md) · [失败分析](docs/mf11_failure_analysis.md)
+- [离线交互查看器](results/mf11-release/mf11-viewer.zip) · [独立几何复核包](results/mf11-release/mf11-proof.zip) · [复核说明](neural_swept/mf11/proof11.md)
+
+下载查看器后解压并打开 `mf11.html`。复核包应解压到单独的空目录。仓库保留导出权重、版本差异、图表、主要原始对照和精选统计。第三方地图、续训缓存及完整的大型实验归档另存，地图获取方式见[公开地图协议](docs/mf11_public_benchmarks.md)。
+
+### 早期研究
+
 - [MF2 连续下界与多活跃实验](docs/neural_swept_mf2.md) · [配对报告与图表](docs/neural_swept_mf2_experiments.md)
 - MF2 原始实验数据 · [端点无碰撞的主实验](results/mf2/MF2-clear.zip) · [压力测试与历史留出集](results/mf2/MF2-formal.zip) · [SHA-256 校验](results/mf2/SHA256SUMS)
 - [MF1 方法、数据、复现命令与局限](docs/neural_swept_mf1.md)

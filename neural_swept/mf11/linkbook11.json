@@ -1,0 +1,70 @@
+{
+  "version": "11.154",
+  "concept": "After the posterior adjudications were complete, link the two scopes by the same raw query. In which cases does an impossible frozen splice coexist with an admissible new whole route? Also check all reported positives. Never compare the two budgets as if they were interchangeable.",
+  "resamples": 10000,
+  "seed": 121540,
+  "raw": {"original":3850,"maps2":3168,"bonn":720,"laserhold":960,"ros2":360,"ipa":5760},
+  "cohorts": {
+    "original": [
+      "closure.csv",
+      "bracket_audit.csv",
+      "jointcover_original",
+      "gate_joint",
+      "wave_original",
+      "bucket",
+      3050,
+      3295
+    ],
+    "maps2": [
+      "maps2_late/adjudication.csv",
+      "capability",
+      "maps2_window",
+      "gate",
+      "maps2_route",
+      "axial",
+      1825,
+      2424
+    ],
+    "ros2": [
+      "scan_book.csv",
+      "outcome",
+      "jointcover_ros2",
+      "detour_joint",
+      "shellgraph_ros2_route",
+      "compact_shell32",
+      169,
+      339
+    ],
+    "bonn": [
+      "tables/provenance/bonn.csv",
+      "outcome",
+      "bonn_window",
+      "detour_joint",
+      "shellgraph_bonn_route",
+      "compact_shell32",
+      415,
+      469
+    ],
+    "laserhold": [
+      "tables/provenance/laserhold.csv",
+      "outcome",
+      "laserhold_window",
+      "detour_joint",
+      "shellgraph_laserhold_route",
+      "compact_shell32",
+      556,
+      589
+    ],
+    "ipa": [
+      "ipa/catalogue_complete.csv",
+      "status",
+      "ipa_window",
+      "detour_joint",
+      "shellgraph_ipa_route",
+      "compact_shell32",
+      1775,
+      2059
+    ]
+  },
+  "interpretation": "Matched task, two independent protocols. The 35ms local method has no access to the separate route search. No synthetic successes or timing sum. Reject a roster mismatch or positive against any negative. No averaging across cohorts. Bootstrap clusters are map identifiers, including a single common base layout for both IPA views. With under ten clusters treat ranges as descriptive only."
+}

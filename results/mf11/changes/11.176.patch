@@ -1,0 +1,382 @@
+--- a/clock11.py
++++ b/clock11.py
+@@ -68,6 +68,10 @@
+         return
+     if split=='bonn':
+         from bonn11 import stream
++        yield from stream()
++        return
++    if split=='even5':
++        from even5 import stream
+         yield from stream()
+         return
+     if split=='even4':
+--- a/even4.py
++++ b/even4.py
+@@ -2,6 +2,8 @@
+ from collections import Counter
+ import ast, hashlib, io, json, sys, zipfile
+ from pathlib import Path
++from functools import partial
++from typing import NamedTuple
+ import numpy as np
+ import shapely as sh
+ from scipy.ndimage import distance_transform_edt
+@@ -13,7 +15,17 @@
+ config=Path(__file__).with_suffix('.json')
+ design=json.loads(config.read_text())
+ 
+-def bodies():
++class Campaign(NamedTuple):
++    root:Path
++    config:Path
++    design:dict
++    previous:tuple
++    prefix:str
++
++CURRENT=Campaign(root,config,design,('maps2','junction','junction3'),'e4')
++
++def bodies(study=CURRENT):
++    design=study.design
+     name='bay11'
+     b=np.array(design[name],float)
+     poly=sh.Polygon(b)
+@@ -23,16 +35,18 @@
+     assert np.array_equal(b,partition(name)[0])
+     return {key:hashlib.sha256(partition(key)[0].tobytes()).hexdigest()for key in design['bodies']}
+ 
+-def asset():
+-    return {'footprints':bodies(),'config':sha(config),
++def asset(study=CURRENT):
++    root,config=study.root,study.config
++    return {'footprints':bodies(study),'config':sha(config),
+             'manifest':sha(root/'tasks.csv'),
+-            'ancestors':{key:sha(OUT/key/'tasks.csv')for key in ('maps2','junction','junction3')},
++            'ancestors':{key:sha(OUT/key/'tasks.csv')for key in study.previous},
+             'inputs':{n:sha(maps2.source/n)for n in maps2.spec['archives']},
+             'cache':{p.name:sha(p) for p in sorted((root/'cache').glob('*.npz'))}}
+ 
+-def jobs():
++def jobs(study=CURRENT):
++    design=study.design
+     used={}
+-    for key in ('maps2','junction','junction3'):
++    for key in study.previous:
+         for r in read(OUT/key/'tasks.csv'):
+             val=tuple(sorted(tuple(ast.literal_eval(r[u]))for u in ('src','dst')))
+             used.setdefault(r['map'],set()).add(val)
+@@ -42,7 +56,8 @@
+         for scale in design['cell_m']:
+             yield r,scale,used[r['file']]
+ 
+-def read_map(job):
++def read_map(job,study=CURRENT):
++    design=study.design
+     info,r,seen=job
+     file=info['file']
+     with zipfile.ZipFile(maps2.source/'mapf-map.zip')as z:a=maps2.bitmap(z,file)
+@@ -71,19 +86,21 @@
+     assert N
+     return g,[chosen[i]for i in np.linspace(0,len(chosen)-1,N,dtype=int)]
+ 
+-def path(job):
++def path(job,study=CURRENT):
++    root=study.root
+     f,r,_=job
+     return root/'cache'/(f['file']+'_'+str(int(100*r)))
+ 
+-def cache(job):
+-    bodies()
+-    target=path(job)
++def cache(job,study=CURRENT):
++    config,design=study.config,study.design
++    bodies(study)
++    target=path(job,study)
+     label=Path(str(target)+'.csv')
+     zfile=Path(str(target)+'.npz')
+     if label.is_file() and zfile.is_file():
+         with np.load(zfile,allow_pickle=False)as z:assert str(z['setup'])==sha(config)
+         return read(label)
+-    g,samples=read_map(job)
++    g,samples=read_map(job,study)
+     info,r,seen=job
+     res=[]
+     data={'setup':sha(config)}
+@@ -93,7 +110,7 @@
+             v.pop('front_ms',None)
+             index=len(res)
+             v.update(id=index,scenario_row=t[0],name=name,map=info['file'],dataset=info['family'],
+-                     uid=f"e4.{info['file']}.{t[0]}.{name}.{int(r*100)}",resolution=r)
++                     uid=f"{study.prefix}.{info['file']}.{t[0]}.{name}.{int(r*100)}",resolution=r)
+             assert (sc is not None)==(v['front']=='repair')
+             if sc is not None:
+                 v.update(scene_sha=scene_hash(sc))
+@@ -105,11 +122,12 @@
+     write(label,res)
+     return read(label)
+ 
+-def freeze():
++def freeze(study=CURRENT):
++    root,design=study.root,study.design
+     maps2.fetch()
+     assert maps2.settings()==json.loads((OUT/'maps2'/'lock.json').read_text())
+-    bodies()
+-    trials=[r for batch in parallel(cache,list(jobs()))for r in batch]
++    bodies(study)
++    trials=[r for batch in parallel(partial(cache,study=study),list(jobs(study)))for r in batch]
+     assert len(trials)==len({r['uid']for r in trials})
+     for candidates in group(trials,'map','src','dst').values():
+         assert len(candidates)==len(design['bodies'])*len(design['cell_m'])
+@@ -117,22 +135,23 @@
+     lock=root/'lock.json'
+     if not lock.exists():
+         write(root/'tasks.csv',trials)
+-        dump(lock,asset())
++        dump(lock,asset(study))
+     # A map with no repair rows has no optional repair columns. The
+     # aggregate header is the union of per-map keys, padded only with "".
+     keys=set().union(*(v.keys()for v in trials))
+     padded=[{k:r.get(k,'')for k in keys}for r in trials]
+-    assert padded==read(root/'tasks.csv')and asset()==json.loads(lock.read_text())
+-    print('even4',len(trials),sha(root/'tasks.csv'),Counter((r['resolution'],r['name'],r['front'])for r in trials),flush=True)
++    assert padded==read(root/'tasks.csv')and asset(study)==json.loads(lock.read_text())
++    print(root.name,len(trials),sha(root/'tasks.csv'),Counter((r['resolution'],r['name'],r['front'])for r in trials),flush=True)
+ 
+-def stream():
+-    assert asset()==json.loads((root/'lock.json').read_text())
++def stream(study=CURRENT):
++    root,design=study.root,study.design
++    assert asset(study)==json.loads((root/'lock.json').read_text())
+     index=group(read(root/'tasks.csv'),'map','resolution')
+-    for i,job in enumerate(jobs()):
+-        g,queries=read_map(job)
++    for i,job in enumerate(jobs(study)):
++        g,queries=read_map(job,study)
+         instances=[]
+         meta=index.pop((job[0]['file'],str(job[1])))
+-        with np.load(str(path(job))+'.npz',allow_pickle=False) as z:
++        with np.load(str(path(job,study))+'.npz',allow_pickle=False) as z:
+             for j,(r,t)in enumerate(zip(meta,queries*len(design['bodies']),strict=True)):
+                 assert int(r['id'])==j and r['name']==design['bodies'][j//len(queries)]
+                 assert int(r['scenario_row'])==t[0] and (r['src'],r['dst'])==(str(t[1]),str(t[2]))
+--- /dev/null
++++ b/even5.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.176",
++ "population":"Same 30 bitmaps and body pair as the even-4 crossover, all new unordered endpoint pairs. Selection by index only. No scores have been observed when defining the reserve policies.",
++ "scenario":"even-5",
++ "rows":20,
++ "selection":"Evenly spaced indices after removing all earlier endpoint pairs in both directions. Same MF10 prep, same footprints and resolution design, no dropping hard failures. Count all direct, endpoint and first-repair outcomes.",
++ "cell_m":[1.0,0.8],
++ "bodies":["rect","bay11"],
++ "bay11":[[-0.40,-0.30],[0.40,-0.30],[0.40,-0.14],[0.06,-0.14],[0.06,0.12],[0.40,0.12],[0.40,0.30],[-0.40,0.30]],
++ "nfiles":30
++}
+--- /dev/null
++++ b/even5.py
+@@ -0,0 +1,18 @@
++"""All selected even-5 pairs, same geometry definition, disjoint queries."""
++import json
++from pathlib import Path
++from even4 import Campaign,CURRENT,stream as walk,freeze
++from protocol import OUT
++config=Path(__file__).with_suffix('.json')
++plan=Campaign(OUT/'even5',config,json.loads(config.read_text()),(*CURRENT.previous,'even4'),'e5')
++for k in ('nfiles','bay11','bodies','cell_m','rows'):
++    assert CURRENT.design[k]==plan.design[k]
++
++def stream():
++    yield from walk(plan)
++
++if __name__=='__main__':
++    # Check compatibility of the unmodified original data before preparing new ones.
++    freeze()
++    freeze(plan)
++    print('even-5 archived inputs',sum(len(part) for _,_,part in stream()),flush=True)
+--- a/lift11.py
++++ b/lift11.py
+@@ -56,7 +56,9 @@
+  # generator. The corridor, time law, fallback attempts and all vetoes stay.
+  fixed=getattr(type(g),'fixed_support_proposal',None)
+  if fixed is None:
+-  r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy,
++  correct=getattr(type(g),'reserve_correction',None)
++  if correct is None:correct=model('walls',a)
++  r,c=plan(g,sc,config,solution=out,correction=correct,decide=policy,
+            geometry=getattr(type(g),'exchange_geometry',Solid))
+  else:
+   if policy is not None:raise ValueError('no scheduling in the fixed-support comparison')
+--- /dev/null
++++ b/reserve_qp11.json
+@@ -0,0 +1,15 @@
++{
++ "version":"11.176",
++ "hypothesis":"A shared bounded reduction of an extra geometric buffer inside the proposal QP can preserve the nominal 90 mm success of gate_joint while raising its verified 20 mm supplementary reserve. Test against the simpler constant-buffer variant and the wider L-BFGS proposal. No change to any verification rule.",
++ "budget_ms":35,
++ "seed":121760,
++ "buffer_m":0.138,
++ "floor_m":0.094,
++ "coupling":0.25,
++ "justification":"Same internal 138 mm target as existing L-BFGS wide; 94 mm fallback floor as the walls correction. The 1/4 common relaxation coefficient makes one metre of shared deficit cost as much as four metres of a normalized motion component before saturation. It is not a physical disturbance model.",
++ "methods":["gate_joint","refine_wide_joint","high_joint","allow_joint"],
++ "contrasts":[["allow_joint","gate_joint"],["high_joint","gate_joint"],["allow_joint","high_joint"],["allow_joint","refine_wide_joint"],["high_joint","refine_wide_joint"]],
++ "safety":"All methods run from identical initial conditions. Prove 90 mm before recording any success. Recheck the exact archive for greater margins without allowing retries or deciding the primary metric from the archive.",
++ "additional":"The primary reserve effect is at 20 mm beyond nominal. Use 5 mm as descriptive secondary, all remaining cutoffs as sensitivity. Original tasks are diagnostic. No use of even-5 labels to choose a setting. Test 1 pp non-inferiority at nominal clearance and report map clustering.",
++ "trial":["dev","original","even5"]
++}
+--- /dev/null
++++ b/reserve_qp11.py
+@@ -0,0 +1,152 @@
++"""Try a shared disturbance reserve inside the proposal only, never in the gate."""
++from pathlib import Path
++from collections import Counter
++from dataclasses import replace
++import json,sys
++import numpy as np
++from protocol import OUT,read,write,sha,SAFE
++from repair11 import adjoint,solve_qp,step,DIST,now,ms
++from oneclock11 import execute,control,paired11,startup
++from subcover_trial11 import report
++from door11 import screen
++from integer11 import window
++from controlled11 import backend as original
++from fused11 import Fused
++import joint_trial11
++from reference11 import SPEC
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++BUFFER=S['buffer_m']
++FLOOR=S['floor_m']
++W=S['coupling']
++assert SAFE<FLOOR<BUFFER<.145 and 0<W<=1
++assert SPEC['arms']['wide'][2]==BUFFER
++
++def high(c,t,J,s,h,conf,j):
++    return step(c,t,J,s,h,replace(conf,target=BUFFER),j=j)
++
++def elastic(G,r,m):
++    # v can be allowed either sign in the box. Decreasing v below zero
++    # increases the cost and can only tighten every row to which it contributes.
++    a=np.empty((len(G),G.shape[1]+1))
++    a[:,:-1]=G
++    a[:m,-1]=W
++    a[m:,-1]=0.
++    return a,np.append(r,(BUFFER-FLOOR)/W)
++
++def allowance(c,t,J,s,h,conf,j):
++    assert conf.yaw==1 and not conf.smooth and conf.mask=='all'
++    G=adjoint(h,J,s.radius)
++    d=h[:,DIST]
++    rhs=BUFFER-d
++    r=np.minimum(conf.trust,.075*np.minimum(t[1:],t[:-1])**2).repeat(3)
++    if conf.dynrow:
++        from correct11 import dynamics
++        lin,b=dynamics(c,t,J,s)
++        if lin:G=np.vstack([G]+lin);rhs=np.concatenate([rhs]+b)
++    a,limits=elastic(G,r,len(h))
++    all_z,lam,n=solve_qp(a,rhs,limits,conf.reg,conf.sweeps)
++    z=all_z[:-1]
++    # Coordinatewise truncation of the shared buffer cannot affect the
++    # trust region, boundary states or actual clearance acceptance level.
++    assert -1e-9<=all_z[-1]*W<=BUFFER-FLOOR+1.e-9
++    dq=z.reshape(-1,3)/[1.,1.,s.radius]
++    return c+J@dq,dict(rows=len(G),active=int((lam>1.e-7).sum()),inner=n,step_norm=np.linalg.norm(z),
++            pred=np.min(d+G[:len(d)]@z,initial=conf.band),buffer=BUFFER-W*all_z[-1])
++
++class High(Fused):
++    reserve_correction=staticmethod(high)
++class Allow(Fused):
++    reserve_correction=staticmethod(allowance)
++PROVIDERS={'high':High,'allow':Allow}
++
++def backend(g,sc,name,k,cap):
++    if k not in PROVIDERS:
++        return original(g,sc,name,k,cap)
++    tic=now()
++    bad=screen(g,sc)[0]
++    pre=ms(tic)
++    if bad or pre>=cap:
++        r,plan=dict(success=0,reason='gate_cut' if bad else 'timeout',wrong=0,queries=0,steps=0,audit_ms=0.),None
++    else:r,plan=window(g,sc,name,'axial',cap-pre,review=PROVIDERS[k])
++    dt=ms(tic)
++    r.update(pre_ms=pre,ms=dt,over=max(0.,dt-cap))
++    if dt>cap:r.update(success=0,reason='timeout');plan=None
++    return r,plan
++
++def attempt(g,sc,name,arm,cap):
++    assert arm in S['methods']
++    if arm in ('gate_joint','refine_wide_joint'):
++        return joint_trial11.attempt(g,sc,name,arm,cap)
++    return execute(g,sc,name,arm.removesuffix('_joint'),cap,verification='joint',backend=backend)
++
++def tests():
++    from subproblem11 import solve
++    from clock11 import dataset
++    from block import joints
++    rng=np.random.default_rng(S['seed'])
++    checks=[]
++    for j in range(100):
++        m,n=1+j%9,2+j%11
++        a=rng.normal(size=(m+2,n))*.5
++        if j%2==0 and m>1:a[1]=-a[0]
++        b=rng.uniform(-.05,.25,m+2)
++        b[-2:]-=.25
++        r=rng.uniform(.04,.22,n)
++        aa,rr=elastic(a,r,m)
++        assert np.all(aa[m:,-1]==0.)
++        x,y,count=solve_qp(aa,b,rr,.002,50000)
++        z,_,_,status=solve(aa,b,rr,.002,'osqp')
++        assert status.startswith('solved')
++        def value(w):return .5*(.002*w@w+np.square(np.maximum(0.,b-aa@w)).sum())
++        err=np.max(abs(x-z))
++        obj=abs(value(z)-value(x))
++        assert x[-1]>=-1e-10 and np.all(abs(x)<=rr+1e-10)and obj<1e-8
++        checks.append(dict(id=j,x_err=err,obj_err=obj,buffer=BUFFER-W*x[-1],sweeps=count))
++    write(OUT/'reserve_tests.csv',checks)
++    print('relaxation/osqp',len(checks),max(r['obj_err'] for r in checks),max(r['x_err']for r in checks))
++    startup([])
++    seen=Counter()
++    for i,g,items in dataset('dev'):
++        for meta,sc in items:
++            if not sc:continue
++            name,q,t,_=sc
++            for k in S['methods']:
++                row,p=attempt(g,sc,name,k,3000.)
++                assert bool(row['success'])==(p is not None)
++                if p is not None:
++                    s=p.coefficients;dt=p.durations
++                    b=joints(s,dt)
++                    assert abs(t.sum()-dt.sum())<1.e-7 and np.max(abs(b[1,0,0]-q[0]))<1e-7
++                    assert np.max(abs(b[0,-1,0]-q[-1]))<1.e-7
++                    assert max(np.max(abs(b[1,0,1:])),np.max(abs(b[0,-1,1:])),np.max(abs(b[0,:-1]-b[1,1:]),initial=0))<1e-7
++                    assert row['integer_code']==1 and row['lower']>=SAFE
++                    control(g,sc,name,k,row,p)
++                    assert row['success'] and not row['wrong']
++                seen[(k,row['reason'])]+=1
++                r,p=attempt(g,sc,name,k,1e-9)
++                assert p is None and r['reason']=='timeout'
++            if sum(seen.values())>=96:break
++        if sum(seen.values())>=96:break
++    print('verification and refusal',seen,flush=True)
++
++def trial(split):
++    assert split in S['trial']
++    tag='reserve_'+split
++    startup([])
++    extra={}
++    lock=dict(study=S,reference=SPEC)
++    if split=='even5':
++        from even5 import plan
++        rows=read(plan.root/'tasks.csv')
++        extra=dict(population=sum(r['front']=='repair'for r in rows))
++        lock['input']=plan.design
++    paired11.compare(tag,split,False,S['methods'],S['budget_ms'],S['seed'],attempt,control,stamp=lock,**extra)
++    report(tag,S['contrasts'])
++    from test_jointcover11 import replay
++    replay(split,tag,set(S['methods']))
++
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        if split=='test':tests()
++        else:trial(split)

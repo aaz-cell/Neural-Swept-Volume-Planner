@@ -1,0 +1,372 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -40,6 +40,16 @@
+     ms=float(value)
+     if not np.isfinite(ms) or ms<=0:raise ValueError('a finite positive time allowance is required')
+     return ms
++
++
++def _inputs(poses,durations):
++    q=np.array(poses,dtype=np.float64,order='C',copy=True)
++    t=np.array(durations,dtype=np.float64,order='C',copy=True)
++    if (t.ndim!=1 or not 2<=len(t)<=256 or q.shape!=(len(t)+1,3) or
++            not np.isfinite(q).all() or abs(q).max()>1.e6 or not np.isfinite(t).all() or
++            not (1.e-3<=t.min()<=t.max()<=1000) or np.max(abs(np.diff(q[:,2])))>16.*np.pi):
++        raise ValueError('bad time intervals or unwrapped SE(2) poses')
++    return q,t
+ 
+ 
+ class World:
+@@ -90,12 +100,7 @@
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+-        q=np.array(poses,dtype=np.float64,order='C',copy=True)
+-        t=np.array(durations,dtype=np.float64,order='C',copy=True)
+-        if (t.ndim!=1 or not 2<=len(t)<=256 or q.shape!=(len(t)+1,3) or
+-           not np.isfinite(q).all() or abs(q).max()>1.e6 or not np.isfinite(t).all() or
+-           not (1.e-3<=t.min()<=t.max()<=1000) or np.max(abs(np.diff(q[:,2])))>16.*np.pi):
+-            raise ValueError('bad time intervals or unwrapped SE(2) poses')
++        q,t=_inputs(poses,durations)
+         g=self._grid
+         sc=(name,q,t,np.empty((0,2)))
+         if review in ('deadline','nested'):
+--- /dev/null
++++ b/frame11.py
+@@ -0,0 +1,127 @@
++"""Optional proposal in a registered map frame. Final gates only use original inputs."""
++from __future__ import annotations
++
++from math import comb
++import time
++
++import numpy as np
++
++from protocol import partition, SAFE, Grid, bc0
++from entry11 import World, Result, footprint, _cap, _inputs
++from integer11 import Plan, exact, audit_window, limits, joints
++from common11 import common
++from fused11 import Fused
++from repair11 import audit
++
++
++def canonical_body(b):
++    # This representation is used only to propose a path. Do not replace
++    # the original polygon in any of the final world-frame checks.
++    mid = (np.roll(b, 1, axis=0) + np.roll(b, -1, axis=0)) * 0.5
++    same = (b == mid).all(1)
++    if same.any() and (~same).sum() >= 3:
++        b = b[~same]
++    return np.roll(b, -int(np.lexsort((b[:, 1], b[:, 0]))[0]), axis=0)
++
++
++def local_input(g, q, body, mode):
++    u = np.array(q, copy=True)
++    u[:, :2] = g.local(q[:, :2])
++    offset = g.origin[2]
++    if mode == "canonical":
++        winding = np.floor((q[0, 2] - offset)/(2*np.pi) + .5 + 1.e-10)
++        offset += winding * (2*np.pi)
++    elif mode != "map":
++        raise ValueError("expected map or canonical")
++    u[:, 2] -= offset
++    if mode == "canonical":
++        # Up to half a nanometre / nanoradian. Exact endpoints restored below.
++        u = np.round(u, 9)
++        body = canonical_body(body)
++    return u, offset, body
++
++
++def restore(c, t, g, q, yaw_offset):
++    """Rigid transport followed by one global C2 endpoint correction."""
++    a = g.origin[2]
++    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
++    y = np.array(c, copy=True)
++    y[:, :, :2] = y[:, :, :2] @ rot.T
++    y[:, 0, :2] += g.origin[:2]
++    y[:, 0, 2] += yaw_offset
++    x = joints(y, t)
++    d0 = q[0] - x[1, 0, 0]
++    d1 = q[-1] - x[0, -1, 0]
++    total = t.sum()
++    start = np.r_[0., np.cumsum(t[:-1])] / total
++    # ψ(u)=10u³−15u⁴+6u⁵. Expand ψ((start_s + local_time)/T)
++    # in the physical time basis of each segment without a second fit.
++    y[:, 0] += d0
++    for k in range(6):
++        value = sum(a * comb(j, k) * start**(j-k)
++                    for j, a in ((3,10), (4,-15), (5,6)) if j >= k)
++        y[:, k] += (value / total**k)[:,None] * (d1 - d0)
++    return y, np.max(np.abs([d0, d1]))
++
++
++def world_check(g, name, poses, duration, c, t):
++    """No reuse of rounded clearance, derivative bound or cached geometry."""
++    if not np.isfinite(c).all() or not np.isfinite(t).all() or not (t>0).all():
++        return "nonfinite", {}
++    ep = joints(c, t)
++    fixed = bc0(poses)
++    if (abs(t.sum() - duration)>1.e-7 or np.max(abs(ep[0,-1] - fixed[3:]))>1.e-7
++            or np.max(abs(ep[1,0] - fixed[:3]))>1.e-7):
++        return "endpoints", {}
++    ok, info = limits(c,t)
++    if not (ok==1).all():
++        return "continuous_limits", {}
++    grid = Fused(g)
++    decision, measured = audit(grid, (name,poses,t,None), c)
++    if decision != "ok" or not np.isfinite(measured.get("lower", np.nan)) or measured["lower"]<SAFE:
++        return "world_"+(decision if decision!="ok" else "undecided"), {}
++    tick = time.perf_counter()
++    proof = exact.verify(g, partition(name)[0], c, t)
++    if proof["code"] != 1:
++        return "integer_"+proof["status"], {}
++    return "ok", dict(**measured, area_lower=measured["lower"], world_cells=grid.cells,
++                      world_pairs=grid.pairs, world_poses=grid.n,
++                      derivative_upper=info[:,1].max(), integer_ms=(time.perf_counter()-tick)*1000,
++                      **{"integer_"+k:v for k,v in proof.items()})
++
++
++def repair_aligned(world: World, name, poses, durations, *, cap_ms=35., mode="canonical") -> Result:
++    """Separate diagnostic. Same single cap, mandatory full audit veto after the cap."""
++    start = time.perf_counter()
++    cap = _cap(cap_ms)
++    q,t = _inputs(poses, durations)
++    g = world._grid
++    b = partition(name)[0]
++    local, yaw, small = local_input(g, q, b, mode)
++    polygon = footprint(small)
++    # Rebuild the auxiliary map at the origin; include this cost.
++    aux = Grid(g.a, g.r, discs=g.discs).setup()
++    begin = (time.perf_counter()-start)*1000
++    if begin>=cap:
++        return Result(dict(reason="timeout", success=0, backend_with_adapter_ms=begin,
++                           through_return_ms=begin, adapter_overrun_ms=begin-cap),None)
++    psc = (polygon,local,t,np.empty((0,2)))
++    proposal, plan = common(aux, psc, polygon, "gate", cap-begin)
++    # Record proposal telemetry separately. No proposal safety fields propagate.
++    r = dict(success=0, wrong=0, mode=mode, audit_ms=0., reason=proposal["reason"],
++             proposal_ms=proposal["ms"], prepare_ms=begin, queries=proposal.get("queries"),
++             steps=proposal.get("steps"), proposed=int(plan is not None))
++    accepted = None
++    if plan is not None:
++        tick = time.perf_counter()
++        times = plan.durations
++        c, delta = restore(plan.coefficients,times,g,q,yaw)
++        state, checks = world_check(g,name,q,t.sum(),c,times)
++        r.update(checks)
++        r.update(reason=state, correction_max=delta, world_ms=(time.perf_counter()-tick)*1000)
++        if state == "ok":
++            r.update(success=1)
++            accepted = Plan(c,times)
++    r["ms"] = (time.perf_counter()-start)*1000
++    task = (name,q,t,None)
++    return world._release(r,accepted,cap,start,lambda row,p:audit_window(g,task,name,"axial",row,p))
+--- a/isometry11.py
++++ b/isometry11.py
+@@ -4,6 +4,7 @@
+ from collections import Counter
+ import hashlib
+ import json
++import sys
+ from pathlib import Path
+ 
+ import numpy as np
+@@ -16,7 +17,6 @@
+ 
+ 
+ SPEC = json.loads(Path(__file__).with_suffix(".json").read_text())
+-DEST = OUT / "isometry"
+ 
+ 
+ def rigid(xytheta, angle, dx, extra=0.):
+@@ -79,7 +79,7 @@
+     return c, fields
+ 
+ 
+-def check_case(g, m, sc):
++def check_case(g, m, sc, mode):
+     shape, q, t, _ = sc
+     b = partition(shape)[0]
+     initial = g.distances(b, q)
+@@ -91,8 +91,12 @@
+         err = float(np.max(np.abs(h._grid.distances(body, p) - initial)))
+         if not np.isfinite(err) or err > 1.e-7:
+             raise ValueError("inconsistent initial geometry", m["uid"], kind, err)
+-        result = h.repair(name, p, t, strategy=SPEC["action"], cap_ms=SPEC["cap_ms"],
+-                          review=SPEC["review"])
++        if mode == "native":
++            result = h.repair(name, p, t, strategy=SPEC["action"], cap_ms=SPEC["cap_ms"],
++                              review=SPEC["review"])
++        else:
++            from frame11 import repair_aligned
++            result = repair_aligned(h, name, p, t, mode=mode, cap_ms=SPEC["cap_ms"])
+         r, answer = result.stats, result.plan
+         if kind == "identity":
+             original = answer
+@@ -105,6 +109,8 @@
+                       change=later-prior, reason=r["reason"],
+                       iterations=r.get("steps"), queries=r.get("queries"),
+                       ms=r["backend_with_adapter_ms"], replay=r.get("replay_code"))
++        if mode != "native":
++            fields.update(correction_max=r.get("correction_max"), world_ms=r.get("world_ms"))
+         if answer is not None:
+             fields["output_sha"] = hashlib.sha256(answer.coefficients.tobytes()
+                                                     + answer.durations.tobytes()).hexdigest()
+@@ -150,20 +156,26 @@
+     return res
+ 
+ 
+-def main():
++def main(mode="native"):
+     cpu = pin()
+-    protocol = DEST / "protocol.json"
++    if mode not in ("native","map","canonical"):
++        raise ValueError(mode)
++    tag = "isometry" if mode=="native" else "isometry_"+mode
++    dest = OUT / tag
++    protocol = dest / "protocol.json"
+     inputs = OUT / "solids" / (SPEC["split"] + ".csv")
+     fixed = dict(spec=SPEC, cpu=cpu, manifest=sha(inputs))
++    if mode != "native":
++        fixed.update(mode=mode, source=sha(Path(__file__).with_name("frame11.py")))
+     if protocol.exists():
+         assert json.loads(protocol.read_text()) == fixed
+     else:
+         dump(protocol, fixed)
+     rows = []
+     for g, m, sc in samples(SPEC["split"], SPEC["raw"]):
+-        f = DEST / (m["uid"] + ".csv")
++        f = dest / (m["uid"] + ".csv")
+         if not f.exists():
+-            write(f, check_case(g, m, sc))
++            write(f, check_case(g, m, sc, mode))
+         a = read(f)
+         assert [r["variant"] for r in a] == SPEC["measures"]
+         assert all(r["uid"] == m["uid"] and r["source_sha"] == m["sha"] for r in a)
+@@ -171,9 +183,10 @@
+     count = Counter(r["front"] for r in read(inputs))
+     assert len(rows) == len(SPEC["measures"]) * count["repair"]
+     print(count)
+-    write(OUT / "isometry.csv", rows)
+-    write(OUT / "tables" / "isometry.csv", summary(rows))
++    write(OUT / (tag+".csv"), rows)
++    write(OUT / "tables" / (tag+".csv"), summary(rows))
+ 
+ 
+ if __name__ == "__main__":
+-    main()
++    for mode in sys.argv[1:] or ["native"]:
++        main(mode)
+--- a/late11.sh
++++ b/late11.sh
+@@ -5,8 +5,10 @@
+   run_one "build_$b" bash "$F/build_$b.sh"
+  done
+  export MF11_TUBE=axial
++ pinned outlines "$F/test_outline11.py"
+  pinned entry "$F/test_entry11.py"
+  pinned entry_gate "$F/test_oneclock11.py"
++ pinned frame_tests "$F/test_frame11.py"
+  pinned example "$F/example11.py"
+ }
+ stage_measure(){
+@@ -65,6 +67,7 @@
+ stage_latest(){
+  stage_measure
+  stage_veto
++ pinned isometry "$F/isometry11.py" native map canonical
+  pinned late_report "$F/late_report11.py"
+  pinned cluster_tests "$F/inference11.py"
+  pinned frontier_figures "$F/frontier11.py"
+--- /dev/null
++++ b/test_frame11.py
+@@ -0,0 +1,78 @@
++"""Deterministic endpoint, transport, geometric veto and deadline tests."""
++from unittest.mock import patch
++
++import numpy as np
++
++from frame11 import World, restore, footprint, repair_aligned, world_check
++from protocol import OUT, Grid, write, partition, bc0
++from integer11 import joints
++from isometry11 import positions, rigid
++from test_entry11 import refused
++
++
++def correction():
++    rng = np.random.default_rng(118601)
++    records = []
++    for i in range(96):
++        n = 1+i%19
++        t = rng.uniform(.3, 3., n)
++        g = Grid(np.zeros((3,3),bool), 1., rng.normal(0,1.,3)).setup()
++        start = rng.normal(size=3)
++        c = np.zeros((n,6,3))
++        c[:,0] = start
++        yaw = g.origin[2]+2.*np.pi*(i%5)
++        pose = rigid(start,g.origin[2],g.origin[:2],yaw-g.origin[2])[0]
++        q = pose + rng.normal(size=(2,3)) * .3
++        y, _ = restore(c,t,g,q,yaw)
++        ep = joints(y,t)
++        end = bc0(q)
++        error = max(np.abs(ep[0,-1]-end[3:]).max(),np.abs(ep[1,0]-end[:3]).max())
++        join = np.max(np.abs(ep[0,:-1]-ep[1,1:]), initial=0.)
++        u = np.linspace(0., 1., 105)
++        oracle = q[0] + (10*u**3-15*u**4+6*u**5)[:,None] * (q[-1]-q[0])
++        err = np.max(abs(positions(y,t,u*t.sum())-oracle))
++        assert max(join,error,err)<1.e-10
++        records.append(dict(trial=i, segments=n, join=join, endpoint=error, path=err))
++    write(OUT/"frame_correction.csv", records)
++
++
++def attempts():
++    a = np.zeros((14,18),bool)
++    a[7,8] = True
++    b = np.array([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    name = footprint(b)
++    g = World(a,1.,origin=(17.,-2.,1.91))
++    q = rigid(np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9),1.91,np.array([17.,-2.]),2*np.pi)[0]
++    t = np.full(8,2.6)
++    refused(repair_aligned,g,name,q,t,mode="unknown")
++    refused(repair_aligned,g,name,q,t*0)
++    refused(repair_aligned,g,name,q*np.nan,t)
++    refused(repair_aligned,g,name,q,t,cap_ms=-1.)
++    assert repair_aligned(g,name,q,t,cap_ms=1.e-10).plan is None
++    for mode in ("map","canonical"):
++        def solve():
++            return repair_aligned(g,name,q,t,cap_ms=1000.,mode=mode)
++        a = solve()
++        assert a.plan is not None, a.stats
++        c = a.plan.coefficients
++        ts = a.plan.durations
++        assert not c.flags.writeable and not ts.flags.writeable
++        assert a.stats["replay_code"] == a.stats["extra_why"] == "ok"
++        blocked = World(np.ones_like(g._grid.a),1.,origin=g._grid.origin)
++        assert world_check(blocked._grid,name,q,t.sum(),c,ts)[0] != "ok"
++        assert world_check(g._grid,name,q,t.sum()+1.,c,ts)[0] == "endpoints"
++        with patch("frame11.world_check", return_value=("veto",{})):
++            assert solve().plan is None
++        with patch("frame11.exact.verify", return_value={"code":0, "status":"unresolved"}):
++            assert world_check(g._grid,name,q,t.sum(),c,ts)[0] == "integer_unresolved"
++        def reject(g,sc,name,kind,r,p):
++            r.update(success=0, reason="injected_veto")
++        with patch("frame11.audit_window", side_effect=reject):
++            a = solve()
++            assert a.plan is None and a.stats["reason"]=="injected_veto"
++
++
++if __name__ == "__main__":
++    correction()
++    attempts()
++    print("96 endpoint lifts, both registrations, independent vetoes and timeout OK")
+--- a/version_chain11.py
++++ b/version_chain11.py
+@@ -17,7 +17,7 @@
+     return (v/name).read_text().splitlines(keepends=True) if v and (v/name).is_file() else []
+ def patches(root):
+     versions=sorted((p.parent for p in (root/'versions').glob('*/manifest.json')),
+-                    key=lambda p:[int(n)for n in re.findall('[0-9]+',p.name)])
++                    key=lambda p:([int(n)for n in re.findall('[0-9]+',p.name)],0 if p.name.endswith('-before') else 1))
+     target=root/'changes'
+     target.mkdir(exist_ok=True,parents=True)
+     base=None;last={};summary=[]

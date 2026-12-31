@@ -1,0 +1,502 @@
+--- /dev/null
++++ b/collector11.hpp
+@@ -0,0 +1,77 @@
++// Reuse every unresolved proof branch for optimization. Dropping a row only
++// changes a proposal. A proof is never inferred from the final row count.
++namespace mf11 {
++struct Collector{
++ Scene &s;
++ const double*t;
++ int budget,levels,mode;
++ double lower=1e100,upper=1e100;
++ int status=1,work=0;
++ std::vector<Hit> pool;
++ void record(Hit h,int i,double l,double r){
++  if(h.id==-10||h.d>=.145)return;
++  h.part=i;h.t=(l+r)*.5;h.l=l;h.h=r;
++  pool.push_back(h);
++ }
++ void collect(const Curve&b,int i,double l,double r,int d){
++  if(work>=budget){if(status==1)status=-1;return;}
++  Curve a,c;
++  Pose p=split(b,a,c);
++  if(!p.valid()){status=-2;return;}
++  ++work;
++  double move=0.;
++  for(auto &x:b)move=std::max(move,(x.p-p.p).norm()+s.radius*std::abs(x.a-p.a));
++  double need=safe+move+1.e-8;
++  Hit h[3];int k=mode==2?3:1;
++  s.query(p,std::max(.145,need+1e-7),h,k);
++  s.count.depth=std::max(s.count.depth,int64_t(d));
++  const double gap=h[0].d;
++  if(h[0].id!=-10)upper=std::min(upper,gap);
++  bool violation=gap<safe;
++  if(violation||mode||d==11){
++   for(int j=0;j<k;++j)record(h[j],i,l,r);
++  }
++  if(gap>=need){
++   lower=std::min(lower,gap-move-1.e-8);return;
++  }
++  if(violation){
++   if(status!=-2)status=0;
++   if(d>=levels)return;
++  }
++  if(d>=11){
++   if(status==1)status=-1;
++   return;
++  }
++  // Once any rejection exists we may cap the depth elsewhere for proposal
++  // generation. This never changes a failing candidate to a passing one.
++  if(status!=1&&d>=levels+1)return;
++  ++s.count.splits;double m=(l+r)*.5;
++  collect(a,i,l,m,d+1);collect(c,i,m,r,d+1);
++ }
++ int select(Hit*out,int maxrows){
++  std::stable_sort(pool.begin(),pool.end(),[](Hit a,Hit b){return a.d<b.d;});
++  int m=0;
++  for(auto h:pool){
++   bool close=false;
++   double u=h.part+h.t/t[int(h.part)];
++   for(int i=0;i<m&&!close;i++){
++    Hit v=out[i];double z=v.part+v.t/t[int(v.part)];
++    close=std::abs(u-z)<.31 && h.n.dot(v.n)>.96 && std::abs(h.yaw-v.yaw)<.22*s.radius;
++   }
++   if(!close)out[m++]=h;
++   if(m==maxrows)break;
++  }
++  return m;
++ }
++};
++}
++extern "C" int collect11(Scene*s,const Curve*ctrl,const double*t,int n,int level,int mode,Hit*out,int maxrows,double*metrics){
++ Collector a{*s,t,30000,level,mode,1e100,1e100,1,0,{}};
++ for(int i=0;i<n;i++){
++  ++s->count.segments;
++  a.collect(ctrl[i],i,0,t[i],0);
++ }
++ metrics[0]=a.status==1?a.lower:-1e100;metrics[1]=a.upper;metrics[2]=a.work;
++ metrics[3]=a.status;metrics[4]=a.pool.size();
++ return a.status==1?0:a.select(out,maxrows);
++}
+--- /dev/null
++++ b/collector11.py
+@@ -0,0 +1,82 @@
++"""Single traversal jointly obtains a proof or a working set of true rows."""
++from repair11 import *
++collect=define('collect11',I,P,P,P,I,I,I,P,I,P)
++def rows(s,c,t,level=2,mode=1):
++ a=bern(c,t);t=arr(t);n=len(t)
++ assert 1<=level<=8 and 0<=mode<=2 and a.shape==(n,6,3) and (t>0).all()
++ out=np.empty((max(24,9*n),13));m=np.empty(5)
++ count=collect(s.handle,ptr(a),ptr(t),n,level,mode,ptr(out),len(out),ptr(m))
++ return int(m[3]),out[:count],m
++def exchange(g,sc,method,steps=8,cap=35,quota=np.inf,trace=None):
++ start=now()
++ n,q,t,o=sc
++ s=Solid(partition(n)[0],g,o if g is None else None,gate=1)
++ c=coeff(q,t);J=None;conf=cfg('fast_base')
++ v=collections.Counter()
++ level,mode={'leaf_min':(2,0),'leaf_near':(2,1),'leaf_multi':(2,2),'leaf_guard':(2,2),'leaf_precise':(3,2)}[method]
++ why='endpoint' if s.query(q[[0,-1]],.1)[:,0].min()<SAFE else 'init'
++ if why=='init':
++  for j in range(steps+1):
++   if ms(start)>cap:why='timeout';break
++   tic=now()
++   code,h,data=rows(s,c,t,level,mode)
++   v['area_checks']+=1;v['area_ms']+=ms(tic);v['offers']+=int(data[4])
++   if trace is not None:trace.append(dict(c=c.copy(),h=h.copy(),bounds=data[:2]))
++   if code==1:
++    why='ok' if valid_dynamics(c,t) else 'dynamics'
++    if g is None:
++     point,queries=points(sc,c);v['point_calls']+=queries
++     if not point:why='point_unresolved'
++    break
++   why='unresolved' if code==-1 else 'witness'
++   if code==-2:why='invalid';break
++   if j>=steps or not len(h):break
++   if s.counts()['pairs']>quota:why='query';break
++   if method=='leaf_guard' and j>=3:
++    tic=now()
++    h=contacts(s,c,t,conf.band,conf.bins,conf.neighbors,conf.refine,conf.merge)
++    if not len(h) or h[0,0]>=SAFE:
++     status,w,*_=s.check(c,t)
++     if status!=1:h=np.vstack((h,w))
++    v['events_ms']+=ms(tic)
++   tic=now()
++   if J is None:J=control(t)
++   c,a=step(c,t,J,s,h,conf,j=j)
++   v['constraints']+=len(h);v['active']+=a['active'];v['steps']+=1;v['qp_ms']+=ms(tic)
++   if a['step_norm']<1e-9:why='stalled';break
++ counts=s.counts()
++ queries=counts['pairs']+int(v['point_calls'])
++ elapsed=ms(start)
++ if queries>quota:why='query'
++ if elapsed>cap:why='timeout'
++ r=dict(ms=elapsed,success=int(why=='ok'),reason=why,queries=queries,wrong=0,audit_ms=0.,**counts,
++   **{k:v[k] for k in ['steps','area_ms','area_checks','events_ms','qp_ms','active','constraints','offers','point_calls']})
++ if why=='ok':
++  tic=now();w,d=audit(g,sc,c);r.update(d,audit_ms=ms(tic))
++  if w!='ok':r.update(success=0,wrong=int(w in ['witness','independent','below90','collision']),reason='audit_'+w)
++ return r,c if r['success'] else None
++def test():
++ from solid_data11 import samples
++ a=[]
++ for g,m,sc in samples('pilot',300):
++  name,q,t,o=sc
++  s=Solid(partition(name)[0],g,gate=1)
++  c=coeff(q,t)
++  # Compare successful and rejected trajectories including partial clips.
++  for w in [1.,.12,.004]:
++   z=t*w
++   for mode in range(3):
++    code,h,info=rows(s,c,z,2,mode)
++    ref=s.check(c,z)[0]
++    assert (ref==1)==(code==1)
++    if code==1:
++     assert info[0]>=SAFE
++     assert certify(g,s.body,c,z)[0]=='ok'
++    if len(h):
++     pts=(basis(h[:,TIME])[:,None,:]@c[h[:,SEG].astype(int)])[:,0]
++     for p,x in zip(pts,h):
++      chk=s.query(p,.15,only=int(x[ENTITY]))[0,0]
++      assert abs(chk-x[0])<1e-7
++    a.append((code,mode))
++ print(len(a),collections.Counter(a))
++if __name__=='__main__':test()
+--- /dev/null
++++ b/lab11.py
+@@ -0,0 +1,29 @@
++"""Costed paired proposals on separate procedural solid arenas only."""
++from solid_data11 import *
++from run11 import *
++def compute(tag,split,n,methods,cap=35,steps=8):
++ cpu=pin()
++ directory=OUT/tag;directory.mkdir(parents=True,exist_ok=True)
++ settings=dict(cpu=cpu,methods=methods,split=split,n=n,cap=cap,steps=steps)
++ if (directory/'config.json').exists():assert json.loads((directory/'config.json').read_text())==settings
++ dump(directory/'config.json',settings)
++ if set(methods)&set(BASES):legacy.warm();legacy.pin()
++ results=[]
++ for g,m,sc in samples(split,n):
++  f=directory/(m['uid']+'.csv')
++  if not f.exists():
++   a=[]
++   for key_ in np.random.default_rng(m['map']+773).permutation(methods):
++    if key_ in BASES:r,c=baseline(g,sc,str(key_),cap,steps)
++    elif key_.startswith('leaf_'):
++     from collector11 import exchange
++     r,c=exchange(g,sc,key_,steps,cap)
++    else:r,c=repair(g,sc,cfg(key_,cap=cap,steps=steps))
++    a.append(dict(method=key_,uid=m['uid'],dataset=m['dataset'],map=m['map'],name=m['name'],**r))
++   write(f,a)
++  results+=read(f)
++  if m['map']%100==0:print(m['map'],len(results),flush=True)
++ write(OUT/(tag+'.csv'),results)
++ summary(results)
++ for (k,),v in sorted(group(results,'method').items()):print(k,len(v),sum(int(r['success']) for r in v),*[round(np.mean([float(r[s]) for r in v]),3) for s in ('ms','queries','steps','audit_ms')])
++if __name__=='__main__':compute(sys.argv[1],sys.argv[2],int(sys.argv[3]),sys.argv[4:])
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -371,3 +371,4 @@
+ #include "dynamic11.hpp"
+ #include "observe11.hpp"
+ #include "front11.hpp"
++#include "collector11.hpp"
+--- /dev/null
++++ b/solid_data11.py
+@@ -0,0 +1,108 @@
++"""Procedural *solid* arenas. Training and development never load a public map.
++All attempted tasks, including invalid endpoints and direct trajectories, are retained.
++"""
++from protocol import *
++from scipy.ndimage import distance_transform_edt
++from scipy.spatial import cKDTree
++from route11 import path10,fit10
++from confirm11 import shapes
++SHAPES_TRAIN=['circle','rect','long','L','U','asym','hook','jackal']
++FAMILIES=['mazelet','crosswall','cells','posts','islands','corridor']
++SPLITS={'pilot':1161,'oracle':1162,'train':1163,'val':1164,'holdout':1165,'transfer':1166}
++
++def arena(split,i):
++ # Independent map for every id, independent of downstream solver behavior.
++ stream=np.random.SeedSequence([SPLITS[split],i,11599])
++ rng=np.random.default_rng(stream)
++ typ=FAMILIES[i%len(FAMILIES)]
++ name=SHAPES_TRAIN[(i//len(FAMILIES)+i%len(FAMILIES))%len(SHAPES_TRAIN)]
++ if split=='transfer':name=['chisel11','recess11'][i//len(FAMILIES)%2]
++ if typ=='posts':
++  r=rng.uniform(.11,.23);h=int(6/r);w=int(8/r)
++  a=rng.uniform(size=(h,w))<rng.uniform(.028,.080)
++ elif typ=='corridor':
++  r=rng.uniform(.12,.3);h=int(8/r);w=int(12/r)
++  u=np.arange(w)
++  curve=h/2+np.sin(u/w*rng.uniform(5,11)+rng.uniform(-1,1))*h*.18
++  width=rng.uniform(.46,1.02)
++  a=np.abs(np.arange(h)[:,None]-curve[None,:])*r>width
++  a[rng.integers(0,h,6),rng.integers(0,w,6)]=True
++ elif typ=='cells':
++  r=rng.uniform(.7,1.28);h=20;w=24
++  a=rng.uniform(size=(h,w))<rng.uniform(.12,.35)
++ elif typ=='islands':
++  r=rng.uniform(.12,.24);h=int(8/r);w=int(10/r)
++  a=np.zeros((h,w),bool)
++  for _ in range(20):
++   row,col=rng.integers((0,0),(h,w));i0,i1=rng.integers(1,9,2)
++   a[row:row+i0,col:col+i1]=True
++ elif typ=='crosswall':
++  r=rng.uniform(.28,.68);h=24;w=32
++  a=np.zeros((h,w),bool)
++  for k in (7,15,23):
++   center=rng.integers(2,h-4)
++   a[:,k]=True
++   width=rng.integers(1,5)
++   a[center:center+width,k]=False
++   a[center+width,k+1:k+rng.integers(2,5)]=True
++ else:
++  r=rng.uniform(.43,1.03);h=20;w=24
++  a=np.zeros((h,w),bool)
++  for k in range(3,w-2,4):
++   p=int(rng.integers(2,h//2))
++   if k%8==3:a[:h-p,k:k+2]=True
++   else:a[p:,k:k+2]=True
++ a[:,[0,-1]]=True;a[[0,-1],:]=True
++ start=np.array([h//2,max(2,int(np.ceil(.85/r)))])
++ end=np.array([h//2,w-1-start[1]])
++ for k in (start,end):
++  radius=max(1,int(.74/r))
++  a[k[0]-radius:k[0]+radius+1,k[1]-radius:k[1]+radius+1]=False
++ g=Grid(a,r,(*rng.uniform(-5,5,2),rng.uniform(-np.pi,np.pi)),typ=='posts').setup()
++ g.front=np.ascontiguousarray(distance_transform_edt(~a)*r<.22,np.uint8)
++ return g,(i,start,end,0.),name,typ
++
++def make(job):
++ split,i=job;shapes()
++ g,task,name,typ=arena(split,i)
++ b=partition(name)[0]
++ m=dict(uid=f'{split}.{i}',name=name,map=i,dataset=typ,r=g.r,split=split,
++   seed=SPLITS[split],sha=hashlib.sha256(g.a.tobytes()+g.origin.tobytes()+np.float64(g.r).tobytes()).hexdigest())
++ path,ep=path10(g,task)
++ if path is None:return dict(m,front='no_path'),None
++ if min(g.distances(b,ep))<SAFE:return dict(m,front='endpoint'),None
++ q,t,c,parts=fit10(g,path,ep)
++ for j,ids in enumerate(parts):
++  res=stats4(c[ids],t[ids],np.zeros((len(ids),5)))
++  if res['dynamic']>1.000001 or certify(g,b,c[ids],t[ids])[0]!='ok':
++   z=q[ids[0]:ids[-1]+2].copy()
++   return dict(m,front='repair',ordinal=j,dyn0=res['dynamic']),(name,z,t[ids],g.cloud(z))
++ return dict(m,front='direct'),None
++
++def collection(split,n,make_if_missing=True):
++ root=OUT/'solids'/split
++ allcases=[]
++ for k in range(0,n,100):
++  f=root/f'part_{k}.pkl'
++  if not f.exists():
++   if not make_if_missing:raise FileNotFoundError(f)
++   a=parallel(make,[(split,i) for i in range(k,min(n,k+100))],int(os.getenv('WORKERS',4)))
++   atomic(f,pickle.dumps(a,protocol=5))
++  allcases.extend(pickle.loads(f.read_bytes()))
++ assert len(allcases)==n
++ return allcases
++def samples(split,n):
++ shapes()
++ for m,sc in collection(split,n,False):
++  if sc is None:continue
++  g,_,_,_=arena(split,m['map'])
++  assert hashlib.sha256(g.a.tobytes()+g.origin.tobytes()+np.float64(g.r).tobytes()).hexdigest()==m['sha']
++  yield g,m,sc
++if __name__=='__main__':
++ for x in sys.argv[1:]:
++  k,n=x.split(':')
++  data=collection(k,int(n))
++  a=[m for m,_ in data]
++  write(OUT/'solids'/(k+'.csv'),a)
++  print(k,collections.Counter(m['front'] for m in a))
++  for (d,),v in group(a,'dataset').items():print(d,len(v),sum(r['front']=='repair' for r in v))
+--- /dev/null
++++ b/stats11.py
+@@ -0,0 +1,184 @@
++"""Pair by task; bootstrap complete map clusters, retaining differing cluster sizes."""
++from pathlib import Path
++import os,sys,json,csv,hashlib,collections,io
++import numpy as np
++from scipy.stats import binomtest
++from protocol import OUT,read,group,write,atomic,dump
++TABLES=OUT/'tables'
++Q=['length','jerk','duration','speed','omega','acc','alpha','lateral','dynamic','join']
++K=['queries','steps','area_checks','constraints','active','splits','poses','inserted','inner','expanded','refit_ms','ribbon_ms','features','feature_ms','inference','decoder_ms','qp_ms','model_ms','events','events_ms','area_ms','point_ms','dyn_ms','front_ms','fit_ms','verify_ms','windows','solved','attempts','turns']
++def value(r,k,empty=np.nan):
++ x=r.get(k)
++ return float(x) if x is not None and x!='' else empty
++def arr(r,k,empty=np.nan):return np.array([value(v,k,empty) for v in r])
++def measure(y,k,func=np.mean):
++ x=arr(y,k);x=x[np.isfinite(x)]
++ if x.size:return func(x)
++ return None
++def metrics11(a):
++ m=arr(a,'ms')
++ n=len(a)
++ succ=arr(a,'success').astype(bool)
++ good=[x for x in a if int(x['success'])]
++ failed=[x for x in a if not int(x['success'])]
++ wrong=[x for x in a if int(x.get('wrong') or 0)]
++ assert not any(int(x['success']) for x in wrong)
++ audit=arr(a,'audit_ms',0.)
++ t=m+audit
++ result=dict(n=n,ok=int(succ.sum()),rate=succ.mean(),ms=m.mean(),p50=np.percentile(m,50),
++  p90=np.percentile(m,90),p95=np.percentile(m,95),p99=np.percentile(m,99),maximum=m.max(),
++  audit=audit.mean(),with_audit=t.mean(),audit_p95=np.percentile(t,95),strict_releases=int(succ.sum()),
++  success_ms=measure(good,'ms'),failure_ms=measure(failed,'ms'),audit_flags=len(wrong),
++  unresolved=sum('unresolved' in x['reason'] for x in a),timeout=sum(x['reason']=='timeout' for x in a),
++  endpoint=sum(x['reason'] in ('endpoint','fixed_join') for x in a),
++  result_witness=sum('witness' in x['reason'] or x['reason']=='overlap' for x in a),
++  dynamics=sum(x['reason'] in ('dynamics','dynamic') for x in a),
++  map_macro=np.mean([arr(g,'success').mean() for g in group(a,'dataset','map').values()]),
++  dataset_macro=np.mean([arr(g,'success').mean() for g in group(a,'dataset').values()]))
++ for r in ['timeout','unresolved','result_witness']:result[r+'_rate']=result[r]/n
++ for k in K:
++  if any(r.get(k,'')!='' for r in a):result[k]=sum(value(r,k,0) for r in a)/n
++ for k in Q:result[k]=measure(good,k)
++ for k in ['lower','clearance','upper']:
++  # MF10 baseline fields 'lower' and 'clearance' describe sampled points.
++  # Final area bounds in those rows are grid_lower and grid_upper.
++  if k=='upper':continue
++  field='grid_lower' if k=='lower' else 'grid_upper'
++  v=np.array([value(x,field,value(x,k)) for x in good])
++  if np.isfinite(v).any():
++   result[k]=np.nanmean(v);result['min_'+k]=np.nanmin(v)
++ if any('point_ok' in x and x['point_ok']!='' for x in a):
++  g=[x for x in a if value(x,'point_ok',0)>0]
++  result['passed_points']=len(g)
++  result['first_leak']=sum(value(x,'first_leak',int(x.get('grid_reason')=='witness')) for x in g)
++  result['first_leak_ratio']=result['first_leak']/max(1,len(g))
++  result['unique_leak']=sum(value(x,'point_leak',int(x.get('grid_reason')=='witness'))>0 for x in g)
++  result['unique_leak_ratio']=result['unique_leak']/max(1,len(g))
++  result['point_pass_events']=sum(value(x,'point_ok') for x in g)
++  result['leak_events']=sum(value(x,'point_leak',int(x.get('grid_reason')=='witness')) for x in g)
++ return result
++
++def cluster(a,b,reps=10000,seed=112027):
++ assert len(a)==len(b)>0
++ assert all((r['uid'],r['dataset'],r['map'])==(s['uid'],s['dataset'],s['map']) for r,s in zip(a,b))
++ code={}
++ ix=np.array([code.setdefault((v['dataset'],v['map']),len(code)) for v in a])
++ def sums(x):return np.bincount(ix,x,minlength=len(code))
++ n=len(code);rng=np.random.default_rng(seed)
++ y=arr(a,'success');x=arr(b,'success')
++ v=np.column_stack([sums(np.ones(len(x))),sums(y-x),sums(arr(a,'ms')),sums(arr(b,'ms')),
++                      sums(arr(a,'queries',0)),sums(arr(b,'queries',0))])
++ def score(t):
++  return np.column_stack((t[:,1]/t[:,0],(t[:,2]-t[:,3])/t[:,0],1-t[:,2]/t[:,3].clip(1.e-15),
++                           1-t[:,4]/t[:,5].clip(1.e-15)))
++ result=dict(clusters=n,reps=reps,seed=seed)
++ ans=score(v.sum(0,keepdims=True))[0]
++ if n>1:
++  buff=[]
++  for j in range(0,reps,200):
++   w=rng.integers(n,size=(min(200,reps-j),n))
++   buff.append(score(v[w].sum(1)))
++  lo,hi=np.percentile(np.vstack(buff),[2.5,97.5],axis=0)
++ else:lo=hi=[None]*4
++ for j,k in enumerate(['gain','delta_ms','time_reduction','query_reduction']):
++  result[k]=ans[j];result[k+'_lo']=lo[j];result[k+'_hi']=hi[j]
++ return result
++def paired(a,b,**kw):
++ ref={x['uid']:x for x in b}
++ assert len(a)==len(b)==len(ref)==len(set(x['uid'] for x in a))
++ a=sorted(a,key=lambda x:x['uid']);b=[ref[v['uid']] for v in a]
++ y=arr(a,'success');x=arr(b,'success')
++ win=int((y>x).sum());loss=int((y<x).sum())
++ rc=cluster(a,b,**kw)
++ p=binomtest(win,win+loss).pvalue if win+loss else 1.
++ common=np.flatnonzero((x==1)&(y==1))
++ labels=dict(n=len(a),method=a[0]['method'],ref=b[0]['method'],ok=int(y.sum()),ref_ok=int(x.sum()),win=win,loss=loss,tie=len(x)-win-loss,common=len(common),mcnemar_exact=p,**rc)
++ for k in ['ms','queries','length','jerk','duration','acc','speed','lateral','steps']:
++  if len(common):
++   aa=arr(a,k)[common];bb=arr(b,k)[common]
++   if np.isfinite(aa).all() and np.isfinite(bb).all():labels['common_'+k]=aa.mean();labels['common_ref_'+k]=bb.mean()
++ return labels
++def holm(rows):
++ p=0
++ for j,row in enumerate(sorted(rows,key=lambda r:r['mcnemar_exact'])):
++  p=max(p,(len(rows)-j)*row['mcnemar_exact'])
++  row['holm']=min(1,p)
++ return rows
++
++def load(tags):
++ out=[]
++ for t in tags:
++  v=read(OUT/(t+'.csv'))
++  if 'name' not in v[0]:
++   shapes={x['uid']:x['name'] for x in read(OUT/'frozen.csv')}
++   for x in v:x['name']=shapes[x['uid']]
++  if 'front' in v[0]:v=[x for x in v if x['front'] in ('direct','repair')]
++  out.extend(v)
++ return out
++def summaries(a,tag,detailed=True):
++ b=TABLES/tag
++ out=[]
++ for axes in [('method',),('method','dataset')]:
++  for keys,g in sorted(group(a,*axes).items()):
++   r=dict(dataset='all');r.update(dict(zip(axes,keys)));r.update(metrics11(g))
++   out.append(r)
++   if len(keys)==1:print(tag,*keys,r['ok'],r['n'],*[round(r[k],3) for k in ('ms','p95','audit','queries') if k in r])
++ write(b/'summary.csv',out)
++ if not detailed:return out
++ for axes in (('dataset','name','method'),('dataset','map','method'),('method','dataset','reason')):
++  table=[]
++  for keys,g in sorted(group(a,*axes).items()):
++   x=dict(zip(axes,keys))
++   x.update(n=len(g),ok=int(arr(g,'success').sum()),rate=arr(g,'success').mean(),ms=arr(g,'ms').mean(),p95=np.percentile(arr(g,'ms'),95),queries=measure(g,'queries'),steps=measure(g,'steps'),audit=measure(g,'audit_ms'))
++   table.append(x)
++  write(b/('by_'+('reason' if 'reason' in axes else axes[1])+'.csv'),table)
++ return out
++def contrasts(a,tag,refs,full=True):
++ out=[];delta=[]
++ for (ds,),part in [ (('all',),a)]+(list(group(a,'dataset').items()) if full else []):
++  data={k[0]:x for k,x in group(part,'method').items()}
++  block=[]
++  for m,r in refs:
++   if m==r or m not in data or r not in data:continue
++   block.append(dict(dataset=ds,**paired(data[m],data[r])))
++   if ds!='all':continue
++   ref={v['uid']:v for v in data[r]}
++   for v in data[m]:
++    base=ref[v['uid']]
++    delta.append(dict(uid=v['uid'],method=m,ref=r,dataset=v['dataset'],map=v['map'],delta=int(v['success'])-int(base['success']),
++     delta_ms=value(v,'ms')-value(base,'ms'),delta_queries=value(v,'queries')-value(base,'queries'),reason=v['reason'],reason_ref=base['reason']))
++  out+=holm(block)
++ write(TABLES/tag/'paired.csv',out)
++ write(TABLES/tag/'differences.csv',delta)
++ return out
++def frontier(rows,metrics=('ms','p95','audit_flags')):
++ # An observed tradeoff on one common population, not a statistical order.
++ best=[]
++ for r in rows:
++  def better(q):
++   return q['ok']>=r['ok'] and all(q[k]<=r[k] for k in metrics) and (q['ok']>r['ok'] or any(q[k]<r[k] for k in metrics))
++  if not any(better(q) for q in rows):best.append(r['method'])
++ return best
++def main(tag,tags=None):
++ sets={
++ 'original':['baseline','regression','extra_original'],
++ 'complete':['route_original','route_front'],
++ 'development':['dev_fast','dev_insert','dev_refine'],
++ }
++ if tags is None:tags=sets.get(tag,[tag])
++ data=load(tags)
++ allg=group(data,'method')
++ assert len({len(v) for v in allg.values()})==1
++ assert len(set((x['uid'],x['method']) for x in data))==len(data)
++ h=summaries(data,tag)
++ rows=[x for x in h if x['dataset']=='all']
++ dump(TABLES/tag/'frontier.json',dict(rate_mean_p95_audit=frontier(rows),rate_mean=frontier(rows,('ms',)),rate_with_audit=frontier(rows,('with_audit',))))
++ point=tag in ['eval_independent','eval_test','eval_shapes']
++ primary='fast_bandcoarse-2' if point else 'fast_base'
++ names=[k[0] for k in allg]
++ pairs=[(primary,r) for r in ('B2','B3','B5','C0','C5','C6')]+[('fast_policy1-'+str(k),'fast_bandcoarse-2') for k in [1101,1102,1103]]
++ pairs+=[('fast_bandcoarse-2','fast_base'),('fast_face','fast_base'),('fast_insert','fast_base'),('fast_bridge','fast_base'),('fast_bridge','fast_insert')]
++ pairs+=[('expand','locked'),('turn','still'),('still','halt'),('turn','halt'),('turn','expand')]
++ contrasts(data,tag,pairs,tag not in ['eval_shapes','eval_independent','eval_test'])
++if __name__=='__main__':
++ for tag in sys.argv[1:]:main(tag)

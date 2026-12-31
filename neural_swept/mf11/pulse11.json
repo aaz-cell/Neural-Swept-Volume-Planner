@@ -1,0 +1,8 @@
+{
+ "version":"11.135","seed":121350,
+ "hypothesis":"Some projected paths can satisfy the frozen total time after exact rest-to-rest cubic S-curves and visibility compression. Compare independently to time-minimized quintic edges on the same geometric polyline. Check whether a different equivalent time partition only resolves the legacy temporal bound.",
+ "source":"All lifted window seeds with a full independent spatial witness from 11.134 but failed original duration or verification. All .132 and .134 failures retained.",
+ "limits":[1.25,2.1,1.55,4.5],"ramp":0.20,"dilation":1.002,
+ "cap":60000,"horizon":30,"passes":2,"slices":[1,8,32],
+ "constraint":"Knot changes permitted strictly inside the block. Same raw angle at ends, zero PVA increments, same total duration and independent continuous area rechecks including archived geometry. Repartitioning must not change the curve. Offline feasibility only."
+}

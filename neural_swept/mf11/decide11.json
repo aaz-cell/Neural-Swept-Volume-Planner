@@ -1,0 +1,17 @@
+{
+ "version":"11.26",
+ "hypothesis":"After a second correction many surviving costly verification witnesses predict no solution in the remaining six steps. An optional stop returns only a rejection.",
+ "solver":"fast_bridge",
+ "oracle_split":"oracle",
+ "decision_after":[1,2,4,6],
+ "research_gate":"At least 15 percent of online time or 25 percent of pairs can be saved at zero loss by perfect choice on the independent procedural Oracle. No public tuning.",
+ "fixed_decision_step":2,
+ "development":"procedural pilot + oracle only",
+ "profiles":{"train":4800,"val":1800,"holdout":2400,"transfer":1200},
+ "seeds":[1101,1102,1103],
+ "primary":"net1101",
+ "alpha":0.01,
+ "validation_loss_budget":0.003,
+ "comparisons":["full","depth","rule","random","net1101","net1102","net1103"],
+ "claim":"one-sided early rejection cost versus full bridge, never acceptance or global impossibility. Report all gains and lost successes."
+}

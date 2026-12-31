@@ -1,0 +1,11 @@
+{
+ "version":"11.110",
+ "seed":121100,
+ "pilot":"Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
+ "timing":"The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
+ "cap":35,
+ "n":327,
+ "methods":["gate","gate_joint","base","base_joint"],
+ "contrasts":[["gate_joint","gate"],["base_joint","base"]],
+ "minimum":"Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects."
+}

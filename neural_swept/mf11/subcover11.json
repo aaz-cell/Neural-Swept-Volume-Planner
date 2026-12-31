@@ -1,0 +1,13 @@
+{
+ "version":"11.108",
+ "problem":"Can safe subtrees be skipped in the optimization-time first verifier without changing the first unresolved interval or true violation returned to the optimizer?",
+ "changes":"The x/y and directional certificates require the Bernstein leaf variation reserve. An inconclusive projection never supplies a witness. Retain native recursion order, complete body and all final checks. Extra broad-phase AABB inspections are counted separately. Full solid calls, including calls made to obtain a support direction, enter the normal query count.",
+ "comparators":["base","box","plane","gate","box_lift","plane_lift"],
+ "contrasts":[["box","base"],["plane","base"],["box_lift","gate"],["plane_lift","gate"]],
+ "dev_n":327,
+ "random_n":6000,
+ "dev_seed":121080,
+ "cap":35,
+ "decision":"First require all tested failed interval selectors and success statuses to agree off deadline. Then retain an option only if dev mean exact pair calls decrease without sacrificing strict successes or raising the total measured cost substantially. Preserve both variants as diagnostics. Test across frozen data once.",
+ "disclaimer":"Branch scheduling is a geometric guarantee in real arithmetic for the enclosure, not a proof of bit-identical code at numerical cutoffs. Depth and node limits are unchanged; fewer calls can leave more of the visit budget."
+}

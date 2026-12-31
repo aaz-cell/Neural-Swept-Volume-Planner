@@ -1,0 +1,10 @@
+{
+ "version":"11.99",
+ "labels":"Only MF10-dev was used to choose comparator configuration. Original and nondev are retrospective. Even-4 is a new endpoint and scale crossover on known bitmaps. No tuning or model choice on even-4.",
+ "decision":{"native":"smooth","stochastic":"draw","gradient":"wide"},
+ "deadline":35,
+ "seed":119912,
+ "methods":["smooth","draw","draw_1","draw_2","wide","base","gate"],
+ "comparisons":[["base","smooth"],["base","draw"],["base","wide"],["base","draw_1"],["base","draw_2"],["draw","smooth"],["gate","base"],["gate","draw"],["gate","wide"]],
+ "primary":"Same clamped support: base vs smooth, draw and wide. The stochastic algorithm keeps the task callback and uses the released ROS-Industrial STOMP code. draw_1, draw_2 are repeated seeds. gate is a separate higher degree-of-freedom extension."
+}

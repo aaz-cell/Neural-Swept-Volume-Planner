@@ -1,0 +1,515 @@
+--- a/adviser11.py
++++ b/adviser11.py
+@@ -97,7 +97,7 @@
+             for mode,values in cases.items():
+                 metrics=evaluate(values,choice,ix)
+                 hist=Counter(ARMS[x]for x in choice)
+-                reports.append(dict(tag=tag,n=count,rule=rule,price=cost,mode=mode,needed=goal,**metrics,**{m:hist[m]for m in ARMS}))
++                reports.append(dict(tag=tag,n=count,rule=rule,price=cost,mode=mode,needed=goal,**metrics,**{'choice_'+m:hist[m]for m in ARMS}))
+                 print(tag,mode,rule,cost,metrics["passed"],metrics["base"],round(metrics["drop_ms"],4),
+                       round(metrics["drop_queries"],4),flush=True)
+     if replica is None:
+--- /dev/null
++++ b/barrier11.json
+@@ -0,0 +1,9 @@
++{
++  "version":"11.113",
++  "use":"Can one certify the fixed Nav2 failures using short closed curves through occupied corners? This is a compact negative certificate, never a planner, solver input, geometric acceptance rule, or benchmark filter.",
++  "archive":{"turtlebot3_world.pgm":"0103b9dfaa3b79592af71cc35d64f69cfbd3565d173160820ad8ef56cd27b3fc","turtlebot3_world.yaml":"b8ae812072966350f38966a3fdfb6a44f252ac2ce30b0f73b654ab31ad7a0de4","points.csv":"7dc4558bfd6d4ffd54541d42bb9503b3dea87a6f8f849701492c67992e60c677"},
++  "footprint":[[0.3,0.0],[0.277164,0.114805],[0.212132,0.212132],[0.114805,0.277164],[0.0,0.3],[-0.114805,0.277164],[-0.212132,0.212132],[-0.277164,0.114805],[-0.3,0.0],[-0.277164,-0.114805],[-0.212132,-0.212132],[-0.114805,-0.277164],[0.0,-0.3],[0.114805,-0.277164],[0.212132,-0.212132],[0.277164,-0.114805]],
++  "radius_lower_nanometres":294235610,
++  "edge_cells":15,
++  "proof":"If a position path avoids an occupied chain, the winding number of the closed chain is constant on that path. Each chain lies inside the forbidden disc offset, even for an arbitrary yaw. Test paths in the plane with fixed ends. No raster of permitted positions is needed."
++}
+--- a/barrier11.py
++++ b/barrier11.py
+@@ -1,86 +1,116 @@
+-"""Negative certificates for untraversable whole-cell portals and route endpoints.
+-This standalone screen never supplies a positive certificate.
++"""Stdlib-only certificate checker for the frozen MF10 Nav2 obstruction.
++
++Inputs are the upstream PGM/YAML and the repository's historical points.csv.
++No generated occupancy file, component map or collision code is consumed.
++Reject malformed certificates even with python -O.
+ """
+-from feasibility11 import *
+-from solid11 import Solid
+-from functools import lru_cache
+-from route11 import prepare
++import argparse
++import csv
++from fractions import Fraction as F
++import hashlib
++import io
++import json
++from pathlib import Path
+ 
+-@lru_cache(None)
+-def cross_bound(name,r=1.,ny=48,nt=240):
+- # Two occupied r x r cells flanking one vacant cell at (3,3).
+- # Enumerate the continuous transversal segment *and* all orientations.
+- # The maximum of set distance is bounded even in penetration: use the
+- # unsigned solid distance 0 there, never a negative escape cost.
+- b=partition(name)[0]
+- if not Polygon(b).contains(Point(0.,0.)):return np.inf,None,None,None
+- a=np.zeros((7,7),bool);a[2,3]=a[4,3]=True
+- g=Grid(a,r).setup()
+- y,t=np.meshgrid(3*r+(np.arange(ny)+.5)*r/ny,2*np.pi*np.arange(nt)/nt)
+- q=np.c_[np.full(t.size,3.5*r),y.ravel(),t.ravel()]
+- d=g.distances(b,q)
+- direct=Solid(b,g).query(q,2*r)[:,0].clip(min=0)
+- assert abs(d-direct).max()<1.e-8
+- slack=.5*r/ny + np.linalg.norm(b,axis=1).max()*np.pi/nt + 1.e-8
+- return d.max()+slack,d.max(),slack,q[np.argmax(d)].tolist()
+ 
+-def split_graph(g):
+- # Encode each cell by its negative half, central line and positive half.
+- # A blocked central line cuts the two halves apart. At an occupied wall no
+- # path through an open corner is possible with strictly positive clearance.
+- a=np.pad(g.a,1,constant_values=True)
+- across=a[:-2,1:-1]&a[2:,1:-1]&~g.a
+- up=a[1:-1,:-2]&a[1:-1,2:]&~g.a
+- b=(~g.a).repeat(3,0).repeat(3,1)
+- b[:,1::3]&=~across.repeat(3,0)
+- b[1::3,:]&=~up.repeat(3,1)
+- lab,n=label(b)
+- def part(q):
+-  x=g.local(q[:,:2])[:,::-1]/g.r
+-  i=np.floor(x).astype(int)
+-  j=3*i+np.sign(x-i-.5).astype(int)+1
+-  if (j<0).any() or (j>=lab.shape).any():raise ValueError('outside')
+-  ans=lab[tuple(j.T)]
+-  assert (ans>0).all(),(x,j)
+-  return ans
+- return part,int(across.sum()+up.sum()),n
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++HEADER=b'P5\n# CREATOR: Map_generator.cpp 0.050 m/pix\n384 384\n255\n'
++W=384
++PITCH=F(0.05)
++RADIUS=F(SPEC["radius_lower_nanometres"],10**9)
++E=SPEC["edge_cells"]
+ 
+-def review():
+- cases=[];checks=[]
+- for name in sorted({j[2] for j in old.spec()}):
+-  if name=='jackal':continue
+-  upper,d,e,pose=cross_bound(name)
+-  checks.append(dict(name=name,upper=upper,sample=d,error=e,pose=pose,blocked=int(upper<SAFE)))
+-  print(checks[-1])
+- write(OUT/'portal_bounds.csv',checks)
+- for j in old.spec():
+-  ds,f,name=j
+-  if ds=='barn' or (ds!='nav' and cross_bound(name)[0]>=SAFE):continue
+-  g,tasks=prepare(j)
+-  if ds=='nav':comp,_,n,k=optimistic(g,partition(name)[0],8)
+-  else:
+-   assert g.r==1. and not g.discs
+-   comp,k,n=split_graph(g)
+-  for (m,sc),task in zip(original(j),tasks):
+-   if m['front'] not in ('repair','direct'):continue
+-   assert task[0]==m['id']
+-   q=g.world(np.asarray(task[1:3]))
+-   a,b=comp(q)
+-   pair=dict(uid=key(m),dataset=ds,map=f,name=name,num_cuts=k,components=n,start=a,goal=b,blocked=int(a!=b),repair=int(sc is not None))
+-   if sc is not None:
+-    _,z,_,_=sc
+-    if g.distances(partition(name)[0],z[[0,-1]]).min()>=SAFE:
+-     a1,b1=comp(z[[0,-1]])
+-     pair.update(local_blocked=int(a1!=b1),local_start=a1,local_end=b1)
+-    else:pair.update(local_endpoint=1)
+-   cases.append(pair)
+- for d,g in group(cases,'dataset').items():print(d,len(g),sum(v['blocked'] for v in g),sum(v.get('local_blocked',0) for v in g))
+- write(OUT/'route_topology.csv',cases)
+- for tag,field in [('route_front','blocked'),('route_original','blocked'),('regression','local_blocked'),('extra_original','local_blocked')]:
+-  f=OUT/(tag+'.csv')
+-  if not f.exists():continue
+-  banned={x['uid'] for x in cases if x.get(field)}
+-  positive={x['uid'] for x in read(f) if x['success']=='1'}
+-  assert not positive&banned,(tag,positive&banned)
+- print('No certificate conflicts with observed successes.')
+-if __name__=='__main__':review()
++
++def require(condition,msg):
++    if not condition:raise ValueError(msg)
++
++
++def verified(path):
++    content=path.read_bytes()
++    require(hashlib.sha256(content).hexdigest()==SPEC['archive'][path.name],path.name+' SHA256')
++    return content
++
++
++def tasks(raw,index):
++    # Fixed bytes for YAML with negate 0, free threshold 0.196 and 5cm pitch.
++    yml=verified(raw/'turtlebot3_world.yaml').decode()
++    for spec in ['free_thresh: 0.196','negate: 0','resolution: 0.050000','origin: [-10.000000, -10.000000, 0.000000]']:
++        require(spec in yml.splitlines(),spec)
++    data=verified(raw/'turtlebot3_world.pgm')
++    require(data.startswith(HEADER) and len(data)==len(HEADER)+W*W,'Nav2 PGM')
++    a=data[len(HEADER):]
++    # p>=0.196 includes all unknown cells, occupancy, and the entire closed cell.
++    filled={(i%W,W-1-i//W)for i,v in enumerate(a)if (255-v)*1000>=196*255}
++    def read_cell(field):
++        y,x=map(int,field.strip('[]').split())
++        require(0<=y<W and 0<=x<W,'end outside grid')
++        return x,W-1-y
++    records=list(csv.DictReader(io.StringIO(verified(index).decode())))
++    pairs=[(int(t['id']),read_cell(t['src']),read_cell(t['dst']))for t in records[::6]]
++    require(len(records)==300 and [i for i,x,y in pairs]==list(range(50)),'task IDs')
++    require(len(filled)==139553,'occupancy mismatch')
++    return filled,pairs
++
++
++def radius():
++    """The exact binary64 polygon contains the closed disc at its origin."""
++    p=[tuple(map(F,x)) for x in SPEC['footprint']]
++    for a,b in zip(p,p[1:]+p[:1]):
++        dx,dy=b[0]-a[0],b[1]-a[1]
++        distance_num=a[0]*b[1]-a[1]*b[0]
++        require(distance_num>0 and distance_num**2>=RADIUS**2*(dx**2+dy**2),'radius')
++        require(all(dx*(t-a[1])-dy*(s-a[0])>=0 for s,t in p),'convex polygon')
++    require(0<RADIUS and E*PITCH/2-RADIUS<F(80765,10**6)<F(9,100),'insufficient gap')
++
++
++def winding(ring,cell):
++    # Twice the cell-centre coordinates are odd. Vertices have even coordinates.
++    # An endpoint on an edge would need a separate proof. Reject that case.
++    x,y=2*cell[0]+1,2*cell[1]+1
++    total=0
++    for (a,b),(c,d) in zip(ring,ring[1:]+ring[:1]):
++        det=(c-a)*(y-2*b)-(d-b)*(x-2*a)
++        if min(2*b,2*d)<y<max(2*b,2*d):
++            require(det!=0,'endpoint on barrier')
++            if b<d and det>0:total+=1
++            if b>d and det<0:total-=1
++    return total
++
++
++def verify(filled,pairs,rings,*,emit=True):
++    radius()
++    require(type(rings)is list and 1<=len(rings)<=100,'missing barrier')
++    covered={}
++    info=[]
++    for i,v in enumerate(rings):
++        require(type(v)is list and 3<=len(v)<2000,'bad vertex count')
++        require(all(type(p)is list and len(p)==2 and all(type(x)is int and 0<=x<=W for x in p)for p in v),'invalid corner')
++        for (a,b),(c,d)in zip(v,v[1:]+v[:1]):
++            require(any((a+u,b+w) in filled for u in (-1,0) for w in (-1,0)),'not occupied')
++            require(0<(c-a)**2+(d-b)**2<=E**2,'chord too long or zero')
++        sep=0
++        for j,p,q in pairs:
++            first,second=winding(v,p),winding(v,q)
++            if first!=second:
++                sep+=1
++                covered.setdefault(j,[]).append((i,first,second))
++        require(sep>0,'unused chain')
++        info.append(dict(id=i,vertices=len(v),separated=sep))
++    require(set(covered)=={j for j,_,_ in pairs},'missing separation')
++    # Endpoints may be displaced by 1e-7 m in each coordinate. The rational
++    # gap of an odd-half-grid centre to a nonincident segment is at least
++    # PITCH/(2E), either by integer determinant or via the nearest endpoint.
++    require(2*F(1,10**7)<PITCH/(2*E),'roundoff at endpoints')
++    if emit:
++        print(json.dumps(dict(chains=info,tasks=len(covered),
++              clearance_upper_mm=80.765,required_mm=90),sort_keys=True))
++    return covered
++
++
++if __name__=='__main__':
++    arg=argparse.ArgumentParser(description=__doc__)
++    arg.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    arg.add_argument('--table',type=Path,default=Path('results/mf10/points.csv'))
++    arg.add_argument('--proof',type=Path,default=Path(__file__).with_name('rings11.json'))
++    args=arg.parse_args()
++    verify(*tasks(args.raw,args.table),json.loads(args.proof.read_text()))
+--- /dev/null
++++ b/barrier_plot11.py
+@@ -0,0 +1,105 @@
++"""Draw the three independently checked Nav2 barriers. No planner inputs."""
++from pathlib import Path
++import argparse
++import csv
++import json
++import os
++
++import matplotlib
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++from matplotlib.patches import Circle
++from matplotlib.colors import ListedColormap
++import numpy as np
++
++from barrier11 import tasks,verify,winding,W,PITCH,RADIUS,E
++
++def draw(raw,table,dest):
++    filled,pairs=tasks(raw,table)
++    rings=json.loads(Path(__file__).with_name("rings11.json").read_text())
++    covered=verify(filled,pairs,rings)
++    colors=["#00796f","#be461a","#2f55a4"]
++    d="#132a3a"
++    plt.rcParams.update({"font.size":10,"text.color":d,"axes.labelcolor":d,
++                         "axes.spines.top":False,"axes.spines.right":False,
++                         "pdf.fonttype":42,"svg.fonttype":"none"})
++    fig=plt.figure(figsize=(10,5.3))
++    ax=fig.add_axes([.055,.095,.43,.815])
++    raster=np.zeros((W,W))
++    for x,y in filled:raster[y,x]=1
++    ax.imshow(raster,extent=(0,W,0,W),origin='lower',interpolation='none',
++              cmap=ListedColormap(["#ffffff","#cbd5dc"]))
++    ax.set(xlim=(138,257),ylim=(141,260))
++    ticks=[140,160,180,200,220,240]
++    vals=[str(round(float(PITCH)*c-10))for c in ticks]
++    ax.set_xticks(ticks[1:],vals[1:])
++    ax.set_yticks(ticks[1:],vals[1:])
++    ax.set_xlabel("x (m)")
++    ax.set_ylabel("y (m)",labelpad=-2)
++    ax.set_title("A   Occupied cells and forbidden chains",loc="left",weight="bold",pad=11,fontsize=12)
++    for i,r in enumerate(rings):
++        pts=np.array(r+[r[0]])
++        ax.plot(*pts.T,marker="o",ms=4,linewidth=2,color=colors[i],alpha=.96)
++        location=np.mean(r,axis=0)
++        ax.text(*location,str(i+1),ha='center',va='center',color=colors[i],size=16,weight='bold',
++                bbox={"fc":"white","lw":0,"pad":1})
++    j,a,b=pairs[0]
++    for pos,tag in zip([a,b],["S","G"]):
++        x,y=np.array(pos)+.5
++        ax.scatter(x,y,marker="*",s=150,color=d,zorder=5,edgecolor="white")
++        ax.annotate(tag,(x,y),xytext=(-11,4),textcoords="offset points",color=d,weight="bold",fontsize=11)
++    ax.text(.50,.034,"S, G    query 0",ha="center",transform=ax.transAxes,fontsize=9)
++    ax=fig.add_axes([.545,.505,.43,.394])
++    ax.set_title("B   Why crossing violates the 90 mm margin",loc="left",weight="bold",fontsize=12,pad=13)
++    longest=max(sum((x-y)**2 for x,y in zip(a,b)) for r in rings for a,b in zip(r,r[1:]+r[:1]))
++    assert longest==E**2
++    h=float(PITCH)*E/2
++    radius=float(RADIUS)
++    ax.set(xlim=(-.614,.614),ylim=(-.292,.31),aspect='equal')
++    ax.add_patch(Circle((0,0),radius,ec=colors[0],lw=1.3,fc="#ddf0ea"))
++    ax.plot([-h,h],[0,0],lw=1,color=d,ls='--')
++    ax.scatter([-h,h],[0,0],marker="s",s=48,color=colors[1])
++    ax.scatter([0],[0],marker="+",s=60,color=d)
++    for x in [-h,h]:
++        ax.text(x,.044,"corner",ha="center",fontsize=9)
++    ax.annotate("gap\n< 80.765 mm",xy=((radius+h)/2,0),xytext=(.432,-.19),fontsize=9,color=colors[1],ha="center",arrowprops=dict(arrowstyle="->",color=colors[1]))
++    ax.text(0,.126,"inscribed disc",ha="center",color=colors[0],weight="bold")
++    ax.text(0,-.093,"r ≥ 294.2356 mm",ha="center",fontsize=9)
++    ax.text(0,-.214,"at midpoint",ha="center",fontsize=8)
++    ax.annotate("",xy=(-h,.236),xytext=(h,.236),arrowprops=dict(arrowstyle="<->",color=d))
++    ax.text(0,.24,"750 mm",ha="center",va="center",bbox=dict(fc="white",lw=0,pad=1.6),fontsize=9)
++    ax.axis('off')
++    ax=fig.add_axes([.56,.182,.40,.182])
++    ax.set_title("C   Endpoint winding numbers differ",loc="left",weight="bold",fontsize=12,pad=13)
++    ax.set_facecolor("#eef1f4")
++    out=[]
++    for k,r in enumerate(rings):
++        n=0
++        for j,p,q in pairs:
++            a,b=winding(r,p),winding(r,q)
++            out.append(dict(query=j,chain=k+1,start=a,goal=b,separated=int(a!=b)))
++            if a!=b:
++                n+=1
++                ax.fill_between([j,j+.9],k+.08,k+.92,color=colors[k],lw=0)
++        ax.text(50.7,k+.5,str(n),ha='left',va='center',color=colors[k],weight='bold')
++    ax.set(xlim=(0,50),ylim=(3,0))
++    ax.set_yticks([.5,1.5,2.5],["1","2","3"])
++    ax.set_xticks([i+.45 for i in [0,10,20,30,40,49]],[0,10,20,30,40,49])
++    ax.set_xlabel(f"Query ID    /    {len(covered)} of 50 separated by at least one chain",labelpad=6)
++    ax.tick_params(which='both',length=0)
++    for spine in ax.spines.values():spine.set_visible(False)
++    dest.mkdir(parents=True,exist_ok=True)
++    for ext in ['svg','pdf','png']:fig.savefig(dest/('18_barrier.'+ext),dpi=300)
++    with (dest/'18_barrier.csv').open('w') as f:
++        w=csv.DictWriter(f,fieldnames=out[0])
++        w.writeheader()
++        w.writerows(out)
++    plt.close(fig)
++
++if __name__=='__main__':
++    ap=argparse.ArgumentParser(description=__doc__)
++    ap.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    ap.add_argument('--table',type=Path,default=Path('results/mf10/points.csv'))
++    ap.add_argument('--dest',type=Path,default=Path(os.environ.get("MF11_OUT","results/mf11"))/'figures')
++    args=ap.parse_args()
++    draw(args.raw,args.table,args.dest)
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,6 +45,7 @@
+         files.extend((o/folder).rglob("*.*"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
++                "jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -1,5 +1,9 @@
+ # Sourced after the native checks. Each step and its internal shards resume independently.
+ stage_data() {
++ local navinputs=(--raw "$MF10_DATA" --table "$MF11_INDEX/points.csv")
++ pinned nav_winding "$F/rings_search11.py" "${navinputs[@]}" --bind
++ pinned nav_replay -I "$F/barrier11.py" "${navinputs[@]}"
++ pinned nav_plot "$F/barrier_plot11.py" "${navinputs[@]}"
+  run_one source_ros "$P" -u "$F/slam_source11.py"
+  run_one prepare_ros "$P" -u "$F/slam11.py"
+  run_one confirm "$P" -u "$F/confirm11.py" confirm scale barnshape
+--- a/reader11.py
++++ b/reader11.py
+@@ -175,6 +175,11 @@
+         if (out/"uniform_chords.csv").is_file():
+             blocks.append(("uniform_chords","复测  ·  减少凸包分配","gate B2",3050,
+                            GATE+" · 后缀 _points 是多点凸包对照，所有方法都验证整块区域"))
++        for ending,label,n in (("original","首窗",3050),("even4","同图新查询",1496),("ros2","实测来源地图",169)):
++            tag="jointcover_"+ending
++            if (out/(tag+".csv")).is_file():
++                blocks.append((tag,label+"  ·  合并独立谓词覆盖","gate_joint gate",n,
++                               GATE+" · _joint 合并两次时间遍历。原独立谓词与归档否决仍完整重放"))
+         for ending,label,n in (("original","原始窗口",3050),("even4","新查询与分辨率",1496)):
+             if (out/("subcover_"+ending+".csv")).is_file():
+                 blocks.append(("subcover_"+ending,label+"  ·  判定余量","plane_lift gate",n,
+--- /dev/null
++++ b/rings11.json
+@@ -0,0 +1 @@
++[[[178,247],[173,240],[178,226],[182,220],[197,220],[205,221],[220,221],[224,225],[229,239],[219,250],[204,250],[189,250]],[[147,194],[153,182],[160,169],[172,161],[177,175],[177,182],[177,197],[177,204],[177,219],[178,226],[173,240],[161,231],[153,219],[146,206]],[[222,174],[220,181],[220,196],[221,203],[221,218],[224,225],[229,239],[239,233],[246,220],[250,206],[250,191],[245,177],[238,164],[227,160]]]
+--- /dev/null
++++ b/rings_search11.py
+@@ -0,0 +1,140 @@
++"""Find occupied-corner cycles, not shortest paths for the robot.
++
++The cycle-space search uses only integers and standard-library collections.
++The supplementary binding check compares the archived MF10 input scenes.
++"""
++from __future__ import annotations
++from collections import deque
++from pathlib import Path
++import argparse
++import json
++from barrier11 import E,W,SPEC,PITCH,F,require,tasks,verify
++
++
++def search(filled,pairs):
++    # Retain mixed corners only. This restriction can miss a certificate
++    # but cannot make an invalid certificate pass barrier11.py.
++    sites=set()
++    for u in range(1,W):
++        for v in range(1,W):
++            n=sum((u+x,v+y)in filled for x in [-1,0]for y in [-1,0])
++            if 0<n<4:sites.add((u,v))
++    sites=sorted(sites)
++    bits={}
++    for j,p,q in pairs:
++        bits[p]=bits.get(p,0)^(1<<j)
++        bits[q]=bits.get(q,0)^(1<<j)
++    edges=[]
++    access=[[]for _ in sites]
++    # Parity crossed by an x-positive horizontal ray from either endpoint.
++    for v,(x,y)in enumerate(sites):
++        for u in range(v+1,len(sites)):
++            a,b=sites[u]
++            if a-x>E:break
++            k=(a-x)**2+(b-y)**2
++            if k>E**2:continue
++            flips=0
++            for (i,j),value in bits.items():
++                if min(y,b)<=j<max(y,b):
++                    cross=(2*x-2*i-1)*(b-y)+(a-x)*(2*j+1-2*y)
++                    if cross==0:break
++                    if (cross>0)==(b>y):flips^=value
++            else:
++                edges.append((v,u,flips))
++                access[v].append((u,flips))
++                access[u].append((v,flips))
++    # One cycle basis per shortest-hop spanning forest. Choosing several
++    # deterministic roots only reduces the size of the output certificates.
++    shortest={}
++    for start in range(0,len(sites),max(1,len(sites)//32)):
++        seen={}
++        for root in [start]+list(range(len(sites))):
++            if root in seen:continue
++            seen[root]=([root],0)
++            queue=deque([root])
++            while queue:
++                cur=queue.popleft()
++                chain,parity=seen[cur]
++                for other,label in access[cur]:
++                    if other in seen:continue
++                    seen[other]=(chain+[other],parity^label)
++                    queue.append(other)
++        for i,j,label in edges:
++            left,a=seen[i]
++            right,b=seen[j]
++            sep=a^b^label
++            if not sep:continue
++            p=1
++            while p<min(len(left),len(right)) and left[p]==right[p]:p+=1
++            ring=left[p-1:]+right[p:][::-1]
++            if sep not in shortest or len(ring)<len(shortest[sep]):shortest[sep]=ring
++    need=sum(1<<k for k,_,_ in pairs)
++    out=[]
++    while need:
++        options=[k for k in shortest if k&need]
++        if not options:raise ValueError(('no barrier for',hex(need)))
++        k=min(options,key=lambda m:(F(len(shortest[m]),(need&m).bit_count()),len(shortest[m]),m))
++        need &= ~k
++        out.append([list(sites[v])for v in shortest[k]])
++    print('vertices',len(sites),'candidate edges',len(edges),'distinct masks',len(shortest))
++    return out
++
++
++def associate(filled,pairs):
++    import numpy as np
++    from protocol import load,partition,key,OUT,read,write
++    g,items=load(('nav',0,'circle'))
++    require(set((int(x),int(y))for y,x in np.argwhere(g.a))==filled,'raster')
++    require(F(g.r)==PITCH and list(g.origin)==[-10.,-10.,0.] and not g.discs,'grid')
++    require(np.array_equal(partition('circle')[0],SPEC['footprint']),'outline')
++    manifest={d['uid']:d for d in read(OUT/'frozen.csv')if d['dataset']=='nav'}
++    evidence=[]
++    require(len(manifest)==len(items)==len(pairs),'wrong number of Nav2 tasks')
++    for (j,p,q),(m,sc)in zip(pairs,items):
++        uid=key(m)
++        require(uid=='nav.0.'+str(j) and sc[0]=='circle','association')
++        raw=manifest[uid]
++        XY=np.array([p,q])
++        require(np.array_equal(XY[:,::-1],np.array([json.loads(raw[k])for k in ('src','dst')])),'endpoints')
++        leaf=g.world(XY[:,::-1])
++        from hashlib import sha256
++        require(raw['init_sha']==sha256(sc[0].encode()+b''.join(x.tobytes()for x in sc[1:])).hexdigest(),'input hash')
++        ends=sc[1][[0,-1],:2]
++        err=max(abs((F(int(i))+F(1,2))*PITCH-10-F(x))
++                for point,window,route in zip(XY,ends,leaf)
++                for coords in (window,route)
++                for i,x in zip(point,coords))
++        require(err<F(1,10**7),'unbound end')
++        evidence.append(dict(uid=uid,initial=raw['init_sha'],max_error=float(err)))
++    write(OUT/'tables'/'barrier_inputs.csv',evidence)
++
++
++if __name__=='__main__':
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    parser.add_argument('--table',type=Path,default=Path('results/mf10/points.csv'))
++    parser.add_argument('--proof',type=Path,default=Path(__file__).with_name('rings11.json'))
++    parser.add_argument('--bind',action='store_true')
++    args=parser.parse_args()
++    f,p=tasks(args.raw,args.table)
++    rings=search(f,p)
++    covered=verify(f,p,rings)
++    if args.proof.exists():
++        require(json.loads(args.proof.read_text())==rings,'the saved rings differ')
++    else:
++        with args.proof.open('x') as target:
++            json.dump(rings,target,separators=(',',':'))
++            target.write('\n')
++    # Destructive mutations in memory only must fail validation.
++    for invalid in ([], [[[0,0],[1,0],[0,1]]], [[[0,0],[1,0],[W,W]]],
++                    [[[0,0],[0,0],[1,0]]],[[[1.3,1],[2,2],[2,1]]]):
++        try:verify(f,p,invalid,emit=False)
++        except ValueError:continue
++        else:raise AssertionError('vacuous proof accepted')
++    for i in range(len(rings)):
++        require(any(len(labels)==1 and labels[0][0]==i for labels in covered.values()),'redundant ring')
++    if args.bind:
++        associate(f,p)
++        from protocol import OUT,write
++        write(OUT/'tables'/'barrier_winding.csv',[dict(uid='nav.0.'+str(j),chain=k,start=a,end=b)
++              for j,values in sorted(covered.items())for k,a,b in values])

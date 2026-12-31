@@ -1,0 +1,436 @@
+--- a/bracket11.py
++++ b/bracket11.py
+@@ -75,6 +75,10 @@
+ 
+ def execute(g,task,name,which='bracket',cap=500.,record=None):
+  start=now()
++ # Original A* marks one-pose routes no_path. Retain all such requests as
++ # frontend failures for both arms. Do not award an unplanned success.
++ if np.array_equal(task[1],task[2]):
++  return dict(ms=ms(start),reason='zero_length',queries=0,success=0,wrong=0,audit_ms=0.)
+  f=C['frontends'] if which=='bracket' else ['turn']
+  R=float(np.linalg.norm(partition(name)[0],axis=1).max())
+  seen={}
+@@ -143,6 +147,8 @@
+    blob=io.BytesIO();np.savez_compressed(blob,**rec);atomic(arrays,blob.getvalue());write(dest,part)
+   rows.extend(read(dest))
+   if i%10==0 or i>=300:print(i,len(rows),flush=True)
++ for item in rows:
++  if item['reason']=='zero_length':item['queries']=0
+  write(OUT/(tag+'.csv'),rows)
+  summary([x for x in rows if x['front']!='endpoint'])
+ if __name__=='__main__':
+--- /dev/null
++++ b/bracket_audit11.py
+@@ -0,0 +1,90 @@
++"""Audit the finite benchmark bracket using independent implementations.
++Never called in a planner. Swapping an unresolved for a negative is forbidden.
++"""
++from bracket11 import *
++from residual11 import negative
++from portal11 import screen
++from feasibility11 import optimistic
++from atlas11 import Atlas
++import outer11 as outer
++
++def nav():
++ j=('nav',0,'circle')
++ g,tasks=prepare(j)
++ b=partition('circle')[0];s=Solid(b,g)
++ comp,r,n,_=optimistic(g,b,16)
++ rows=[]
++ for (m,sc),task in zip(original(j),tasks):
++  ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
++  code,v=screen(s,ep)
++  start,end=comp(ep)
++  rows.append(dict(uid=key(m),reach_a=start,reach_b=end,components=n,**v))
++  assert start!=end and code==0 and abs(v['ball']-r)<1.e-8
++ write(OUT/'portal_nav_route.csv',rows)
++ return {x['uid']for x in rows}
++
++def verify():
++ rows=read(OUT/'joint_original.csv')
++ neg=negative(False)
++ alt=nav()
++ open_set={r['uid']for r in read(OUT/'outer_independent.csv')if r['route']=='1'}
++ for tag in ['wall','refine']:
++  base=read(OUT/f'outer_{tag}.csv')
++  assert alt|{r['uid']for r in base if r['route']=='1'}==neg
++  other={r['uid']for r in read(OUT/'portal_nav.csv')if r['portal_code']=='0'}
++  bad={r['uid']for r in read(OUT/'frozen.csv')if r['endpoint_bad']=='1'}
++  assert other|bad|{r['uid']for r in base if r['local']=='1'}==negative(True)
++ expected={r['uid'] for r in read(OUT/'frozen.csv')if r['front']!='endpoint'}
++ results={r['uid']:r for r in rows if r['front']!='endpoint'}
++ assert set(results)==expected and len(rows)==len({x['uid']for x in rows})==3850
++ replay={r['uid']:r for r in read(OUT/'interval_original.csv')}
++ assert not set(replay)&neg
++ out=[]
++ for uid,r in results.items():
++  label='unknown'
++  item={k:r[k]for k in ['dataset','map','name','ms','uid','selected','reason','front','coef_sha','success','lower','audit_ms','jerk','duration','length']}
++  if uid in replay:
++   q=replay[uid]
++   assert q['sha']==r['coef_sha'] and q['code']=='proved' and float(q['lower'])>=SAFE
++   assert r['success']=='1' and float(r['ms'])<=500 and float(r['lower'])>=SAFE and not int(r['wrong'])
++   label='verified'
++   item.update(third_ms=q['ms'],third_lower=q['lower'],dynamic_upper=q['upper_dynamic'])
++  if uid in neg:
++   assert r['success']=='0'
++   label='nav_ball' if uid in alt else 'cspace'
++   if uid not in alt:item['also_open']=int(uid in open_set)
++  item['certificate']=label
++  out.append(item)
++ assert len(out)==3295
++ write(OUT/'bracket_audit.csv',out)
++ print('certificate evidence',collections.Counter(x['certificate']for x in out))
++ print('timings including both replays',np.percentile([float(r['ms'])+float(r['audit_ms'])+float(r.get('third_ms',0))for r in out],[50,90,95,99]))
++ print('mean',np.mean([float(r['ms'])+float(r['audit_ms'])+float(r.get('third_ms',0))for r in out]))
++
++def replicate():
++ outer.MODE='wall'
++ unknown={x['uid'] for x in read(OUT/'joint_unseen.csv') if x['method']=='bracket'and x['front']!='endpoint'and x['reason']=='front'}
++ keep=[j for j in heldout()if any(u.startswith(j[0]+'.'+j[1]+'.') and u.endswith('.'+j[2])for u in unknown)]
++ rows=[]
++ for n in sorted({j[2]for j in keep}):
++  f,k=48,256
++  A=Atlas(n,f,k)
++  code,mark,guard=outer.voxel_codes(n,f,k)
++  for j in keep:
++   if j[2]!=n:continue
++   g,t=load_new(j);group={}
++   for (m,_),task in zip(cache(j),t):
++    if m['uid'] not in unknown:continue
++    for i,p in enumerate(g.world(np.array(task[1:3]))):group[m['uid'],i]=np.r_[p,g.origin[2]]
++   classify,meta=A.solve(g)
++   gr,cost=outer.graph(g,code,mark,group)
++   for uid in sorted({a for a,b in group}):
++    x,y=classify(np.stack([group[uid,0],group[uid,1]]))
++    u,v=gr[uid,0],gr[uid,1]
++    rows.append(dict(uid=uid,name=n,map=j[1],a=x,b=y,geos_a=u,geos_b=v,guard=guard,margin=A.pad,
++                     disconnected=int(x!=y and u!=v),**cost))
++   print(j,len(rows),sum(z['disconnected']for z in rows),flush=True)
++ assert {x['uid'] for x in rows}==unknown
++ write(OUT/'unseen_audit.csv',rows)
++if __name__=='__main__':
++ for which in sys.argv[1:] or ['verify','replicate']:globals()[which]()
+--- /dev/null
++++ b/extra11.sh
+@@ -0,0 +1,10 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++for study in full short; do
++ cap=500
++ if [[ "$study" == short ]];then cap=100;fi
++ tag="raster_$study"
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "${MF11_CPU:-8}" "$P" -u "$F/raster11.py" "$tag" "$cap" turn raster port fine16 >> "$O/logs/$tag.log" 2>&1
++done
+--- /dev/null
++++ b/outer11.py
+@@ -0,0 +1,154 @@
++"""Independent check of the negative side of the route bracket.
++
++No C++ distances, no Atlas instance or component cache. A half-bin angular
++phase, GEOS, a larger adjacency and different ordered cell patterns are used.
++The graph intentionally admits contacts at edges and corners. Only different
++connected-component labels are evidence.
++"""
++from protocol import *
++from scipy.ndimage import label
++from scipy.sparse import coo_matrix
++from scipy.sparse.csgraph import connected_components
++from route11 import prepare
++import shapely as sh
++
++MODE=os.getenv("MF11_OUTER","open")
++assert MODE in ("open","wall","refine")
++DIR=[(r,c) for c in [1,0,-1] for r in [-1,0,1]if c or r]
++def unify(n,u,v):
++ if len(u)==0:return np.arange(n,dtype=np.int64)
++ # Explicit graph on components. The values simply denote edges.
++ return connected_components(coo_matrix((np.ones(len(u),bool),(u,v)),shape=(n,n)),directed=False)[1]
++def proximity(x,y,dyaw=True):
++ # Index 0 traverses the edge, index 1 is yaw (periodic).
++ pairs=set()
++ for k in [-1,0,1]:
++  b=np.roll(y,k,axis=1) if dyaw else np.pad(y,((0,0),(1,1)))[:,1+k:1+k+y.shape[1]]
++  for j in [-1,0,1]:
++   a=x[max(0,-j):len(x)-max(0,j)]
++   c=b[max(0,j):len(x)-max(0,-j)]
++   keep=(a!=0)&(c!=0)
++   if keep.any():
++    code=a[keep].astype('int64')*(1<<32)+c[keep]
++    pairs.update(map(int,np.unique(code)))
++ return [(v>>32,v&0xffffffff) for v in sorted(pairs)]
++def regions(mask):
++ labels,n=label(mask,structure=np.ones((3,3,3),bool))
++ if n<=1:return labels,n
++ cross=proximity(labels[:,:,0],labels[:,:,-1],False)
++ if not cross:return labels,n
++ u,v=zip(*cross)
++ rep=unify(n+1,u,v)
++ assert rep[0]==0
++ return rep[labels],int(rep.max())
++def voxel_codes(name,f,k):
++ b=partition(name)[0]
++ mark=np.array([0.,-.12 if name=='U'else 0.])
++ assert sh.Polygon(b).contains(sh.Point(mark))
++ vertices=b-mark
++ # Regular grid phase shifted by half an angular bin from atlas11.
++ th=2*np.pi*(np.arange(k)+.5)/k
++ coord=(np.arange(f)+.5)/f
++ yy,xx=np.meshgrid(coord,coord,indexing='ij')
++ center=np.stack([xx,yy],axis=-1)
++ grid=np.zeros((f,f,k),np.uint8)
++ # Triangle bound; ceil up slightly in case of floating point ties.
++ guard=np.hypot(.5,.5)/f+np.pi*np.linalg.norm(vertices,axis=1).max()/k+1.e-6
++ assert guard<SAFE
++ for i in range(0,k,12):
++  a=th[i:i+12]
++  body=np.stack([np.cos(a)[:,None]*vertices[:,0]-np.sin(a)[:,None]*vertices[:,1],
++                 np.sin(a)[:,None]*vertices[:,0]+np.cos(a)[:,None]*vertices[:,1]],axis=-1)
++  geom=sh.polygons(center[:,:,None,None,:]+body)
++  for bit,(dy,dx) in enumerate(DIR):
++   d=sh.distance(geom,sh.box(dx,dy,dx+1,dy+1))
++   grid[:,:,i:i+len(a)] |= ((d+guard)<SAFE).astype(np.uint8)<<bit
++ return grid,mark,guard
++def graph(g,codes,mark,anchors):
++ assert not g.discs and g.r==1. and g.origin[2]==0.
++ f=codes.shape[0];k=codes.shape[-1]
++ # The open sensitivity test drops exterior obstacles. Other checks use the actual wall.
++ a=g.a;h,w=a.shape;p=np.pad(a,1,constant_values=(MODE!="open"))
++ words=sum((p[1+i:1+i+h,1+j:1+j+w].astype(int)<<j0) for j0,(i,j) in enumerate(DIR))
++ # Marker's yaw-dependent location in local coordinates.
++ loc={}
++ for tag,pose in anchors.items():
++  yaw=pose[2]
++  mx,my=pose[:2]-g.origin[:2]+mark[1]*np.array([-np.sin(yaw),np.cos(yaw)])
++  yy,xx=int(np.floor(my*f)),int(np.floor(mx*f))
++  r,c=yy//f,xx//f
++  assert 0<=r<h and 0<=c<w and not a[r,c]
++  pos=(r,c,yy%f,xx%f,int(np.floor(yaw*k/(2*np.pi)))%k)
++  loc.setdefault(words[r,c],[]).append((tag,pos))
++ size=np.zeros(256,dtype=np.int64)
++ ports={};index={}
++ for m in np.unique(words[~a]):
++  lab,n=regions((m&codes)==0)
++  size[m]=n
++  # horizontal / vertical / both diagonal faces
++  ports[m]=[lab[-1].copy(),lab[0].copy(),lab[:,-1].copy(),lab[:,0].copy(),
++    lab[-1,-1:].copy(),lab[0,0:1].copy(),lab[-1,0:1].copy(),lab[0,-1:].copy()]
++  for tag,(r,c,i,j,b) in loc.get(m,[]):
++   z=lab[i,j,b]
++   assert z>0
++   index[tag]=(r,c,z-1)
++ sizes=np.where(a,0,size[words]);offset=sizes.cumsum().reshape(h,w)-sizes
++ edges=[[],[]];count=int(sizes.sum())
++ for step,(di,dj) in enumerate([(1,0),(0,1),(1,1),(1,-1)]):
++  r,c=np.nonzero((sizes>0)&(np.roll(sizes,(-di,-dj),axis=(0,1))>0))
++  ok=(r+di<h)&(c+dj<w)&(c+dj>=0)
++  r,c=r[ok],c[ok]
++  s=words[r,c]*256+words[r+di,c+dj]
++  u=offset[r,c];v=offset[r+di,c+dj]
++  order=np.argsort(s)
++  kinds,first=np.unique(s[order],return_index=True)
++  for word,l,last in zip(kinds,first,np.r_[first[1:],len(order)]):
++   left,right=divmod(int(word),256)
++   pairs=proximity(ports[left][step*2],ports[right][step*2+1])
++   ids=order[l:last]
++   for p1,p2 in pairs:
++    edges[0].append(u[ids]+p1-1);edges[1].append(v[ids]+p2-1)
++ links=[np.concatenate(edge)if edge else []for edge in edges]
++ comps=unify(count,*links)
++ return {tag:comps[offset[r,c]+x]for tag,(r,c,x)in index.items()},dict(components=len(np.unique(comps)),nodes=count,links=len(links[0]))
++
++def work(job):
++ g,tasks=prepare(job);ds,ma,name=job
++ f,k=(24,128) if name=='L' and MODE!='refine' else (48,256)
++ begin=time.perf_counter()
++ codes,mark,guard=voxel_codes(name,f,k)
++ keys={};cases=[]
++ for (m,sc),t in zip(original(job),tasks):
++  if m['front']=='endpoint':continue
++  v=key(m)
++  q=np.c_[g.world(t[1:3]),np.zeros(2)]
++  for i in (0,1):keys[(v,'route',i)]=q[i]
++  if sc is not None:
++   p=sc[1][[0,-1]]
++   if g.distances(partition(name)[0],p).min()>=SAFE:
++    for i in (0,1):keys[(v,'local',i)]=p[i]
++  cases.append(v)
++ groups,stats=graph(g,codes,mark,keys)
++ out=[]
++ for uid in cases:
++  r=dict(uid=uid,map=ma,name=name,dataset=ds,f=f,k=k,margin=guard,**stats)
++  for label in ['route','local']:
++   if (uid,label,0) in keys:
++    r[label]=int(groups[uid,label,0]!=groups[uid,label,1])
++    r[label+'_a']=groups[uid,label,0];r[label+'_b']=groups[uid,label,1]
++  out.append(r)
++ print(ma,len(out),sum(r['route']for r in out),sum(r.get('local',0)for r in out),time.perf_counter()-begin,flush=True)
++ return out
++def run():
++ # Check every map for which the prior test made any square-grid exclusion.
++ jobs0=set()
++ for f,k in [(24,128),(48,256)]:
++  for r in read(OUT/f'atlas_{f}_{k}.csv'):
++   if r['blocked']=='1'or r['local_blocked']=='1':
++    jobs0.add((r['dataset'],r['map'],r['name']))
++ rows=sum(parallel(work,sorted(jobs0),4),[])
++ write(OUT/('outer_independent.csv' if MODE=='open' else f'outer_{MODE}.csv'),rows)
++ positive={r['uid']for r in read(OUT/'joint_original.csv')if r['success']=='1'}
++ assert not positive&{r['uid']for r in rows if r['route']}
++ print('replicated negatives',sum(r['route']for r in rows),sum(r.get('local',0)for r in rows))
++if __name__=='__main__':run()
+--- a/raster11.py
++++ b/raster11.py
+@@ -51,15 +51,15 @@
+  start=now();s=Solid(partition(name)[0],g,gate=2);r=collections.Counter()
+  ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
+  if s.query(ep,.1)[:,DIST].min()<SAFE:return finish(s,g,None,None,ep,r,'endpoint',start,cap)
+- if kind in ('port','adaptive'):
++ if kind in ('port','adaptive','fine16','fine24'):
+   at=now();ok,stats=screen(s,ep)
+   r.update(stats);r['portal_ms']=ms(at)
+   if ok==0:return finish(s,g,None,None,ep,r,'disconnected',start,cap)
+  z=np.empty((65536,3))
+- for k in (1,8):
++ for k in (1,16 if kind=="fine16" else 24 if kind=="fine24" else 8):
+   if k>1:r['turn_search']=1
+   info=np.zeros(5)
+-  skip=0 if kind in ('raster','port') else 32
++  skip=0 if kind in ('raster','port','fine16','fine24') else 32
+   left=cap-ms(start)
+   if left<=0:return finish(s,g,None,None,ep,r,'timeout',start,cap)
+   code=search(s.handle,*task[1],*task[2],k,ep[0,2],skip,ptr(z),len(z),left/1000.,ptr(info))
+--- /dev/null
++++ b/turn_bound11.py
+@@ -0,0 +1,97 @@
++"""Necessary open paths under a fixed duration, not a decision procedure.
++
++An interior marker may use only cells where its centre-distance sum to both
++endpoints can be at most vmax*T. We check the connected component of a
++conservative spatial cover, with and without forgetting one full turn in yaw.
++All terms enlarge the optimistic set. They may only support negative results.
++"""
++from atlas11 import *
++from residual11 import negative
++def possible(g,body_marker,ep,T,vmax=1.25):
++ # A marker at p+R(theta)v lies within |v| of p at every time.
++ # The centre may be at most half a cell diagonal from the cell centre.
++ # Extra guard is measured in metres. No assumption on angular speed.
++ R=float(np.linalg.norm(body_marker))
++ cap=vmax*T+2*R+np.sqrt(2)*g.r+1e-6
++ y,x=np.nonzero(~g.a)
++ centres=g.world(np.column_stack((y,x)))
++ norms=np.linalg.norm(centres[:,None,:]-ep[None,:,:2],axis=2).sum(1)
++ reach=np.zeros(g.a.shape,bool)
++ reach[y[norms<=cap],x[norms<=cap]]=True
++ return reach,cap
++def solve(A,g,ep,T):
++ # Lift yaw along the graph paths in the universal covering space.
++ # Spatial pruning must not turn pruned cells into *new obstacles*.
++ # Keep the masks of the original physical map when assembling graph.
++ subset,bound=possible(g,A.marker,ep,T)
++ words=neighborhood(g.a)
++ H,W=g.a.shape
++ labels={}
++ key={}
++ nodes=0
++ for y,x in zip(*np.nonzero(subset)):
++  m=int(words[y,x])
++  labels[(y,x)]=(nodes,m)
++  if m not in key:
++   b,n=label((A.masks & m)==0)
++   u=b[:,:,0].ravel();v=b[:,:,-1].ravel();ix=(u>0)&(v>0)
++   ww=[(int(w//(n+1))-1,int(w%(n+1))-1,1)for w in np.unique(v[ix].astype('int64')*(n+1)+u[ix])]
++   key[m]=(n,[b[0].copy(),b[-1].copy(),b[:,0].copy(),b[:,-1].copy()],ww)
++  nodes+=key[m][0]
++ assert nodes>0
++ graph=[[] for i in range(nodes)]
++ def connect(i,j,w):
++  graph[i].append((j,w));graph[j].append((i,-w))
++ pair={}
++ for (y,x),(offset,m) in labels.items():
++  for i,j,u in key[m][2]:connect(i+offset,j+offset,u)
++  for ax,dest in enumerate(((y+1,x),(y,x+1))):
++   if dest not in labels:continue
++   offset2,m2=labels[dest]
++   triple=ax,m,m2
++   if triple not in pair:
++    a,b=key[m][1][2*ax+1],key[m2][1][2*ax]
++    valid=(a>0)&(b>0)
++    stride=1+key[m2][0]
++    pair[triple]=[(int(w//stride)-1,int(w%stride)-1)for w in np.unique(a[valid].astype('int64')*stride+b[valid])]
++   for i,j in pair[triple]:connect(offset+i,offset2+j,0)
++ def locate(q):
++  pos=g.local((q[:2]+old.rot(q[2])@A.marker)[None,:])[0]/g.r
++  i,j=np.floor(pos[::-1]*A.f).astype(int)
++  bin0=int(np.rint((q[2]-g.origin[2])*A.k/(2*np.pi)))
++  off,m=labels[i//A.f,j//A.f]
++  b,_=label((A.masks & m)==0)
++  c=b[i%A.f,j%A.f,bin0%A.k]
++  assert c>0
++  return off+c-1,bin0//A.k
++ u,a=locate(ep[0]);v,b=locate(ep[1])
++ # An integer-valued potential on a spanning tree, with all winding
++ # increments reduced modulo the gcd of cycles in the start component.
++ lifts={u:a};todo=[u];gcd=0
++ import math
++ while todo:
++  i=todo.pop()
++  for j,w in graph[i]:
++   q=lifts[i]+w
++   if j not in lifts:lifts[j]=q;todo.append(j)
++   else:gcd=math.gcd(gcd,q-lifts[j])
++ winding=int(v in lifts and (lifts[v]!=b if gcd==0 else (lifts[v]-b)%gcd!=0))
++ return dict(phase=A.f,angles=A.k,nodes=nodes,tiles=len(labels),patterns=len(key),visited=len(lifts),length_upper=T*1.25,
++             bound=bound,blocked=int(v not in lifts),gcd=gcd,winding=winding,error=(lifts[v]-b) if v in lifts else None)
++def sample(tag,f,k):
++ rows=[];neg=negative()
++ rest={r['uid']for r in read(OUT/(tag+'.csv')) if r['method']=='screen' and not int(r['success']) and r['uid']not in neg}
++ for name in sorted({x['name']for x in read(OUT/'frozen.csv')if x['uid']in rest}):
++  A=Atlas(name,f,k)
++  for j in old.spec():
++   if j[2]!=name or not any(x.startswith(f'{j[0]}.{j[1]}.')for x in rest)or j[0]=='barn':continue
++   g,records=load(j)
++   for m,sc in records:
++    v=key(m)
++    if v not in rest:continue
++    print(v,flush=True)
++    r=solve(A,g,sc[1][[0,-1]],sc[2].sum())
++    print(r,flush=True)
++    rows.append(dict(uid=v,dataset=j[0],map=j[1],name=name,**r))
++ write(OUT/f'turn_{tag}_{f}_{k}.csv',rows)
++if __name__=='__main__':sample(sys.argv[1],int(sys.argv[2]),int(sys.argv[3]))
+--- /dev/null
++++ b/turn_trial11.py
+@@ -0,0 +1,27 @@
++"""A negative development example is kept as a diagnostic, not a test split."""
++from lift11 import *
++def tilecase():
++ g,a=load(('maze','maze512-1-6.map','rect'))
++ m,sc=next((m,sc) for m,sc in a if int(m['id'])==11475)
++ return g,m,sc
++def single():
++ g,m,sc=tilecase();name,q,t,o=sc
++ s=Solid(partition(name)[0],g,gate=1)
++ rows=[]
++ for p,k,j in [(2,8,0),(4,16,0),(4,16,1),(8,32,1)]:
++  a=now()
++  v,x=attempt(s,q,p,k,j,5000.,maxloops=250000)
++  v.update(time_ms=ms(a),phase=p,bins=k,joint=j)
++  if x is not None:
++   c0,t0=profile(x)
++   r=lift(x,t)
++   v.update(duration=t0.sum(),within=int(r is not None))
++   if r is not None:
++    c1,t1=r
++    v['checked']=s.check(c1,t1)[0]
++    v['deriv']=limits(c1,t1)[0].min()
++    v['veto']=audit(g,(name,q,t1,o),c1)[0]
++  print(v,flush=True)
++  rows.append(v)
++ write(OUT/'turn_trial.csv',rows)
++if __name__=='__main__':single()

@@ -1,0 +1,10 @@
+{
+  "version": "11.164",
+  "hypothesis": "The MF10 repair cohort may include safe-but-unresolved inputs. Establish actual before-state violations or interval enclosures, including controls at support times. Do not change any task or method denominator.",
+  "seed": 121640,
+  "interval_depth": 16,
+  "front_sha": "30575ab21c8aa59777e24ec0b9ebbc412c7776b3e70966f2d7612a408001a6a1",
+  "scope": "First failed window only, plus 245 unaltered directly safe routes. Witnesses on complete upstream map entities. The legacy diagnostic point cloud is recomputed only to bind the frozen input digest. No bitmap, point cloud or solver execution in the standalone verifier.",
+  "precision": "Binary64 supplied knots, segment durations and initial coefficients. Interpolation, rest joins and C4 internal continuity checked within 1e-7. Velocities, accelerations and full-sweep geometry use interval bounds over those actual coefficients.",
+  "conditions": "No planning time claim. The first failed window and tags are taken from the locked MF10 front table. No independent reconstruction of the optimizer, A* tie handling or the tail after the failed window."
+}

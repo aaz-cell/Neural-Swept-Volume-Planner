@@ -40,3 +40,6 @@ __pycache__/
 .claude/
 .codex/
 .worktrees/
+
+# MF11 local training checkpoints (exported inference models are tracked)
+/models/mf11/*.last.pt

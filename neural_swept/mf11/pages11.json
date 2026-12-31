@@ -1,0 +1,13 @@
+{
+ "version":"11.118",
+ "description":"The MIT occupancy bitmap has four million cells. The old dense inventory rejects all lifts with 16 bins before expanding a vertex. Allocate per-yaw 16 by 16 tiles on first access while keeping the old cost, neighbour order, goal, pose lattice and all online/archival vetoes. No grid crop or map edit. Also test unchanged ROS 2 map pairs.",
+ "memory":"At most 650000000 bytes for search labels including the page directory and all pages, mirroring the old dense array payload ceiling of 5e7 times 13 bytes. The priority queue, stencils and original grid are separate in both cases. An allocation failure returns a refusal.",
+ "ceiling_ms":500,
+ "first":"Compare on 256 small independent grids, on an empty 2000 by 2000 grid and on three independent maps. Require exactly matching expanded vertices, transitions, words, checks and paths in normal cases without resource exhaustion. Reject a memory-bound run and an expired solve.",
+ "methods":["hybrid","pages"],
+ "test_seed":121180,
+ "seed":121181,
+ "contrast":[["pages","hybrid"]],
+ "counts":{"bonn":469,"ros2":339},
+ "split":"These are post hoc same-data checks of a falsifiable memory bottleneck. The original independent release remains the primary performance measure."
+}

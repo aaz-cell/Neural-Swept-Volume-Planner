@@ -1,0 +1,421 @@
+--- /dev/null
++++ b/bands_route11.cpp
+@@ -0,0 +1,261 @@
++// Positive constructive counterpart to fringe11's outer cover. No negative
++// answers are used as infeasibility evidence. Each grid row is a union of
++// (possibly many) intervals. Every orientation gets a translation mask and
++// a continuous turn mask, computed within this request's one deadline.
++#include "raster11.cpp"
++#include <climits>
++#include <stdexcept>
++namespace mf11 {
++namespace stripes {
++constexpr size_t max_runs=6000000;
++using Timer=std::chrono::steady_clock;
++struct Late {};
++struct Span { int lo,hi; };       // half-open on integer centres
++struct Link { int y,lo,hi; };
++using Row=std::vector<Span>;
++struct Layer {
++  std::vector<Span> spans;
++  std::vector<size_t> begin;
++  size_t offset=0;
++  template<class Fn>
++  void each(int y,int lo,int hi,Fn f)const{
++    size_t first=begin[y],last=begin[y+1];
++    while(first<last && spans[first].hi<=lo)++first;
++    for(auto i=first;i<last&&spans[i].lo<hi;++i)
++      f(offset+i,std::max(lo,spans[i].lo),std::min(hi,spans[i].hi));
++  }
++  int find(int y,int x)const{
++    int ans=-1;
++    each(y,x,x+1,[&](size_t t,int,int){ans=int(t);});
++    return ans;
++  }
++};
++struct Node{
++  int y,a,parent=-1,lo=0,hi=0;
++  int dist=INT_MAX;
++  bool closed=false;
++};
++
++struct Plane{
++  Scene &s;
++  const int factor,h,w,k;
++  const double pitch;
++  Scene pixel;
++  Raster raster;
++  const Timer::time_point start;
++  double budget;
++  std::vector<Row> free;
++  std::vector<Layer> poses,spin;
++  std::vector<Node> cells;
++  int64_t tests=0,parts=0,intersections=0,turns=0,arcs=0,visited=0;
++  size_t nruns=0;
++  Plane(Scene& scene,int scale,int levels,double seconds):
++      s(scene),factor(scale),h(s.rows*factor),w(s.cols*factor),k(levels),pitch(s.r/factor),
++      pixel(s.body.data(),int(s.body.size()),Pose{},pitch,1,1,0,nullptr,nullptr,0),
++      raster(pixel,k,0,0),start(Timer::now()),budget(seconds),free(s.rows),poses(k),spin(k){}
++  ~Plane(){
++    s.count.poses+=pixel.count.poses;
++    s.count.pairs+=pixel.count.pairs;
++  }
++  void tick()const{
++    if(std::chrono::duration<double>(Timer::now()-start).count()>budget)throw Late{};
++  }
++  std::vector<Link> mask(int a,bool turn){
++    // A pixel is represented by factor*factor closed subcells. The virtual
++    // grid is never materialised. Test a single subcell relative to the body.
++    const int d=int(std::ceil((s.radius+safe+1.e-6)/pitch+1.5));
++    if(d>128)throw std::bad_alloc();
++    Pose p{{0,0},double(a)*Lattice::tau/k},q{{0,0},double(a+1)*Lattice::tau/k};
++    pixel.poly.reset(pixel.body,p);
++    std::vector<Link> links;
++    V off{.5*pitch,.5*pitch};
++    for(int i=-d;i<=d;++i){
++      int from=d+1;
++      for(int j=-d;j<=d+1;++j){
++        V center{pitch*j,pitch*i};
++        bool collision=false;
++        if(j<=d && center.norm()<=s.radius+safe+.708*pitch+1.e-6){
++          ++tests;
++          if(turn)collision=!raster.possible(p,q,center);
++          else{
++            ++pixel.count.poses;++pixel.count.pairs;
++            collision=pixel.poly.rect({center-off,center+off}).d<=safe+2.e-8;
++          }
++        }
++        if(collision){if(from>d)from=j;}
++        else if(from<=d){links.push_back({i,from,j});from=d+1;}
++      }
++      tick();
++    }
++    std::sort(links.begin(),links.end(),[](Link u,Link v){
++      return u.hi-u.lo>v.hi-v.lo;
++    });
++    parts+=links.size();
++    return links;
++  }
++  void erode(Layer& result,int a,bool turn){
++    auto stencil=mask(a,turn);
++    Row cur,tmp;
++    result.begin.reserve(h+1);
++    for(int y=0;y<h;++y){
++      if(!(y&31))tick();
++      result.begin.push_back(result.spans.size());
++      cur.clear();cur.push_back({0,w});
++      for(const Link&e:stencil){
++        if(cur.empty())break;
++        if(y+e.y<0||y+e.y>=h){cur.clear();break;}
++        const auto& line=free[(y+e.y)/factor];
++        tmp.clear();
++        size_t i=0,j=0;
++        while(i<cur.size()&&j<line.size()){
++          ++intersections;
++          // [x+lo, x+hi) must fit inside one free run.
++          int l=line[j].lo-e.lo,r=line[j].hi-e.hi+1;
++          int left=std::max(cur[i].lo,l),right=std::min(cur[i].hi,r);
++          if(left<right)tmp.push_back({left,right});
++          bool advance=cur[i].hi<=r,move=r<=cur[i].hi;
++          i+=advance;j+=move;
++        }
++        cur.swap(tmp);
++      }
++      nruns+=cur.size();
++      if(nruns>max_runs)throw std::bad_alloc();
++      result.spans.insert(result.spans.end(),cur.begin(),cur.end());
++      if(!turn)for(size_t i=0;i<cur.size();++i)cells.push_back(Node{y,a});
++    }
++    result.begin.push_back(result.spans.size());
++  }
++  void build(){
++    for(int i=0;i<s.rows;++i){
++      int x=-1;
++      for(int j=0;j<=s.cols;++j){
++        if(j<s.cols&&!s.grid[size_t(i)*s.cols+j]){
++          if(x<0)x=j;
++        }else if(x>=0){free[i].push_back({x*factor,j*factor});x=-1;}
++      }
++      if(!(i&63))tick();
++    }
++    for(int a=0;a<k;++a){
++      poses[a].offset=cells.size();
++      erode(poses[a],a,false);
++      if(k>1)erode(spin[a],a,true);
++    }
++  }
++  template<class Callback>
++  void neighbors(int id,Callback visit){
++    const auto& n=cells[id];
++    const auto& layer=poses[n.a];
++    auto span=layer.spans[id-layer.offset];
++    for(int y:{n.y-1,n.y+1}){
++      if(y>=0&&y<h)layer.each(y,span.lo,span.hi,[&](int j,int lo,int hi){visit(j,lo,hi,false);});
++    }
++    if(k>1){
++      for(int dir:{-1,1}){
++        int next=(n.a+k+dir)%k;
++        const auto& motion=spin[dir<0?next:n.a];
++        motion.each(n.y,span.lo,span.hi,[&](int,int lo,int hi){
++          poses[next].each(n.y,lo,hi,[&](int j,int l,int r){visit(j,l,r,true);});
++        });
++      }
++    }
++  }
++  Pose position(int y,int x,int a)const{
++    V offset{(x+.5)*pitch,(y+.5)*pitch};
++    return {s.origin.p+s.toWorld(offset),s.origin.a+Lattice::tau*a/k};
++  }
++  int path(int sy,int sx,int gy,int gx,Pose*out,int limit){
++    // Cost proxy: count changes of row and turns. This quotient preserves
++    // connectivity only, not length, jerk or the original A* tie order.
++    int u=poses[0].find(sy,sx),v=poses[0].find(gy,gx);
++    if(u<0||v<0)return 0;
++    using Pair=std::pair<int,int>;
++    std::priority_queue<Pair> q;
++    q.emplace(0,u); cells[u].dist=0;
++    int penalty=std::max(1,int(std::round(.7*s.radius*Lattice::tau/k/pitch)));
++    if(penalty>128)throw std::bad_alloc();
++    while(!q.empty()){
++      if(!(visited&127))tick();
++      int i=q.top().second;q.pop();
++      Node&here=cells[i];
++      if(here.closed)continue;
++      here.closed=true;++visited;
++      if(i==v)break;
++      neighbors(i,[&](int j,int lo,int hi,bool rotate){
++        ++arcs;
++        Node&other=cells[j];
++        const int proposal=here.dist+(rotate?penalty:1);
++        if(other.closed||proposal>=other.dist)return;
++        other.parent=i;other.dist=proposal;
++        other.lo=lo;other.hi=hi;
++        int price=proposal+std::abs(other.y-gy)+penalty*std::min(k-other.a,other.a);
++        q.emplace(-price,j);
++      });
++    }
++    if(!cells[v].closed)return 0;
++    // Backtrack, projecting the current x into each nonempty gate. Horizontal
++    // motion stays in the free run. At this x the incoming transition exists.
++    int count=0,x=gx;
++    for(int i=v;i>=0;i=cells[i].parent){
++      if(count>=limit)return -2;
++      const auto& n=cells[i];
++      out[count++]=position(n.y,x,n.a);
++      int prev=n.parent<0?sx:std::clamp(x,n.lo,n.hi-1);
++      if(prev!=x){
++        if(count>=limit)return -2;
++        out[count++]=position(n.y,prev,n.a);
++        x=prev;
++      }
++      if(n.parent>=0&&cells[n.parent].a!=n.a)++turns;
++    }
++    return count;
++  }
++  // Deliberately slow independent flood for small-input equivalence tests.
++  bool dense(int sy,int sx,int gy,int gx)const{
++    if(int64_t(h)*w*k>2000000)throw std::bad_alloc();
++    if(poses[0].find(sy,sx)<0)return false;
++    const int area=h*w;
++    std::vector<unsigned char> seen(area*k);
++    seen[sy*w+sx]=1;
++    std::queue<int> q;q.push(sy*w+sx);
++    while(!q.empty()){
++      int i=q.front();q.pop();
++      int y=i%area/w,x=i%w,a=i/area;
++      if(a==0&&y==gy&&x==gx)return true;
++      for(int j=0;j<(k>1?6:4);j++){
++        int r=y+(j==1)-(j==0),c=x+(j==3)-(j==2),b=(a+k+(j==5)-(j==4))%k;
++        if(r<0||c<0||r>=h||c>=w)continue;
++        int node=b*area+r*w+c;
++        if(seen[node]||poses[b].find(r,c)<0)continue;
++        if(j>=4&&spin[j==4?b:a].find(r,c)<0)continue;
++        seen[node]=1;q.push(node);
++      }
++    }
++    return false;
++  }
++};
++}
++}
++
++extern "C" int bands_route11(Scene*s,int sy,int sx,int gy,int gx,int k,double yaw,int factor,
++                         Pose*out,int limit,double sec,double*info,int test,double*counts){
++ using namespace mf11::stripes;
++ if(!s||s->rows<2||s->cols<2||s->discs||s->origin.a!=yaw||factor<1||factor>7||factor%2==0||
++      k<1||k>64||(k>1&&k<4)||limit<2||!out||!info||!counts||!std::isfinite(sec)||
++      s->rows>20000/factor||s->cols>20000/factor||s->r<.01||s->r>1.||
++      unsigned(sy)>=unsigned(s->rows)||unsigned(sx)>=unsigned(s->cols)||
++      unsigned(gy)>=unsigned(s->rows)||unsigned(gx)>=unsigned(s->cols))return -2;
++ if(sec<=0.)return -1;
++ try {
++   Plane graph(*s,factor,k,sec);
++   graph.build();
++   const int bias=factor/2;
++   sy=sy*factor+bias;sx=sx*factor+bias;gy=gy*factor+bias;gx=gx*factor+bias;
++   int n=graph.path(sy,sx,gy,gx,out,limit);
++   if(test&&n>=0&&(n>0)!=graph.dense(sy,sx,gy,gx))return -3;
++   info[0]=double(graph.visited);info[1]=double(graph.arcs);
++   info[2]=double(k==1?1:2*k);info[3]=double(graph.tests);info[4]=0.;
++   counts[0]=double(graph.nruns);counts[1]=double(graph.intersections);
++   counts[2]=double(graph.parts);counts[3]=double(graph.turns);
++   return n;
++ }catch(const Late&){return -1;}catch(...){return -2;}
++}
+--- /dev/null
++++ b/bands_route11.json
+@@ -0,0 +1,15 @@
++{
++ "version":"11.119",
++ "question":"Can contracting horizontally connected translational pose runs make finer subpixel search affordable when the storage-only fix is insufficient? Same map, shape, task, 500 ms cap and vetoes. One direction contraction is used for reachability. It does not minimize physical length or duration.",
++ "mechanism":"Occupancy is the complete raster. Each pixel can be decomposed into an odd number of subcells per axis without changing its union. Use fixed angle translations along axes and swept in-place turn links. Solve on horizontal run components. Recover actual points before fitting and validating against the unmodified full map.",
++ "control":["pages","bands","fine"],
++ "hypotheses":[["bands","pages"],["fine","pages"],["fine","bands"]],
++ "seed":121190,
++ "wall_ms":500,
++ "arms":{"pages":"16x16 page inventory. Existing diagonal edges and exact original graph ordering.","bands":"Axis motion at native pitch, 1 then 16 headings","fine":"Axis motion at native pitch first. For each heading count, test a threefold spatial subdivision if unsolved. Share the clock across all stages. The first constant heading attempt is shared with the other searches."},
++ "safety":"Unit check compressed reachability against a full four-neighbour flood on the same graph and against independent swept bodies. A negative result is not an exclusion proof. Run original endpoint and full continuous checks. Never combine positive outputs of different timing arms.",
++ "case_counts":{"ros2":339,"bonn":469},
++ "pilot":"Publish the new variants as measured proposals only. Inspect same-CPU operation count and failures on the earlier ROS 2 pair before applying to 3 additional maps. These 3 are now diagnostics. No more than three unsuccessful iterations on this direction.",
++ "seeds":[121191,121192],
++ "limits":{"runs":6000000,"cells_per_axis":20000,"body_stencil_radius":128}
++}
+--- /dev/null
++++ b/bands_route11.py
+@@ -0,0 +1,128 @@
++"""Reachability-preserving run contraction for the axis-motion graph.
++All measures include template construction on this map/shape, not a cached graph.
++"""
++import ctypes as ct
++import json,sys,time
++from pathlib import Path
++from collections import Counter
++import numpy as np
++from protocol import OUT,read,write,Grid,partition,group,pin,SAFE
++from confirm11 import shapes
++from traverse11 import travel,evaluate,paired11,audit_route
++from pages11 import paged,cohort,invoke
++from solid11 import Solid,ptr
++from front11 import compact,profile
++from subcover_trial11 import report
++
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++lib=ct.CDLL(str(OUT/'bands_route11.so'))
++kernel=lib.bands_route11
++kernel.argtypes=travel.argtypes+[ct.c_int,ct.c_void_p]
++kernel.restype=ct.c_int
++
++def queries(usage,levels,*,test=False,binding=kernel):
++    def search(s,a,b,c,d,k,yaw,skip,p,n,cap,info):
++        tick=time.perf_counter()
++        work=np.zeros(5)
++        counters=np.zeros(4)
++        code=-1
++        for f in levels:
++            part=np.zeros_like(work)
++            saved=np.zeros_like(counters)
++            seconds=cap-(time.perf_counter()-tick)
++            if seconds<=0:return -1
++            code=binding(s,a,b,c,d,k,yaw,f,p,n,seconds,ptr(part),test,ptr(saved))
++            work+=part;counters+=saved
++            usage.update(scale_used=f,heading_count=k,last_status=code)
++            usage['attempts_band']=usage.get('attempts_band',0)+1
++            if code!=0:break
++        for key,value in zip(('band_runs','band_ops','band_parts','band_turns'),counters):
++            usage[key]=int(value)+usage.get(key,0)
++        np.ctypeslib.as_array(ct.cast(info,ct.POINTER(ct.c_double)),shape=(5,))[:]=work
++        return code
++    return search
++
++def test():
++    from dyadic11 import verify
++    pin();shapes()
++    rng=np.random.default_rng(SPEC['seeds'][0])
++    rows=[]
++    for j in range(320):
++        h,w=map(int,rng.integers([17,23],[45,65]))
++        r=float(rng.choice([.08,.1,.15,.2]))
++        body=partition(['jackal','circle','chisel11','rect','recess11','U','L','hook'][j%8])[0]
++        wh=int(np.ceil((np.linalg.norm(body,axis=1).max()+.1)/r))
++        h=max(h,2*wh+1);w=max(w,4*wh+4)
++        a=rng.random((h,w))<rng.uniform(.0,.028)
++        ends=((wh,wh),(h-1-wh,w-1-wh))
++        for y,x in ends:a[y-wh:y+wh+1,x-wh:x+wh+1]=False
++        g=Grid(a,r,(*rng.uniform(-3,5,2),rng.uniform(-np.pi,np.pi))).setup()
++        k=(1,8,16,12)[(j//4+j%3)%4]
++        f=(3 if j%3==0 else 1)
++        cost={}
++        code,p,work=invoke(g,body,ends,k,queries(cost,[f],test=True))
++        assert code>=0,(j,code)
++        assert invoke(g,body,ends,k,queries({},[2]))[0]==-2
++        assert invoke(g,body,ends,k,queries({},[f]),watch=0.)[0]==-1
++        if code>2:assert invoke(g,body,ends,k,queries({},[f]),limit=2)[0]==-2
++        record=dict(j=j,r=r,k=k,f=f,solutions=int(code>0),expanded=work[0],**cost)
++        if code:
++            assert np.max(abs(p[[0,-1],:2]-g.world(ends[::-1])))<1.e-10
++            p[:,2]=np.unwrap(p[:,2])
++            z=compact(p)
++            dif=np.abs(np.diff(z,axis=0))
++            assert (np.max(dif[:,:2],axis=1)[dif[:,2]>1e-8]<1e-9).all()
++            margin=g.distances(body,p).min()
++            assert margin>=SAFE-1.e-11,(j,margin)
++            c,t=profile(z)
++            report=verify(g,body,c,t,limit=10000000)
++            # If the continuous and integer tests disagree, report rather than
++            # returning a trajectory even when the discrete edges were valid.
++            assert report['status']=='ok',(j,report)
++            record.update(turns=(dif[:,2]>1.e-8).sum(),yaw=dif[:,2].sum(),distance=margin)
++        rows.append(record)
++    write(OUT/'bands_equivalence.csv',rows)
++    print('checks',len(rows),'constructed',sum(r['solutions'] for r in rows),
++          'using spin',sum(int(r.get('turns',0)>0)for r in rows),flush=True)
++    assert any(r.get('turns',0)>0 for r in rows)
++
++def default(kind,rec):
++    if kind=='pages':return paged(rec)
++    if kind not in ['bands','fine']:raise KeyError(kind)
++    return queries(rec,[1,3] if kind=='fine' else [1])
++
++def measure(grid,task,name,kind,cap,*,strategy=default):
++    tick=time.perf_counter()
++    use={}
++    fn=strategy(kind,use)
++    row,p=evaluate(grid,task,name,'hybrid',cap,fine_search=fn)
++    row.update(use)
++    ms=(time.perf_counter()-tick)*1000
++    row.update(ms=ms,over=max(0.,ms-cap))
++    if ms>cap:row.update(success=0,reason='timeout');p=None
++    return row,p
++
++def run(split,config=SPEC,fn=measure,prefix='bands'):
++    tag=prefix+'_'+split+'_route'
++    paired11.compare(tag,split,True,config['control'],config['wall_ms'],config['seed'],fn,audit_route,
++                     stamp=config,population=config['case_counts'][split],source=lambda:cohort(split))
++    report(tag,config['hypotheses'])
++    stage=[]
++    rows=[r for r in read(OUT/(tag+'.csv')) if r['front']!='endpoint']
++    for (grid,method),part in sorted(group(rows,'map','method').items()):
++        rec=dict(map=grid,method=method,n=len(part))
++        counts=Counter(x['reason']for x in part)
++        rec.update(counts)
++        for v in ['expanded','front_ms','queries','ms','graph_edges','band_runs','band_ops','band_turns','attempts_band','label_bytes']:
++            rec['mean_'+v]=np.mean([float(x.get(v)or 0)for x in part])
++        for f in ['1','3']:
++            rec['solution_at_'+f]=sum(x.get('scale_used')==f and int(x['success']) for x in part)
++        for k in ['1','16']:
++            rec['headed_'+k]=sum((x.get("heading_count")or x.get('k'))==k and int(x['success'])for x in part)
++        stage.append(rec)
++    write(OUT/'tables'/tag/'effort.csv',stage)
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':test()
++        else:run(op)
+--- /dev/null
++++ b/build_bands_route.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/bands_route11.cpp" -o "$O/bands_route11.so.tmp"
++mv "$O/bands_route11.so.tmp" "$O/bands_route11.so"

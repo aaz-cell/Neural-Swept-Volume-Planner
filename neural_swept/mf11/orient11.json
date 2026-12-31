@@ -1,0 +1,10 @@
+{
+ "version":"11.149",
+ "question":"A connected run proposal has nearly free along-run movement. Does exchanging the coordinate axes, keeping the very same cell geometry, remove its path length or projection failure? Does eliminating unnecessary stops repair a timing failure?",
+ "selection":"The open IPA rows after both indoorproof levels, including the two versions of the same layout as separate problems and a single group. Posterior evidence only.",
+ "seed":121490,
+ "lattice":[4,256],
+ "control":"Rebuild the axes and endpoints unchanged. Adjacent row contraction in an equally coarse orthogonal frame, both search directions. Restore the original polynomial coordinates before projection and independent testing.",
+ "reduction":{"passes":2,"width":30,"cap":60000},
+ "limitation":"No certificate of non-existence uses a compressed trajectory or reoriented grid. An unverified output remains open. No effect on online timings or successes."
+}

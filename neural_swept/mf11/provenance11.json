@@ -1,0 +1,6 @@
+{
+ "version":"11.137","entry_counts":[1135,1516],
+ "labels":["constructed","fixed","separated","moving_cut","undetermined"],
+ "question":"How much of each independent frozen cohort now has a checkable constructive or negative witness? The late additions are posterior, not retrospective changes to online results.",
+ "rule":"Check time laws on paired polylines. Report trial and distinct identifier counts separately. Keep unresolved cases open and preserve the original manual case and all positive and negative trials."
+}

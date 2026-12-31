@@ -1,0 +1,637 @@
+--- a/README.md
++++ b/README.md
+@@ -18,6 +18,20 @@
+ ```
+ 
+ [example11.py](example11.py) 的初始轨迹有一个内点位于实心障碍内部，修复和独立复核之外还测试了固定端点被堵时必须拒绝。演示冷启动预算为 500 ms。正式单窗口为 35 ms。另有全路线 500 ms 对照，重新规划全部路径时可以改变中间朝向和时间分配。
++
++## 复用目前的几何方案
++
++[离线入口](entry11.py) 的 `World.repair` 通过 `strategy="gate", review="joint", cap_ms=35.` 调用 `gate_joint`。`example11.py` 的第一次冷启动保留 `nested` 作为早期验证树示例，`archive` 默认模式单独计算回放。需要复现结果表请运行相应实验脚本。新方法的主时钟包含独立的几何判据，最终复查时间另记。使用 `World` 的调用者还需计入适配、返回及回放费用。
++
++| 场景 | 选择 | 保持的限制 |
++|---|---|---|
++| 仅移动已有支撑点 | `strategy="base", review="joint"` | 原分段及段时长 |
++| 同一个窗口允许重新拟合 | `strategy="gate", review="joint"` | 窗口首尾 PVA 及总时长 |
++| 5 cm 完整栅格 | `strategy="crop", review="joint"` | 端点及局部连通只可节省工作，不能单独放行 |
++| 需要更多净空 | `strategy="high"` 或 `"allow"`，配 `review="joint"` | 仍须单独验证附加裕量，轨迹平顺性可能变差 |
++| 另做全局搜索 | `World.replan` 的 `bucket` 和 `compact_shell16` | 允许改变整条路线和时长，与首窗口径分开 |
++
++输入为米、秒、弧度，`bitmap[row,col]` 的行为局部 +y，未知区域先按地图协议转换，航向输入使用连续展开的角度。返回成功时使用实际的 `result.plan.coefficients` 和 `result.plan.durations`。失败时没有可执行轨迹，请检查 `result.stats["reason"]`。示例和测试均不会发出硬件命令。
+ 
+ ## 从哪读起
+ 
+@@ -48,6 +62,10 @@
+ | 细栅格与实测地图 | [flat11.py](flat11.py)、[bonn11.py](bonn11.py)、[floorwork11.sh](floorwork11.sh) |
+ | 如何核对统计与恢复版本 | [reader11.py](reader11.py)、[version_chain11.py](version_chain11.py)、[reconstruct11.py](reconstruct11.py) |
+ 
++## 逐任务复查
++
++从 `results/mf11/tables/task_index.csv` 可查 3,850 个原始输入，包括未进入修复的任务。`gate_joint` 为推荐主表。`locked` 与 `expand` 在索引中取自另含独立复核的 `allroute_original`，其余两种整路方案见 `boundroute_original` 与 `wave_original`。表中的空项表示不适用。`tables/refusals.csv` 记录检查告警，`tables/stop_limits.csv` 计算在同一执行记录上无成本跳过失败的上限。`results/mf11/mf11.html` 可在本地打开，不依赖外部服务器。
++
+ ## 解读注意事项
+ 
+ 1. 原数据有 3,850 条任务、3,295 个合法全局起终点、245 个直接安全任务、3,050 个需修复的首块。首块修好不等于整条路线成功。
+--- /dev/null
++++ b/outcomes11.py
+@@ -0,0 +1,172 @@
++"""Post-run cross-check. The policy must never read these retrospective labels.
++
++Build one row per original MF10 input, including invalid endpoints and direct
++paths. The separate route protocols have different clocks and their own columns.
++Also bound *stopping only* under a fixed trace, independently for each cost.
++"""
++import csv
++from collections import Counter
++import itertools
++import json
++import math
++
++from headroom11 import bounds, estimate
++import numpy as np
++
++from protocol import OUT, dump, read, sha, write
++from verify_book11 import require, integer, mapping
++
++
++def single(name, expected):
++    rows=read(OUT/name)
++    result={r["uid"]:r for r in rows}
++    require(len(result)==len(rows) and set(result)==expected,name,"id mismatch")
++    return result
++
++
++def check_release(row, label, budget):
++    flag=integer(row,"success")
++    require(flag in (0,1),label,"invalid boolean")
++    if flag:
++        require(not integer(row,"wrong") and 0<=float(row["ms"])<=budget,
++                label,"deadline or independent audit")
++        require(row.get("record") and len(row.get("coef_sha",""))==64 and
++                integer(row,"integer_code")==1 and float(row["lower"])>=.09,label,"proof")
++    else:
++        require(not row.get("record") and not row.get("coef_sha"),label,"unverified output")
++    return flag
++
++
++def index():
++    rows=read(OUT/"frozen.csv")
++    require(len(mapping(rows,"uid"))==3850,"MF10")
++    valid = {r["uid"] for r in rows if r["front"]!="endpoint"}
++    repair = {r["uid"] for r in rows if r["front"]=="repair"}
++    require((len(valid),len(repair))==(3295,3050),"fixed scope")
++    route=single("bracket_audit.csv",valid)
++    local=single("closure.csv",repair)
++    start=single("portable/start/checks.csv",valid)
++    trials={}
++    for tag,methods,ids,budget in [
++            ("jointcover_original", ("B2_joint","B3_joint","B5_joint","C0_joint","C5_joint","C6_joint","base_joint","gate_joint","refine_wide_joint"),repair,35),
++            ("allroute_original",("locked","expand"),valid,500),
++            ("boundroute_original",("multi",),valid,500),
++            ("wave_original",("bucket",),valid,500)]:
++        data=[v for v in read(OUT/(tag+".csv")) if v.get("front")!="endpoint"]
++        proofs=mapping(read(OUT/"dyadic_axial"/(tag+".csv")),"method","uid")
++        totals=mapping(read(OUT/"tables"/tag/"summary.csv"),"dataset","method")
++        for m in methods:
++            subset=[v for v in data if v["method"]==m]
++            got={v["uid"]:v for v in subset}
++            require(set(got)==ids and len(got)==len(subset),tag,m,"unpaired")
++            for v in subset:
++                proof=proofs.get((m,v["uid"]))
++                require(bool(proof)==bool(integer(v,"success")),tag,m,v["uid"],"proof mismatch")
++                if proof:
++                    require(proof["status"]=="ok" and integer(proof,"code")==1 and
++                        all(v[k]==proof[k] for k in ("archive","record","coef_sha")),tag,m,"hash")
++                    if tag=="allroute_original":
++                        # This early experiment added integer replay outside its clock.
++                        v.setdefault("integer_code",proof["code"])
++            count=sum(check_release(v,(tag,m,v["uid"]),budget) for v in subset)
++            require(count==integer(totals["all",m],"ok"),m,"summary mismatch")
++            trials[m]=got
++    out=[]
++    for r in rows:
++        key=r["uid"]
++        d={k:r[k] for k in ("uid","dataset","map","id","name","front","init_sha","dev")}
++        if key in valid:
++            d["initial"]=start[key]["status"]
++            d["route_evidence"]=route[key]["certificate"]
++            require(d["initial"] in ("knot","interior","verified"),key,"input")
++        if key in repair:
++            d["window_evidence"]=local[key]["outcome"]
++        for m,by_id in trials.items():
++            if key not in by_id:continue
++            v=by_id[key]
++            for k in ("success","reason","ms"):
++                d[m+"_"+k]=v[k]
++            if m in ("gate_joint","bucket","expand","multi"):
++                for k in ("record","archive","coef_sha","lower","audit_ms"):
++                    d[m+"_"+k]=v.get(k,"")
++            if integer(v,"success"):
++                require(d["route_evidence"]=="verified" if m in ("bucket","expand","multi","locked")
++                        else d["window_evidence"]=="feasible",m,key,"contradictory evidence")
++        if key in repair:
++            d["remedied"]=int(integer(d,"gate_joint_success") and d["initial"] in ("knot","interior"))
++        out.append(d)
++    return out
++
++
++def flags(meta):
++    # Read only affected input files, checking the hashes saved by verify_book.
++    log=[]
++    for item in read(OUT/"tables/book.csv"):
++        tag=item["tag"]
++        n=integer(item,"rejections_flagged")
++        if not n:continue
++        p=OUT/(tag+".csv")
++        require(sha(p)==item["sha"],p,"changed")
++        first=len(log)
++        with p.open(newline="") as fh:
++            for r in csv.DictReader(fh):
++                if not integer(r,"wrong"):continue
++                require(check_release(r,tag,0)==0,tag,"released flag")
++                log.append(dict(tag=tag,**{k:r.get(k,"") for k in
++                         ("uid","method","wrong","reason","ms","success","record","coef_sha","integer_code","replay_code")}))
++        require(len(log)-first==n,tag,"flag count")
++    require(len(log)==meta["rejected_flags"],"book changed")
++    return log
++
++
++def test():
++    # This check is independent of the greedy top-cost argument.
++    trials=0
++    for n in range(1,6):
++        costs=np.asarray([3.,0.,5.,1.,2.][:n])
++        sets=list(itertools.product([False,True],repeat=n))
++        for truth in sets:
++            ok=np.array(truth)
++            for k in range(n+1):
++                want=max(costs[list(mask)].sum() for mask in sets if sum(ok & mask)<=k)/costs.sum()
++                require(math.isclose(estimate(costs,ok,k),want),n,k)
++                trials+=1
++    for invalid in ({"success":"1","wrong":"1","ms":"2"},{"success":"0","record":"bad"},
++                    {"success":"1","ms":"35.0001"},{"success":"-1"},
++                    {"success":"1","record":"abc","coef_sha":"a"*64,"ms":"1","integer_code":"1","lower":"0.08999999999"}):
++        try:check_release(invalid,'mutation',35)
++        except ValueError:continue
++        raise AssertionError(invalid)
++    return trials
++
++
++def run():
++    tests=test()
++    base=OUT/"tables"
++    meta=json.loads((base/"book.json").read_text())
++    main=index()
++    warnings=flags(meta)
++    limits=[v for t,m in [
++        ("oneclock_original","gate"),
++        ("jointcover_original","gate_joint"),("jointcover_even4","gate_joint"),
++        ("jointcover_original","refine_wide_joint"),("jointcover_even4","refine_wide_joint")]
++        for v in bounds(t,m)]
++    write(base/"task_index.csv",main)
++    if warnings:
++        write(base/"refusals.csv",warnings)
++    else:
++        (base/"refusals.csv").write_text("tag,uid,method,wrong,reason,ms,success,record,coef_sha,integer_code,replay_code\n")
++    write(base/"stop_limits.csv",limits)
++    record=dict(raw=len(main),valid=sum("route_evidence"in d for d in main),window=sum("window_evidence"in d for d in main),
++        approved=sum(integer(r,"gate_joint_success")for r in main),remedied=sum(integer(r,"remedied")for r in main),
++        methods=["jointcover_original","allroute_original","boundroute_original","wave_original"],
++        flags=dict(Counter(x["reason"]for x in warnings)),flagged_uids=len(set(x["uid"]for x in warnings)),
++        subset_tests=tests,files={f:sha(base/f)for f in ("book.csv","task_index.csv","stop_limits.csv","refusals.csv")})
++    dump(base/"outcomes.json",record)
++    print(record)
++    for v in limits:
++        if v["metric"]=="ms":print(v["tag"],v["method"],v["zero_loss"],v["extreme"])
++
++
++if __name__=="__main__":
++    run()
+--- a/pack11.py
++++ b/pack11.py
+@@ -53,7 +53,7 @@
+     for sub in ("bins","ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook","even5","tables/before","tables/exposure","tables/after"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+-    for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
++    for key in ("allroute_original","boundroute_original","route_total","oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
+                 "reserve_dev","reserve_even5","reserve_original","reserve_history",
+                 "referral_original","referral_even4","referral_dev","jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+--- a/paper11.py
++++ b/paper11.py
+@@ -24,7 +24,7 @@
+ M=43
+ X=W-M
+ D=X-M
+-PAGES=19
++PAGES=36
+ INK="#122E3B"
+ DARK="#234557"
+ SEA="#006C66"
+@@ -223,7 +223,7 @@
+ 
+ 
+ def overview():
+-    u=summary("oneclock_original")
++    u={k.removesuffix("_joint"):v for k,v in summary("jointcover_original").items() if k.endswith("_joint")}
+     n=summary("maps2_window_fresh")
+     j=summary("wave_original")
+     head("01     /     结论","让优化器看到验证器发现的碰撞",
+@@ -233,7 +233,7 @@
+                  ("换前端整路 · 500 ms",pct(j["bucket"]["rate"]),count(j["bucket"]))])
+     picture(1,262,212)
+     h2(512,"收益来自哪里")
+-    y=para(539,f"在同一批原始任务上，Row8 通过 {u['B2']['ok']} 条，C6 通过 {u['C6']['ok']} 条。直接用完整占据区域修复，保持原有内部分段可通过 {u['base']['ok']} 条。允许在原窗口内重构后，通过 {u['gate']['ok']} 条。整个流程仍以连续时间下界、90 mm 净空和独立复核为准。")
++    y=para(539,f"按第 19 页的合并验证，Row8 通过 {u['B2']['ok']} 条，C6 通过 {u['C6']['ok']} 条。直接用完整占据区域修复，保持原有内部分段可通过 {u['base']['ok']} 条。允许在原窗口内重构后，通过 {u['gate']['ok']} 条。整个流程仍以连续时间下界、90 mm 净空和独立复核为准。")
+     para(y+7,"多次配对试验证实，几何约束与验收对象一致是首要改进。学习提前停止只在程序生成的实体图中有条件地减少计算。迁移到公开图后，成功率损失超过预设的非劣界，最终组合采用纯几何决策。")
+     note(683,"适合开始撰写几何方法和实验证据。当前结果不支持将学习作为必要模块，也没有证明差速可执行性、硬实时性或实车安全性。所有仿真均在离线环境中完成。",h=61)
+     end()
+@@ -255,7 +255,7 @@
+     h2(498,"用验证见证补充约束")
+     para(524,"每条违反记录给出时间、障碍实体、最近点、法向和有效的旋转导数。分离状态用边与顶点的最近点。矩形穿透时在候选分离轴上选择脱离方向，圆柱使用圆心至整车轮廓的带符号距离。非凸或等距切换处可能有多个有效方向。")
+     para(595,"将新见证映射到同一条已接受轨迹的支撑点，保留有用的历史约束，合并时空重复项。求解器每步都重新检查真实几何。一次尝试中的所有更新、重构和失败共用截止时间。")
+-    note(681,"直接改变几何表达带来 1,648 条新增通过。已有实体约束后，反馈仍净增 88 条，配对成功率差为 2.89 个百分点，95% 区间为 [1.95, 3.87]。两种干预解释的失败有重叠，增益不能直接相加。",h=65)
++    note(681,"直接改变几何表达净增 1,648 条通过。已有实体约束后，反馈仍净增 88 条，配对成功率差为 2.89 个百分点，95% 区间为 [1.95, 3.87]。两种干预解释的失败有重叠，增益不能直接相加。",h=65)
+     end()
+ def certificate():
+     head("03     /     几何证据","一次碰撞见证与一整段安全证明",
+@@ -273,7 +273,7 @@
+ 
+ def timed():
+     title="oneclock_original"
+-    head("04     /     公平时钟","每种方法每个首窗限时 35 ms",
++    head("04     /     首次冻结","每种方法每个首窗限时 35 ms",
+          "原始 3,050 个窗口。单进程绑核，每个方法以相同状态和同一验收要求开始。失败及超时进入均值和分位数。","oneclock_original.csv    /    tables/oneclock_original/{summary,paired}.csv")
+     u=summary(title)
+     methods=["B2","B3","B5","C0","C5","C6","base","gate"]
+@@ -294,7 +294,7 @@
+ 
+ 
+ def scoped():
+-    head("05     /     按场景复测","把失败分成计算损失和几何限制",
++    head("05     /     首次冻结","把失败分成计算损失和几何限制",
+          "原始任务。离线构造可以增加内部结点，同时固定总时长和首尾 PVA。每一条离线正例都对应可复查的系数文件。","closure.csv    /    tables/oneclock_original/by_reason.csv    /    navcut.csv")
+     rows_=[]
+     ledger=rows(BASE/"closure.csv")
+@@ -311,7 +311,7 @@
+     segments=[
+         ("284","窗口端点本身违反","改变内部系数无法移动端点。移到另一段拼接属于整路实验。"),
+         ("67","完整轮廓通道断开","自由空间外包图仍不连通。保留所有无法证明阻塞的位姿。"),
+-        ("50","Nav2 内接圆被阻断","固定轮廓与地图下，允许的净空上限约 80.801 mm。"),
++        ("50","Nav2 内接圆被阻断","固定轮廓与地图下，必经净空低于 80.765 mm。"),
+         ("4","必要路径超过可达长度","给足速度容差和额外路长后，过门长度下界仍大于可用路长。")
+     ]
+     for i,(n,k,d)in enumerate(segments):
+@@ -350,7 +350,7 @@
+     table(435,["协议","严格通过","均时 ms","P95 ms","额外复核 ms"],
+          [[k,v["ok"],fmt(v,"ms"),fmt(v,"p95"),fmt(v,"audit")]for k,v in data],
+          [186,72,76,76,99],(5,),rh=22)
+-    para(616,"前三对各自使用相同的实验配置。改变前端可以重设内部航向和分段时间。离线构造和反证将整路通过数限定为 3,123 条。原 172 条路线在现有几何上断开。单块端点失败不意味着整路起终点不通。")
++    para(616,"表中每两行构成一对。图中右列为两者都按时返回的数量，包含拒绝。更换前端可以调整中间航向和分段时间。离线证据将整路通过数限定为 3,123 条，另有 172 条在此几何上断开。")
+     note(690,"保留原前端时，先识别全部失败块，独立支撑分别修复，相关支撑合并。另起的全路线搜索允许换通道。不同出发条件下的时间和成功率分别报告。",h=56)
+     end()
+ def independent():
+@@ -429,7 +429,7 @@
+     h2(508,"保留正结果的适用条件")
+     para(534,"程序图上成功率非劣，首组查询降幅区间为 [33.78%, 43.25%]。但固定四步同样有竞争力。原公开组有 32 个净损失，新增公开组有 19 个净损失，两组都不能确认非劣。无法把程序分布的成本收益推广给真实地图。")
+     para(607,"另一次实验改为学习局部重搜选择。在 1,306 条公开修复上，从 1,104 降为 1,088。后端均时只少 3.11%。三个网络分别为 1,088、1,089、1,089 条，不能靠换种子解决。")
+-    note(690,"保留训练、推理和失败记录，停止扩展此类控制器。公开主结果可以完全由解析几何得到。不同学习分支的种子相同，但样本和监督任务不同。",h=55)
++    note(690,"在第 19 页的固定执行记录中，即使能免费跳过全部失败，最多节时 5.21%。若再放弃最耗时的 30 个成功，最多节时 9.62%。这只限制纯提前停止方法。",h=55)
+     end()
+ def safety():
+     head("12     /     计算与复核","减少重复验证，不省略未决区间",
+@@ -505,7 +505,7 @@
+         "junction_capacity   /   sweepbox_tests   /   junction_boxes   /   junction_fresh")
+     h2(163,"保留展开上限，去掉 35 ms 截止")
+     a=summary("junction_capacity")
+-    metrics(181,[(v,count(a[k]),fmt(a[k],"ms")+" ms 平均时间") for k,v in
++    metrics(181,[(v,count(a[k]),fmt(a[k],"ms")+" ms 平均时间") for v,k in
+                 [("原几何方法","gate"),("格心转向","centred"),("允许偏移","swing")]])
+     para(279,"偏移转向在原方法未通过的 41 条任务上构造出合格轨迹。其中 39 条在先前的 35 ms 测量中超时。对这 41 条轨迹单独重放，附加几何检查平均用时由 19.32 降至 8.05 ms。")
+     h2(350,"恢复共同截止 · 新旧端点实测")
+@@ -570,10 +570,265 @@
+     end()
+ 
+ 
++
++def outside():
++    head("18     /     数值优化对照","换掉优化器能解释主要收益吗",
++        "三条路线使用相同的初始支撑点、完整实体和最终否决条件。每个任务限时 35 ms。各方法有独立的内部更新上限，外层只按相同总时间比较。",
++        "reference11.cpp    /    controlled11.json    /    portfolio_limits11.json")
++    h2(166,"支撑点固定时，L-BFGS 有竞争力")
++    table(187,["提议器","历史组","有重构","新端点","有重构","历史均时变化 ms"],[
++        ["约束交换","2,392","2,625","1,115","1,324","5.42 → 6.52"],
++        ["L-BFGS","2,428","2,622","1,173","1,324","5.11 → 5.87"],
++        ["STOMP 采样","2,317","2,606","1,111","1,318","6.49 → 7.15"]
++        ],[110,62,68,62,68,131],(1,),rh=25)
++    y=para(312,"历史组有 3,050 条，同图新端点有 1,496 条。每种提议器都可接入相同的重构，列中比较同一轮有无该权限。三种优化器各有优劣。固定支撑的 L-BFGS 两组分别领先约束交换 36 条和 58 条。允许重构后差异变小。")
++    para(y+8,"STOMP 连接上游实现，固定主种子 94061。这里允许在真实检查通过时接收扰动轨迹。另保留只接收上游更新的对照、两个独立种子和线搜索失败。不能由这次适配推断其他平台上的性能。")
++    h2(469,"知道每个算法的结果以后，再选能省多少")
++    y=para(495,"给七个后端逐一记账。先选代价最低的方法，若成功数不足，按改成成功所需的附加成本从小到大替换。每次替换增加一个成功，可得固定代价表的理想上限。在线模型不知道这些结果。")
++    para(y+8,"原组上要求达到同轮主算法的 2,631 个成功时，理想节时 26.59%。改用较快的 L-BFGS 重构作参照，上限为 14.89%。进一步要求所有候选都有重构权限，即使不约束成功数，最多也只能节省 7.61%。")
++    note(671,"在这组有限方法中，学习挑选后端的空间取决于参照和可选集合。没有证据说明最值得做的是训练更大的分类器。后续实验直接检查几何判据之间的重复计算。",h=64)
++    end()
++
++
++def joint():
++    head("19     /     推荐实现","一次划分时间，同时验证两种几何界",
++        "同一时间区间只有同时满足两套保守条件才可排除。边界未决时回到原判据。12 种方法交错运行，各自共享一个 35 ms 截止时间。",
++        "jointcover_original    /    joint_trial11.json    /    tables/factor_original")
++    g=summary("jointcover_original")
++    arms=[("B2_joint","MF9 Row8"),("B3_joint","MF9 A3"),("B5_joint","MF9 Long"),
++          ("C0_joint","MF10 C0"),("C5_joint","MF10 C5"),("C6_joint","MF10 C6"),
++          ("base_joint","原支撑点"),("refine_wide_joint","L-BFGS 加重构"),
++          ("gate","分开检查，加重构"),("gate_joint","合并检查，加重构")]
++    table(159,["3,050 个首窗","通过","比例","均时","P95","P99","超时","另计回放"],
++          [[v,g[k]["ok"],pct(g[k]["rate"]),fmt(g[k],"ms"),fmt(g[k],"p95"),fmt(g[k],"p99"),g[k]["timeout"],fmt(g[k],"audit")]
++           for k,v in arms],[122,46,62,49,48,48,44,71],(9,),rh=21.6,fs=9.8)
++    para(417,"单位为 ms。各列含失败。回放为额外全样本均时，仅可撤销成功。最后一行连同回放均时 41.85 ms、P95 为 133.37 ms。35 ms 是带超时拒绝的协作式后端预算。",col=MUTED,sz=10)
++    h2(474,"对同一修复方法，均时减少 26.35%")
++    y=para(500,"按地图聚类的 95% 区间为 [24.76%, 27.64%]。2,630 个共同解的系数和时长相同，新增 4 个成功都涉及截止，校正后 p = 0.50。与 L-BFGS 重构相比，净多 9 个成功也未获显著支持，且后者更快。")
++    para(y+7,"相对同轮 Row8、Long、C6 各多通过 1,778、2,060、1,834 条，均未丢失对方成功。对 Row8 增加 58.30 个百分点，地图簇区间 [51.14, 64.74]。这是同一批历史任务，不能充当新图的独立确认。")
++    note(678,"另做 2×2 交叉实验。合并检查后，再加方向筛查少算 27.23% 的求解器实体对，在线总时长仅下降 1.17%。查询次数与完整时延应分开评价。",h=61)
++    end()
++
++
++def outline():
++    head("20     /     轮廓反例","凹口里究竟有没有实体材料",
++        "同一份多项式、同一时刻和同一占据区域，只改变车体局部材料的有无。蓝绿色轨迹的正证来自整段包围，曲线上的绘图采样只用来解释。",
++        "figures/17_notch    /    mf11_public_benchmarks.md    /    mf11_research_log.md")
++    picture(17,153,245)
++    h2(435,"把缺口填平，原本合格的运动会被否决")
++    y=para(462,"矩形轮廓的 664 条合格轨迹全部允许去掉凹口处的材料。反向取一条确实利用凹口转动的轨迹。填平后，存在一个明确的时刻，一对材料点的距离只有 83.862009 mm，低于要求的 90 mm。")
++    para(y+8,"保留凹口时，用三个闭矩形的并集精确表示该轮廓。27 个二分叶区间覆盖整个时间域，再用 30 个叶区间检查导数。这一判断用原始浮点系数所代表的二进制数，逐项核对 15 段的时长与地图。")
++    note(668,"两种轮廓分别求解时都有可行轨迹。反例只证明用凸包替代真实轮廓会丢掉一条合格的运动，不能由此推断矩形车体无法到达目标。",h=66)
++    end()
++
++
++def nav():
++    head("21     /     不可行的几何证据","Nav2 的 50 个失败有共同的上界",
++        "窗口和整路都要求越过图中相应的封闭障碍链。去掉截止，释放内部结点，甚至任意改变车体朝向，仍然不能在给定地图和轮廓下留下 90 mm。",
++        "figures/18_barrier    /    portable    /    mf11_public_benchmarks.md")
++    picture(18,151,269)
++    h2(452,"允许车体变小，再证明连通性被切断")
++    y=para(478,"只保留车体参考点周围、在任何朝向都属于车体的圆盘。将占据角点与该半径及净空组合，若两个禁止区域有重叠，则中心连线是参考点不能跨越的边。连成闭链后，用不同的绕数分开首末位置。")
++    para(y+8,"从 716 个角点和 13,270 条候选边中取三条链，分别含 12、14、14 个角点。逐例检查原始栅格和端点，50 对都必须经过净空低于 80.765 mm 的位置。单窗分母仍保留全部 50 次失败。")
++    note(677,"缩放像素、更改未知区策略、减小车体或降低安全距离会定义另一个问题。这个证据支持在原协议下停止追逐 Nav2 的 40% 目标。",True,h=63)
++    end()
++
++
++def barncase():
++    head("22     /     地图解释","补回内部柱体和换成方格是两件事",
++        "在全部 300 张 BARN 图上核对柱体和栅格，原始 274 个窗口做同输入交错复跑。额外比较只诊断几何表示，不改正式分母。",
++        "tables/interior    /    tables/primitive    /    mf11_public_benchmarks.md")
++    metrics(158,[("有差异的位图","236","共 300 张"),("缺少的内部柱体","3,193","均在满占据九宫格中"),("有删减的窗口","218","原有 274 个窗口")])
++    h2(279,"重新运行优化器")
++    table(298,["使用的障碍","端点拒绝","通过 / 274","均时 ms","P95 ms"],[
++        ["XML 的圆柱","6","268","5.09","13.32"],
++        ["补全缺失圆柱","6","268","5.13","13.45"],
++        ["整张图按实心方格","7","256","5.47","13.41"]
++        ],[175,80,90,80,80],(0,),rh=24)
++    para(423,"补全圆柱后，268 个共同成功的系数摘要完全相同。改用实心方格则少 12 例，7 例在有删减组，5 例在未删减组。按图聚类，成功率变化 −4.38 个百分点，95% 区间 [−6.93, −2.19]。")
++    h2(505,"冻结旧曲线，只换障碍")
++    para(533,"对 268 幅图的 1,171 条去重轨迹，补回圆柱后全部通过，改成实心方格后有 861 条违反。对主方法的 268 条原轨迹，257 条在方格约定下出现违反。重新优化能适应许多这样的变化。")
++    note(655,"协议的依据是 world 中半径 75 mm 的圆柱。大多数差异来自把圆周外的四个角也当成材料。相同路径的跨几何回放和重新求解后的成功率必须分列。",h=69)
++    end()
++
++
++def fine():
++    head("23     /     实测激光地图","细栅格使固定端点成为主要限制",
++        "使用波恩大学公开的 fr079、intel、mit 激光占据图。两批端点没有复用起终点格，但地图相同。下图只比较整路实现，表格只比较首窗。",
++        "figures/19_indoor    /    tables/bonn_window    /    tables/laserhold_window")
++    picture(19,151,238)
++    h2(422,"首窗 35 ms，各种方法共用原端点和时长")
++    table(441,["组别","分母","Row8","C6","普通重构","细格绕行","离线有解"],
++          [["首批","415","24","18","135","147","156"],
++           ["更换端点","556","27","20","203","219","250"]],
++          [105,54,53,50,87,81,79],(1,),rh=24)
++    para(541,"首批有 254 个固定局部端点违反，另有 5 个几何分离。换端点后相应为 298 和 8。细格绕行相对普通重构多通过 12 和 16 个，均时分别下降 39.92% 和 29.98%。仅有三个独立地图簇，不能宣称建筑级显著优势。")
++    note(669,"在分别有 469 与 589 个有效输入的整路问题上，后验构造找到 432、560 条合格运动。静态地图上的离线轨迹不代表机器人在现场完成了导航。",h=65)
++    end()
++
++
++def aperture():
++    head("24     /     激光地图上的一正一负","同样是搜索失败，证据方向不同",
++        "上图是在同一 23.4 s 内穿过狭窄缺口的两条运动。下图以随车体朝向变形的障碍链限制参考点。两个例子都不能改写原时钟内的成绩。",
++        "figures/20_aperture    /    figures/21_moving_loop    /    mf11_experiments.md")
++    picture(20,146,227)
++    para(393,"MIT 首窗 59 必须保留一整圈航向差。在最窄处仅移动 3 mm 就可能违反。一条手工构造把 9 段改为 23 段。后续自动构造也成功。两条轨迹对应同一条输入，只计一次可行。",sz=10.1,lead=15)
++    line(448)
++    picture(21,459,219)
++    para(707,"fr079 的第 8 条整路用 35 条边连接占据角点。对所有朝向，这条链都被车体禁入集合覆盖。两端绕数不同，任何连续运动都要穿过禁入集合。",sz=10.1,lead=15,limit=750)
++    end()
++
++
++def buildings():
++    head("25     /     独立布局","改变室内布局，再测三个轮廓",
++        "IPA 数据含绘制的平面图和扫描图。两个图像版本各用相同的端点与车体，完整保留非法端点与简单任务。20 个布局按来源聚为 18 簇。",
++        "figures/22_rooms    /    tables/ipa    /    ipa11.json")
++    picture(22,149,254)
++    h2(437,"5,760 个输入的去向")
++    y=para(463,"3,701 个起终点不合法，284 条原始轨迹已安全，1,775 个首窗需修复。35 ms 内 Row8、Long、C6 通过 101、31、63 个，原支撑实体修复通过 636 个，通用重构通过 585 个，细格绕行通过 702 个。")
++    para(y+7,"比率较低与可解范围有关。1,043 个首窗固定端点已违反，另有 16 个隔断。其余 716 个均有事后构造。保留完整分母，在线通过率 39.55%，可行上界 40.34%。二者相差 14 条。")
++    note(670,"给足释放分段约束的权限后，2,059 个有效整路问题有 1,990 个可行和 69 个几何隔断。500 ms 的方向图方案确认 1,975 个通过，不能把它们算作单窗补救。",h=66)
++    end()
++
++
++def rotate_test():
++    head("26     /     整路的计算瓶颈","转向时哪些格需要重新检查",
++        "固定朝向的平移可用区间已知。剔除两端已经覆盖的格，转向测试只需处理剩余扫掠。剩余格变少仍可能使区间碎片化。",
++        "figures/23_rotations    /    tables/shellgraph_ipa_route    /    shell_limits.csv")
++    picture(23,150,250)
++    h2(434,"先求交，再保存转向可用区间")
++    y=para(461,"直接保存余下扫掠掩模，曾经多出三例容量拒绝。先与两个端点的可用区间求交，再存有效部分，可以保留原有连接。交错计时把所有预处理、容量失败、动力学和两条几何检查都算入。")
++    para(y+7,"IPA 的 16 朝向版本仍通过 1,975 个，均时从 33.52 降至 28.69 ms，P95 从 83.17 降至 69.30 ms。32 朝向均时从 37.11 降至 31.47 ms，超时由 21 降至 9，成功数仍相同。")
++    note(660,"增加朝向分辨率没有自动提高在线通过率。更早发现图搜索失败也会减少超时。需要对照同一任务的轨迹、拒绝原因和计算量。",h=66)
++    end()
++
++
++def dual_evidence():
++    head("27     /     逐例证据","将局部边界与整路可行性分开",
++         "先绑定原始地图和起终状态。正例用实际系数与连续下界，负例用端点、几何分离或时间必要条件。没有把求解器失败标为不可行。",
++         "portable/full    /    portable/routes    /    portable/portals    /    proof11.md")
++    h2(166,"只看原来的 3,050 个待修任务")
++    table(187,["局部证据","整路可行","整路阻断","合计"],[
++        ["存在通过的首窗","2,628","17","2,645"],
++        ["首窗已排除","250","155","405"],
++        ["总数","2,878","172","3,050"]],[192,105,108,94],(2,),rh=25)
++    para(315,"有 250 个局部负例可以在释放切块限制后完成整路。另有 17 个局部正例仍不能通过后面的障碍。把原本直接安全的 245 条补入整路分母，对 3,295 条任务有 3,123 条构造或原路和 172 个阻隔。")
++    h2(396,"四条由时长排除的运动")
++    table(416,["原图场景","路长下界 m","给定时间可走上界 m"],[
++        ["Random 398","82.0000","52.2605"],["Random 1670","65.8135","57.0105"],
++        ["Sydney 505","69.8674","57.0105"],["Sydney 670","66.7645","57.0105"]],
++        [204,122,182],rh=23)
++    para(557,"各数按有利于可行的方向取整。第一行在 82 m 截断，没有声称精确最短路。四条都不能在原首窗总时长内完成。通行的必要条件不能反过来给出一条安全运动。")
++    note(657,"去重的 9,585 组首窗及对照曲线包含 116,502 个五次多项式段。3,123 条整路另有 556,467 段。可用独立的标准库检查程序核对，不需要重新训练模型。",h=67)
++    end()
++
++
++def milan():
++    head("28     /     初始轨迹复查","一次不到 19 ms 的净空违反",
++        "Milan 636 的首窗长 45.6 s。对 108 个障碍点做连续时间检查能通过，对完整占据区域逐段均分 128 次检查也能通过。",
++        "figures/24_milan    /    tables/before/sampling.csv    /    alias11.py")
++    picture(24,148,256)
++    h2(436,"两种看似仔细的检查都漏掉同一个时刻")
++    y=para(462,"完整实体的采样净空至少为 90.069 mm。第 11 段的 223/256 处，即约 41.31015625 s，车体顶点到格角 (167, 49) 的距离严格低于 89.858 mm。以分段的刚体材料点保守界夹住整个违反时域。")
++    para(y+7,"违反时长落在 18.695682 到 18.695796 ms。57 个时间叶即可给出这个区间。全部 3,044 条确有违反的输入里，只用连续点检查漏掉 214 条。整格每段八等分漏掉 55 条，两种检查同时漏掉 46 条。")
++    note(669,"另有 6 个原首窗本身已经安全。2,634 个通过中有 2,628 个真实修复，占冻结分母 86.16%。对同轮 Row8 多修好 1,772 条，增加 58.10 个百分点，地图簇区间 [50.95, 64.61]。",h=66)
++    end()
++
++
++def foreground():
++    head("29     /     MF10 的历史失败","点验通过后，哪些轨迹会被拒绝",
++        "按原 C6 记录重建候选并核对 18 个字段。旧表没有留下原始系数摘要，以下几何结论针对可核对的回放。独立生成的新轨迹单列。",
++        "figures/25_foreground    /    tables/after    /    portable/transition")
++    picture(25,149,257)
++    h2(439,"多数违反出现在相邻两个支撑时刻之间")
++    y=para(466,"点验通过的 2,502 条中，1,659 条有区域违反，1,364 条只在段内发现。其中 1,647 条仅占据区间距不足，6 条只违反地图边界，6 条同时违反两者。没有发现与占据实体重叠，不能将整组写成实体碰撞。")
++    para(y+8,"从原始输入重新运行，固定支撑点能处理其中 1,548 条，允许重构后为 1,637 条，即 98.67%，地图簇区间 [97.82%, 99.35%]。其余 21 条边界已违反，1 条几何阻隔。")
++    note(664,"这是按历史失败机制分层检查。它没有让一个算法先运行旧方法再获得新的 35 ms。接续优化的真实收益由下一页的共享时钟实验给出。",h=67)
++    end()
++
++
++def handoff():
++    head("30     /     验证反馈","拒绝后，沿失败轨迹继续有没有用",
++         "使用同一份 C6 点验候选和同一时钟。只有区域拒绝后还剩足够预算，才执行一次实体补救。失败和未触发都计入。末态仅作新的起点。",
++         "referral11.py    /    tables/referral_original    /    mf11_experiments.md")
++    h2(161,"同一 35 ms 内决定是否接续")
++    table(183,["处理方法","通过 / 3,050","均时 / P95 ms","通过 / 1,496","均时 / P95 ms"],[
++        ["原 C6","803","23.50 / 54.61","482","21.19 / 55.05"],
++        ["回退原始轨迹","2,063","25.45 / 54.58","1,070","23.17 / 55.07"],
++        ["沿候选继续","2,087","25.45 / 55.06","1,090","23.17 / 55.10"],
++        ["直接实体修复","2,392","4.06 / 7.93","1,115","3.77 / 6.22"],
++        ["直接实体并重构","2,633","5.21 / 12.93","1,328","5.37 / 13.09"]
++        ],[121,87,104,87,104],(2,4),rh=25,fs=10.1)
++    y=para(363,"原组沿候选继续比回退多救 31 条，丢失 7 条，净增 0.79 个百分点，地图聚类区间 [0.30, 1.33]。同图新查询多救 22 条，丢失 2 条，净增 1.34 [0.57, 2.28]。各自校正 p 值为 0.0049 和 0.0039。")
++    h2(464,"更早使用正确的约束，能省去哪部分开销")
++    y=para(491,"沿候选继续的方案中，平均每个原任务先用 13.21 ms 做点验内部复核。真正交接后的附加工作折合每个任务只用 0.88 ms。无论回退还是继续，等到最后才使用实体，都会损失原预算的大部分。")
++    para(y+7,"在同轮固定支撑点的对照中，由第一步就使用完整实体多修好 305 条，平均时长下降 84.03%。新查询多过 25 条，成功差的簇区间含零，不能直接外推为其他地图上相同的收益。")
++    note(682,"已有点法系统可保留一次接续作为兼容选项。能够改造约束时，直接以真实实体生成提议并复核，可以显著降低失败路径的代价。",h=62)
++    end()
++
++
++def reserve_check():
++    head("31     /     额外裕量","达到 90 mm 还剩多少净空",
++        "保持正式通过条件不变。将已经生成的每条轨迹按多个更高阈值重新检查，未决不算通过。这里额外改变的是优化器内部提议目标。",
++        "figures/26_reserve    /    reserve11.py    /    reserve_qp11.py")
++    picture(26,149,255)
++    h2(434,"为运动误差留余地，也会付出平顺性成本")
++    y=para(461,"138 mm 固定提议相对常规提议，原组名义成功率差 −0.10 个百分点，同图新组差 −0.25 个百分点。地图簇区间下界分别为 −0.22 和 −0.81。另要求整段达到 110 mm 时，原组由 11 增至 2,005，新组从 18 增至 741。")
++    para(y+7,"原组共同成功轨迹的 jerk 平方积分均值从 2.775 增至 3.626，新组从 2.015 增至 2.880。各轮接触共享可退让目标能减小平滑性损失。将复查标准提高到 140 mm 时，L-BFGS 的通过数更高。")
++    note(673,"仅由固定端点，已有 548 个原窗口和 706 个新窗口无法留下 20 mm 额外净空。提高内部优化目标并不承诺输出轨迹达到新目标，更不能代替执行误差和传感器模型。",True,h=66)
++    end()
++
++
++def order_check():
++    head("32     /     细格检查次序","先查端点可以省去全图搜索",
++        "端点违反即可拒绝。局部图可以帮助推迟昂贵的检查。局部图内找不到路时必须回到全图。任何提议最后仍需完整的独立连续检查。",
++        "figures/27_order    /    ordering11.py    /    subset_screen11.py")
++    picture(27,152,240)
++    h2(427,"少搜索与少查询的区别")
++    y=para(453,"原顺序改为先查端点和局部连接，ROS 2 来源、激光图首批、同图新端点与 IPA 的平均时长分别下降 15.05%、26.06%、17.67% 和 16.67%。所有共同通过的轨迹摘要相同，成败差异只涉及超时。")
++    para(y+7,"四组的平均实体对次数反而分别多了 79、28、28、21 次。节省主要来自少建全图、少走搜索图。立即拒绝的端点贡献总节时的 60% 到 82%。其余窗口平均节时约 4% 到 8%。")
++    note(667,"360 个局部裁剪测试中，有 120 个输入必须绕到框外。仅依据裁剪图不通就返回不可能会错误排除解。保留全图回退，也保留独立的安全否决。",h=68)
++    end()
++
++
++def newlayer():
++    head("33     /     新图层确认","有多少加速来自不必求解的输入",
++        "IPA 原布局加一层与原任务不同的障碍图，端点和一类凹轮廓也独立更换。每层的 35 ms 后端保持配置，只改变检查顺序。",
++        "figures/28_endpoints    /    bins_window.csv    /    tables/bins_window")
++    picture(28,147,255)
++    h2(435,"两种顺序都成功 165 / 506，耗时变化并不均匀")
++    y=para(461,"局部优先使均时由 4.59 降到 3.77 ms，减少 17.80%，地图簇区间 [13.62%, 22.73%]。P95 从 13.96 升到 14.17 ms。所有共同通过轨迹相同。该层的 Row8、Long、C6 分别成功 32、10、20 个。")
++    para(y+7,"335 个端点已受阻的窗口贡献 88.64% 的节时。余下 171 个只快 2.62%，区间 [1.55%, 3.68%]。两层分别记账的 1,740 条放行引用均通过复核。基础层也有 165 个通过，具体编号却有差异。")
++    note(671,"按冻结分母给出总体代价，再把固定边界可行与受阻的任务分开。总体下降不能等同于实际求解过程快了约 18%，更没有给神经网络贡献这一节时。",h=65)
++    end()
++
++
++def final_table():
++    head("34     /     目标核对","哪一项目标受到了几何限制",
++        "本页回到第 19 页的合并验证。所有单窗方法在同一轮、相同输入和相同时限下比较。地图族成功率按各自窗口数计算。",
++        "tables/jointcover_original    /    tables/before    /    mf11_goal.md")
++    h2(165,"六类原始地图与完整分母")
++    fields=["barn","room","maze","random","street","nav","all"]
++    records=[]
++    for f in fields:
++        t=summary("jointcover_original",f)
++        r=t["gate_joint"]
++        records.append(["全部" if f=="all" else FAMILY[f],r["n"],t["B2_joint"]["ok"],t["B5_joint"]["ok"],
++                         t["C6_joint"]["ok"],r["ok"],pct(r["rate"]),fmt(r,"ms")])
++    table(186,["地图","分母","Row8","Long","C6","MF11","成功率","均时 ms"],records,
++          [84,53,54,54,47,56,74,69],(6,),rh=24)
++    para(411,"五类原始地图达到设定的基础目标。Nav2 的 50 个输入都有几何隔断。新图、同图新查询与同图换障碍图层的结果分别留存，不加入原来的分母。",col=MUTED,sz=10.2)
++    h2(486,"研究结论的四个适用条件")
++    para(514,"第一，只有给定的地图与轮廓。第二，车体允许横移。第三，窗口内重构可以改变内部分段和段时长，但保留总时长和两端的位置、速度与加速度。第四，单窗成功不能替代完整任务成功。")
++    para(584,"更重视运动平顺性时保留常规约束交换。若需要可审核的额外净空，应先规定定位与跟踪误差模型，再比较提议目标。端点密集受阻的细图优先做低成本否决。")
++    note(674,"神经引导的独立优势在公开地图上仍未成立。将这项未达标目标与几何成功率、单窗时延、整路结果分别报告。",True,h=62)
++    end()
++
++
+ def boundary():
+-    head("18     /     结果边界","固定条件下还有多少改进空间",
++    head("35     /     结果边界","固定条件下还有多少改进空间",
+          "区分能否找到可行解、能否按时找到以及它在真实机器人上是否可执行。下表中的可行性仅讨论静态几何与本研究的速度和加速度约束。","closure.csv    /    bracket_audit.csv    /    isometry*.csv    /    barn*.csv")
+-    a=summary("oneclock_original")["gate"]
++    a=summary("jointcover_original")["gate_joint"]
+     m=summary("wave_original")["bucket"]
+     h2(161,"给定问题的经验边界与否定证据")
+     table(182,["条件","在线通过","离线有解","余量","最大净增百分点"],[
+@@ -590,14 +845,14 @@
+ 
+ 
+ def conclusion():
+-    head("19     /     科研判断","可以开始写哪些结论",
++    head("36     /     科研判断","可以开始写哪些结论",
+         "最有依据的主线是闭实体接触、违反见证反馈与可审查的可行性边界。在这个主线上，学习实验提供了有价值的限制条件。","docs/mf11_paper_contributions.md    /    docs/mf11_reproduction.md")
+     h2(164,"保留的实现与证据")
+     para(191,"需要保持原始支撑点时优先用实体约束和有限次校正。固定首尾状态及总时长但允许换内部结点时，可增加窗内几何重构。遇到切块端点阻塞时，把支撑域移到可行位置或单列整路重搜。对每个输出保留系数、时长、验证和复核记录。")
+     h2(279,"不再扩大什么")
+     para(305,"不继续堆叠对偶或逐接触预测器，不以单一学习停止模型替换几何判断。给足简单几何搜索后，网络的跨图独立优势尚不成立。不能将已有的分离轴、约束交换、图搜索、Bernstein 包围或神经分类器本身宣称为首创。")
+     h2(397,"下一项值得投入的比较")
+-    para(424,"先完成论文方法与消融章节，再进行同一实体模型、同一初始路径、同一验收器下的外部连续规划器盲测。面向部署应单设非完整动力学和误差余量，优先验证定位、地图和跟踪误差怎样影响净空与可行率。")
++    para(424,"现有外部优化器对照可用于方法与消融章节。投稿前在新的建筑上做独立人员的盲测，统一几何与验收。面向部署应单设非完整动力学和误差余量，优先验证定位、地图和跟踪误差怎样影响净空与可行率。")
+     line(505)
+     h2(538,"如何核查")
+     para(563,"仓库基准提交 63ebcda36228725306bb231262240eb5c8279f5e。运行说明、完整统计表、失败分析、数学证明与研究日志分别在 docs/mf11_*.md。原始数据的索引、表格和证书位于 results/mf11。结果页可按方法、地图、轮廓和任务编号复查。",sz=10.2,limit=623)
+@@ -608,14 +863,18 @@
+         ("Stern 等，SoCS 2019","https://movingai.com/benchmarks/mapf.html"),
+         ("Glass-aware SLAM","https://github.com/VincentasR/Glass-aware-SLAM-project/tree/c15f2b942e9d36da29a4284679831164175c0c56"),
+         ("warehouse_project","https://github.com/AlexanderRex/warehouse_project/tree/4566daf8e20437a70a3e00e7910aae939883a47d"),
+-        ("研究仓库","https://github.com/aaz-cell/Neural-Swept-Volume-Planner")]
++        ("研究仓库","https://github.com/aaz-cell/Neural-Swept-Volume-Planner"),
++        ("激光图与数据准备","https://github.com/PRBonn/ir-mcl/blob/main/PREPARE_DATA.md"),
++        ("IPA 房间与布局数据","https://github.com/ipa320/ipa_coverage_planning/blob/986c18384ed884dadd3bc857cd0c47c13b7d4716/ipa_room_segmentation/readme.md"),
++        ("STOMP 代码","https://github.com/ros-industrial/stomp/tree/b1a87c80f7338caae25a5c689b876da15492aa75"),
++        ("STOMP 原论文","https://doi.org/10.1109/ICRA.2011.5980280")]
+     for i,(v,url)in enumerate(refs):
+         x=M+(i%2)*D/2
+-        y=675+22*(i//2)
++        y=670+17*(i//2)
+         text(x,y,v,10.2,BLUE)
+         line(y+3,x,width(v,10.2),BLUE,.5)
+         c.linkURL(url,(x,H-y-5,x+width(v,10.2),H-y+12),relative=0,thickness=0)
+-    text(M,748,"本报告为实验研究记录。公开任务用于静态离线比较，不构成官方导航竞赛成绩。",9.8,MUTED)
++    text(M,761,"本报告为实验研究记录。公开任务用于静态离线比较，不构成官方导航竞赛成绩。",9.8,MUTED)
+     end()
+ 
+ 
+@@ -631,7 +890,7 @@
+         raise ValueError("This text refers to the original run. Use your own tables in a replica.")
+     data=io.BytesIO()
+     c=canvas.Canvas(data,pagesize=A4,pageCompression=1,invariant=1)
+-    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,recovery,extra,boxes,boundary,conclusion):
++    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,recovery,extra,boxes,outside,joint,outline,nav,barncase,fine,aperture,buildings,rotate_test,dual_evidence,milan,foreground,handoff,reserve_check,order_check,newlayer,final_table,boundary,conclusion):
+         render()
+     c.save()
+     writer=PdfWriter()
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -165,5 +165,6 @@
+    stage_reserve
+    stage_order
+    stage_bins
++   pinned result_index "$F/outcomes11.py"
+   fi;;
+ esac

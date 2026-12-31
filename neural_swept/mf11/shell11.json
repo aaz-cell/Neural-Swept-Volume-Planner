@@ -1,0 +1,6 @@
+{
+ "version":"11.144","test_seed":121434,"repeat_seed":121435,
+ "hypothesis":"Avoid the larger number of residual-mask free intervals by intersecting the two endpoint layers before subtracting the rotation-only footprint.",
+ "control":"Same raw tasks and memory limit as 11.143. The eager label refers to 11.139 using complete turn masks.",
+ "advance":"No extra cap failures or path divergence, both large-map median improvements retained. Confirm event counters on all connected small cases."
+}

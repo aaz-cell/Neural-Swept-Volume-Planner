@@ -1,0 +1,11 @@
+{
+ "version":"11.181",
+ "seed":121810,
+ "cap":35.0,
+ "hypothesis":"A local positive proxy for connectivity can suppress a map-wide negative test on simple inputs without paying for optimization on genuinely disconnected inputs. Only a global negative test can use topology to refuse an attempt. The endpoint test remains a refusal only. Preserve all geometry proofs and timing checks.",
+ "populations":{"fine":72,"stress":96,"ros2":169,"bonn":415,"laserhold":556,"ipa":1775},
+ "methods":["detour_joint","pin_joint","defer_joint","no_cut_joint","crop_joint"],
+ "contrasts":[["defer_joint","detour_joint"],["pin_joint","detour_joint"],["defer_joint","pin_joint"],["defer_joint","no_cut_joint"],["crop_joint","detour_joint"],["crop_joint","pin_joint"],["crop_joint","defer_joint"]],
+ "cost":"No shared pre-index. Build all masks and local connectivity graphs inside each arm. Include all tasks and independent online predicates. The two primary comparisons with detour are crop and defer. Report labels and verification for all arms including controls.",
+ "status":"Historical diagnostic except for any explicitly frozen subsequent map split. Keep all -1 pp non-inferiority tests separate from tests of time reduction."
+}

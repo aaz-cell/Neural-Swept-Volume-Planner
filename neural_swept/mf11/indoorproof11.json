@@ -1,0 +1,8 @@
+{
+ "version":"11.148",
+ "seed":121480,
+ "manifest":"30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+ "hypothesis":"Can the graphs already used for exclusions also supply a collision-free reconstruction at the original splice duration? Compare constrained projection and its continuous contact correction on all remaining paired room cases.",
+ "protocol":"Posterior only. All window and whole-route tasks still open at the end of IPA level 1. Do not change online results. Try every remaining task on the first graph, then only inconclusive tasks at the next resolution. Do not use task number or geometry identifiers for solver choices. No connectivity success without reconstructed polynomials, integer and GEOS checks. Augment the online witness inventory only after successful review.",
+ "slices":[1,8,32],"proposal_spacing":0.055,"levels":[[4,256],[8,512]]
+}

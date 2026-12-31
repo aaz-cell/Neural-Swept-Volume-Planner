@@ -1,0 +1,8 @@
+{
+  "version":"11.167",
+  "scope":"Initial frozen MF10 windows only. Full closed entity distances at nested times vs complete trajectories on diagnostic point witnesses. No timed planning results and no release decision here.",
+  "hypothesis":"If geometry and time sampling errors are distinct, some initial violations should be missed by only one of the two relaxations. Quantify their overlap without changing any denominator.",
+  "tests":"All true task-level events in portable/start. A uniform N test includes N+1 times per original segment, including both ends. Nested levels N=1,2,..,1024 powers of two. Entire time cells may be pruned only with a conservative proof. Point comparison is the earlier G5 plus fallback.",
+  "max_power":10,
+  "seed":121670
+}

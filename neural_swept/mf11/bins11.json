@@ -1,0 +1,113 @@
+{
+ "version": "11.183",
+ "seed": 121830,
+ "cap": 35,
+ "pairs": 32,
+ "distance_m": [
+  1.2,
+  20
+ ],
+ "fields": [
+  "plain",
+  "bins"
+ ],
+ "variants": {
+  "plain": "",
+  "bins": "_trashbins"
+ },
+ "bodies": [
+  "rect",
+  "lip183"
+ ],
+ "new": [
+  [
+   -0.43,
+   -0.25
+  ],
+  [
+   0.405,
+   -0.25
+  ],
+  [
+   0.405,
+   -0.11
+  ],
+  [
+   0.14,
+   -0.11
+  ],
+  [
+   0.14,
+   0.08
+  ],
+  [
+   0.37,
+   0.08
+  ],
+  [
+   0.37,
+   0.23
+  ],
+  [
+   -0.19,
+   0.29
+  ],
+  [
+   -0.43,
+   0.18
+  ]
+ ],
+ "origin": "integer pixel centres at half-cell offsets in the same frame as IPA, 5 cm pitch",
+ "prior": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+ "question": "Does an endpoint probe and a connectivity crop still reduce cost in held-out static views, including windows without an immediate fixed-end violation? Secondary measured cost of skipping connectivity on a solver that already screens endpoints.",
+ "protocol": "All 20 layouts and fixed clusters of ipa11.json, both the plain and _trashbins views. No earlier input endpoint in either view on the same layout is reused. Both bodies and views share endpoints, +x heading, MF10 prep and 35 ms. Static raster transfer only. Do not interpret variants as new buildings. No training or retuning.",
+ "primary": "crop_joint vs detour_joint on all windows of _trashbins. Noninferiority threshold -1 pp; target 15% mean time saving including failures. Resample whole floor clusters 10000 times. Secondary plain view, arm vs pin, paired failure and fixed endpoint decomposition, exposure to clutter and body. Report views separately even if masks match.",
+ "methods": [
+  "B2_joint",
+  "B5_joint",
+  "C6_joint",
+  "gate_joint",
+  "detour_joint",
+  "pin_joint",
+  "defer_joint",
+  "crop_joint"
+ ],
+ "contrasts": [
+  [
+   "crop_joint",
+   "detour_joint"
+  ],
+  [
+   "defer_joint",
+   "detour_joint"
+  ],
+  [
+   "pin_joint",
+   "detour_joint"
+  ],
+  [
+   "crop_joint",
+   "pin_joint"
+  ],
+  [
+   "crop_joint",
+   "defer_joint"
+  ],
+  [
+   "crop_joint",
+   "gate_joint"
+  ],
+  [
+   "crop_joint",
+   "B2_joint"
+  ],
+  [
+   "crop_joint",
+   "B5_joint"
+  ],
+  [
+   "crop_joint",
+   "C6_joint"
+  ]
+ ]
+}

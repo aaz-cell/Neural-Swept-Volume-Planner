@@ -1,0 +1,209 @@
+--- /dev/null
++++ b/flow11.py
+@@ -0,0 +1,119 @@
++"""Monotone jerk reduction with verified, locally shared knot velocities."""
++from solid11 import *
++native_limits=define('limits11',I,P,P,I,P,P)
++def limits(c,t):
++ c=arr(c);t=arr(t)
++ if t.ndim!=1 or c.shape!=(len(t),6,3) or len(t)==0 or not np.isfinite(c).all() or not (np.isfinite(t)&(t>0)).all():raise ValueError("invalid limits data")
++ ctrl=bern(c,t)
++ codes=np.empty(len(t),np.int32);info=np.empty((len(t),4))
++ native_limits(ptr(ctrl),ptr(t),len(t),ptr(codes),ptr(info))
++ return codes,info
++
++def proposal(p,t):
++ # Minimize the separable quadratic majorant of the jerk energy.
++ v=np.zeros_like(p)
++ d=np.diff(p,axis=0)
++ w=d/t[:,None]**4
++ r=1./t**3
++ v[1:-1]=(w[:-1]+w[1:])/(r[:-1]+r[1:])[:,None]
++ return v
++
++def terms(c,t,v):
++ z=c.copy()
++ a=v[:-1];b=v[1:]
++ z[:,1]+=a
++ z[:,3]-=(6*a+4*b)/t[:,None]**2
++ z[:,4]+=(8*a+7*b)/t[:,None]**3
++ z[:,5]-=(3*a+3*b)/t[:,None]**4
++ return z
++
++def connect(s,p,c,t,cap=300.,rounds=5):
++ start=time.perf_counter()
++ v=proposal(p,t)
++ w=np.ones(len(p))
++ dirty=np.arange(len(t))
++ a=c.copy()
++ stats=collections.Counter()
++ for j in range(rounds+1):
++  if (time.perf_counter()-start)*1000>cap:break
++  z=terms(c,t,v*w[:,None])
++  affected=t[dirty];updated=z[dirty]
++  ok=limits(updated,affected)[0]==1
++  stats['speed_fails']+=int((~ok).sum())
++  if ok.any():
++   good=s.check(updated[ok],affected[ok],all_segments=True)[3]==1
++   ok[ok]=good
++   stats['tried_intervals']+=len(good)
++   stats['collision_fails']+=int((~good).sum())
++  stats['rounds']+=1
++  a[dirty[ok]]=updated[ok]
++  if ok.all():
++   stats['flow_knots']=int((np.linalg.norm(v*w[:,None],axis=1)>1e-8).sum())
++   stats['stops']=len(t)-1-stats['flow_knots']
++   return a,dict(stats)
++  bad=dirty[~ok]
++  old=w.copy()
++  # Damping is shared by both adjacent segments at the knot.
++  change=np.unique(np.r_[bad,bad+1])
++  w[change]*=.5 if j+2<rounds else 0.
++  changed=np.flatnonzero(old!=w)
++  if not len(changed):break
++  dirty=np.union1d(bad,np.r_[changed-1,changed])
++  dirty=dirty[(dirty>=0)&(dirty<len(t))]
++ stats.update(rollback=1)
++ return c,dict(stats,flow_knots=0,stops=len(t)-1)
++
++def test():
++ from front11 import profile
++ from repair11 import metrics,joints
++ rng=np.random.default_rng(116111)
++ worst=0;results=[]
++ for _ in range(240):
++  n=int(rng.integers(2,32))
++  q=rng.uniform(-2.,2.,(n+1,3)).cumsum(0)
++  c,t=profile(q)
++  d=np.diff(q,axis=0)
++  v=proposal(q,t)*rng.uniform(size=(n+1,1))
++  a=terms(c,t,v)
++  assert metrics(a,t)['join']<1e-8
++  assert np.max(abs(a[:,0]-q[:-1]))<1e-8
++  r=metrics(a,t)['jerk'];initial=metrics(c,t)['jerk']
++  assert r<=initial+1e-7
++  u=v[:-1]*t[:,None];z=v[1:]*t[:,None]
++  err=np.sum((-720*d*(u+z)+192*(u*u+z*z)+336*u*z)/t[:,None]**5)
++  worst=max(worst,abs(err-(r-initial)))
++  status,cert=limits(a,t)
++  probe=basis(t[:,None]*np.linspace(0,1,501),1)@a
++  acc=basis(t[:,None]*np.linspace(0,1,501),2)@a
++  raw=np.maximum.reduce([np.linalg.norm(probe[:,:,:2],axis=2)/1.25,abs(probe[:,:,2])/2.1,
++            np.linalg.norm(acc[:,:,:2],axis=2)/1.55,abs(acc[:,:,2])/4.5]).max(1)
++  assert (raw<=cert[:,1]+1e-10).all()
++  assert (limits(c,t)[0]==1).all()
++  results.append([n,(status==1).sum(),r/initial])
++ assert worst<1e-6
++ # Velocity extremum between two MF10 mid-calculation samples.
++ x=(21.5/64)
++ c=np.zeros((1,6,3))
++ c[0,1,0]=1.25002-x*x
++ c[0,2,0]=x;c[0,3,0]=-1./3
++ assert valid_dynamics(c,np.ones(1))
++ assert limits(c,np.ones(1))[0][0]==0
++ print("jerk bound, derivative intervals",len(results),np.sum(results,0)[:2],np.mean(results,0)[2],worst)
++
++def archive(tag):
++ rows=read(OUT/(tag+'.csv'))
++ out=[]
++ for (k,),batch in group([r for r in rows if r['success']=='1'],'archive').items():
++  with np.load(OUT/tag/k,allow_pickle=False) as f:
++   for r in batch:
++    prefix=r['record']
++    c,t=f[prefix+'_c'],f[prefix+'_t']
++    start=time.perf_counter()
++    x,info=limits(c,t)
++    elapsed=(time.perf_counter()-start)*1000
++    out.append(dict(uid=r['uid'],method=r['method'],dataset=r['dataset'],ms=elapsed,status='violation' if 0 in x else ('unresolved' if -1 in x else 'ok'),n=len(t),sampled=r['dynamic'],lower=info[:,0].max(),upper=info[:,1].max(),max_depth=info[:,3].max()))
++ write(OUT/(tag+'_dynamics.csv'),out)
++ print(tag,'continuous dynamics',len(out),collections.Counter(v['status'] for v in out))
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ else:archive(sys.argv[1])
+--- a/front11.py
++++ b/front11.py
+@@ -31,6 +31,8 @@
+ 
+ def replan(g,task,name,method='lattice',cap=500,record=None):
+  start=now()
++ velocity=method in ('flow','compactflow','shiftflow')
++ if velocity:method={'flow':'turn','compactflow':'prefixpath','shiftflow':'shift'}[method]
+  s=Solid(partition(name)[0],g,gate=2)
+  v=collections.Counter()
+  yaw=np.pi/2 if g.discs else g.origin[2]
+@@ -70,6 +72,13 @@
+   p,costs=shorten(s,p,method,max(0.,cap-ms(start)-.04*len(p)))
+   v.update(costs);v['shortcut_ms']=ms(tic)
+  c,t=profile(p)
++ if velocity:
++  from flow11 import connect,limits
++  tt=now()
++  c,info=connect(s,p,c,t,cap-ms(start)-.04*len(p))
++  v.update(info)
++  v['flow_ms']=ms(tt)
++  if not (limits(c,t)[0]==1).all():return finish(s,g,None,None,ep,v,'dynamic_unresolved',start,cap)
+  v.update(dict(n=len(t),turns=int((np.abs(np.diff(p[:,2]))>1.e-8).sum()),fit_ms=ms(tic)))
+  return finish(s,g,c,t,ep,v,'ok',start,cap,record)
+ 
+--- /dev/null
++++ b/limits11.hpp
+@@ -0,0 +1,52 @@
++// Independent continuous-time check on Bezier velocities and accelerations.
++// Integrated into the optional non-stop alternatives, diagnostic for MF10 parity.
++namespace mf11 {
++struct Limits {
++ int pieces=0, maxDepth=0;
++ double peak=0.,upper=0.;
++ static double ratio(Pose v,int d){
++  if(!v.valid())return std::numeric_limits<double>::infinity();
++  return std::max(v.p.norm()/(d==1?1.25:1.55),std::abs(v.a)/(d==1?2.1:4.5));
++ }
++ int prove(const Pose*x,int m,int order,int depth){
++  ++pieces; maxDepth=std::max(maxDepth,depth);
++  double hi=0;
++  for(int j=0;j<m;j++)hi=std::max(hi,ratio(x[j],order));
++  peak=std::max({peak,ratio(x[0],order),ratio(x[m-1],order)});
++  if(peak>1.)return 0;
++  if(hi+1e-10<=1.){upper=std::max(upper,hi+1e-10);return 1;}
++  if(depth>=16)return -1;
++  std::array<Pose,5>a,b,work;
++  for(int i=0;i<m;++i)work[i]=x[i];
++  for(int k=0;k<m;k++){
++   a[k]=work[0];b[m-1-k]=work[m-1-k];
++   for(int j=0;j<m-k-1;++j)work[j]=(work[j]+work[j+1])*.5;
++  }
++  int l=prove(a.data(),m,order,depth+1);
++  if(l==0)return 0;
++  int r=prove(b.data(),m,order,depth+1);
++  return r==0?0:std::min(l,r);
++ }
++ int segment(const Curve&b,double T){
++  std::array<Pose,5> dv;
++  for(int k=0;k<5;k++)dv[k]=(b[k+1]+b[k]*(-1.))*(5./T);
++  int v=prove(dv.data(),5,1,0);
++  if(!v)return 0;
++  for(int k=0;k<4;k++)dv[k]=(dv[k+1]+dv[k]*(-1.))*(4./T);
++  int a=prove(dv.data(),4,2,0);
++  return a==0?0:std::min(a,v);
++ }
++};
++}
++extern "C" int limits11(const Curve*ctrl,const double*t,int n,int*codes,double*info){
++ int rc=1;
++ for(int i=0;i<n;++i){
++  Limits l;
++  int z=l.segment(ctrl[i],t[i]);
++  codes[i]=z;
++  info[4*i]=l.peak;info[4*i+1]=z==1?l.upper:1e30;
++  info[4*i+2]=l.pieces;info[4*i+3]=l.maxDepth;
++  if(z==0||rc==1)rc=z;
++ }
++ return rc;
++}
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -374,3 +374,4 @@
+ #include "collector11.hpp"
+ #include "elastic11.hpp"
+ #include "reduce11.hpp"
++#include "limits11.hpp"

@@ -1,0 +1,294 @@
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='ipa':
++        from ipa11 import stream
++        yield from stream()
++        return
+     if split=='laserhold':
+         from laserhold11 import stream
+         yield from stream()
+--- /dev/null
++++ b/ipa11.json
+@@ -0,0 +1,24 @@
++{
++ "version":"11.141",
++ "question":"Does lazy row reachability generalize to paired indoor plans with furniture? Confirm identical completed routes per graph. On MF10 frozen initial windows, compare the transfer of the two geometry reconstruction policies against the strongest historical controls and identical gates.",
++ "source":"https://codeload.github.com/ipa320/ipa_coverage_planning/tar.gz/986c18384ed884dadd3bc857cd0c47c13b7d4716",
++ "ref":"986c18384ed884dadd3bc857cd0c47c13b7d4716",
++ "sha256":"63280bd7534eb53eb8bc96ad80961297d31cdd33a5817e60f43c0f67f90cdab1",
++ "source_note":"Fraunhofer IPA room segmentation test maps. Mostly drawn. Some may share sources with other cohorts. Obtain from upstream under applicable conditions, no redistribution here.",
++ "pitch":0.05,"front_radius":0.21,
++ "maps":["Freiburg101_scan","Freiburg52_scan","Freiburg79_scan","NLB","lab_a_scan","lab_b_scan","lab_c_scan","lab_d_scan","lab_f_scan","lab_intel","lab_ipa","office_a","office_b","office_c","office_d","office_e","office_f","office_g","office_h","office_i"],
++ "primary":["NLB","office_a","office_b","office_c","office_d","office_e","office_f","office_g","office_h","office_i"],
++ "clusters":{"office_a":"office_ab","office_b":"office_ab","lab_c_scan":"fr79_c","Freiburg79_scan":"fr79_c"},
++ "views":{"plain":"","furnished":"_furnitures"},
++ "seed":121410,"pairs":48,"distance_m":[1.2,20],
++ "bodies":["rect","slot126","arm141"],
++ "new":[[-0.44,-0.28],[0.4,-0.28],[0.4,0.005],[0.12,0.005],[0.12,0.24],[-0.02,0.31],[-0.44,0.31]],
++ "task":"Raster origin bottom left. All nonopaque or RGB min below 250 is occupied. Draw distinct unordered pairs uniformly from pixels white in both views, without reusing endpoint cells, randomize orientation of pair through draw order. Fixed +x end headings. Retain every invalid endpoint, front failure, repair failure, timeout, and unresolved result.",
++ "cap":35,
++ "methods":["B2_joint","B5_joint","C6_joint","base_joint","gate_joint","detour_joint"],
++ "contrasts":[["detour_joint","gate_joint"],["detour_joint","base_joint"],["gate_joint","base_joint"],["gate_joint","B2_joint"],["gate_joint","B5_joint"],["gate_joint","C6_joint"]],
++ "route_cap":500,
++ "routes":["compact_pages","compact_diagonal","compact_eager16","compact_demand16","compact_eager32","compact_demand32"],
++ "route_contrasts":[["compact_demand16","compact_eager16"],["compact_demand32","compact_eager32"],["compact_demand32","compact_demand16"],["compact_demand32","compact_diagonal"],["compact_diagonal","compact_pages"]],
++ "inference":"Evaluate office/NLB as primary group using prespecified floor clusters. Other ten layouts are auxiliary, with possible historical overlap. Study the effect of furniture within common-valid, matched endpoints. The same geometry-bound, independently audited 90 mm standard applies throughout."
++}
+--- /dev/null
++++ b/ipa11.py
+@@ -0,0 +1,211 @@
++"""Predeclared paired transfers on IPA room segmentation maps.
++
++No IPA input is used for network training. Views of the same layout have
++the same source and destination cells, body, and initial endpoint heading.
++"""
++from pathlib import Path
++from collections import Counter
++import sys,os,hashlib,io,json,tarfile,pickle
++from PIL import Image
++import numpy as np
++import shapely as sh
++from scipy.ndimage import distance_transform_edt
++from protocol import OUT,write,dump,read,atomic,sha,partition,parallel,legacy,old,group,Grid
++from bonn11 import manifest,grid_hash,uid
++from laserhold11 import register as previous
++
++ROOT=OUT/'ipa'
++CONF=Path(__file__).with_suffix('.json')
++S=json.loads(CONF.read_text())
++RAW=Path(os.getenv('MF11_IPA',str(OUT/'raw/ipa-986c1838.tar.gz')))
++
++def register():
++    previous()
++    b=np.asarray(S['new'],float)
++    geom=sh.Polygon(b)
++    assert geom.is_valid and geom.exterior.is_ccw and geom.contains(sh.Point(0,0))
++    assert geom.area<.99*geom.convex_hull.area
++    legacy.register('arm141',b)
++    if not np.array_equal(partition('arm141')[0],b):raise ValueError('unexpected shape registration')
++    return {n:hashlib.sha256(partition(n)[0].tobytes()).hexdigest()for n in S['bodies']}
++
++def white(key):
++    if sha(RAW)!=S['sha256']:raise ValueError('IPA sha256')
++    result={}
++    prefix='ipa_coverage_planning-'+S['ref']+'/ipa_room_segmentation/common/files/test_maps/'
++    with tarfile.open(RAW,'r:gz') as z:
++        for name,suffix in S['views'].items():
++            f=z.getmember(prefix+key+suffix+'.png')
++            if not f.isfile()or not 0<f.size<10485760:raise ValueError(f.name)
++            png=z.extractfile(f).read()
++            with Image.open(io.BytesIO(png)) as image:
++                rgba=np.asarray(image.convert('RGBA'))
++                a=(rgba[:,:,:3].min(axis=-1)>=250)&(rgba[:,:,3]==255)
++                result[name]=np.ascontiguousarray(a[::-1])
++    if result['plain'].shape!=result['furnished'].shape:raise ValueError('unaligned raster size')
++    return result
++
++def grid(a):
++    r=S['pitch']
++    g=Grid(~a,r,(0.,0.,0.))
++    edge=np.diff(np.pad(g.a.astype(np.int8),((0,0),(1,1))),axis=1)
++    left,right=np.argwhere(edge==1),np.argwhere(edge==-1)
++    assert np.array_equal(left[:,0],right[:,0]) and np.sum(right[:,1]-left[:,1])==g.a.sum()
++    g.ij=left
++    g.tree=sh.STRtree(sh.box(left[:,1]*r,left[:,0]*r,right[:,1]*r,(left[:,0]+1)*r))
++    g.wall=sh.box(0,0,*g.size)
++    g.front=np.ascontiguousarray(distance_transform_edt(a)*r<S['front_radius'],np.uint8)
++    return g
++
++def draw(key,both):
++    common=both['plain']&both['furnished']
++    cells=np.argwhere(common)
++    rng=np.random.default_rng(S['seed']+S['maps'].index(key))
++    low,high=S['distance_m'];used=set();tasks=[]
++    for _ in range(100000):
++        i,j=rng.integers(0,len(cells),size=2)
++        if i in used or j in used:continue
++        a,b=cells[[i,j]]
++        d=np.linalg.norm(b-a)*S['pitch']
++        if low<=d<=high:
++            tasks.append((len(tasks),a,b,d))
++            used.update((i,j))
++            if len(tasks)==S['pairs']:return tasks
++    raise ValueError('insufficient endpoint pairs')
++
++def path(key,view,name):return ROOT/(key+'_'+view+'_'+name+'.pkl')
++
++def make(key):
++    register()
++    both=white(key)
++    tasks=draw(key,both)
++    meta=[]
++    for view,a in both.items():
++        g=grid(a)
++        folder=key+'_'+view
++        cluster=S['clusters'].get(key,key)
++        dataset='ipa_office' if key in S['primary'] else 'ipa_other'
++        meta.append(dict(layout=key,view=view,dataset=dataset,map=cluster,width=a.shape[1],height=len(a),
++            grid=grid_hash(g),free=int(a.sum()),runs=len(g.ij),
++            added=int((both['plain']&~a).sum()),removed=int((~both['plain']&a).sum())))
++        for name in S['bodies']:
++            target=path(key,view,name)
++            if target.exists():continue
++            rows=[]
++            for t in tasks:
++                m,sc=old.prep(g,t,name)
++                m.update(layout=key,view=view,uid=uid(('ipa',folder,name,g.r),m),dataset=dataset,map=cluster,resolution=g.r)
++                rows.append((m,sc))
++            atomic(target,pickle.dumps(rows,protocol=5))
++            print(key,view,name,Counter(m['front']for m,_ in rows),flush=True)
++    return meta
++
++def frozen(build=False):
++    shapes=register()
++    file=ROOT/'lock.json';goal=ROOT/'tasks.csv'
++    if build:
++        segments=parallel(make,S['maps'],min(6,int(os.getenv('WORKERS','3'))))
++        meta=[v for batch in segments for v in batch]
++        write(ROOT/'grids.csv',meta)
++        records=[]
++        for key in S['maps']:
++            for view in S['views']:
++                for name in S['bodies']:
++                    records.extend(manifest(m,sc)for m,sc in pickle.loads(path(key,view,name).read_bytes()))
++        assert len(records)==len(S['maps'])*len(S['views'])*len(S['bodies'])*S['pairs']==len(group(records,'uid'))
++        for key,rows in group(records,'layout','id').items():
++            assert len(group(rows,'src','dst'))==1 and len(group(rows,'name','view'))==len(rows)==6
++        tmp=ROOT/('prepare_'+str(os.getpid())+'.csv')
++        write(tmp,records)
++        state=dict(n=len(records),archive=sha(RAW),profiles=shapes,protocol=sha(CONF),tasks=sha(tmp),
++            grids=sha(ROOT/'grids.csv'),cases=Counter(r['front']for r in records))
++        if file.exists()and json.loads(file.read_text())!=state:raise ValueError('inconsistent lock')
++        tmp.replace(goal);dump(file,state)
++    s=json.loads(file.read_text())
++    if s['archive']!=S['sha256'] or s['profiles']!=shapes or s['protocol']!=sha(CONF)or s['tasks']!=sha(goal) or s['grids']!=sha(ROOT/'grids.csv'):
++        raise ValueError('corrupt identity')
++    return s
++
++def stream(route=False):
++    frozen()
++    grids={(r['layout'],r['view']):r['grid']for r in read(ROOT/'grids.csv')}
++    expected={r['uid']:r for r in read(ROOT/'tasks.csv')}
++    j=0
++    for key in S['maps']:
++        both=white(key)
++        tasks=draw(key,both)
++        for view,a in both.items():
++            g=grid(a)
++            assert grid_hash(g)==grids.pop((key,view))
++            for name in S['bodies']:
++                rows=pickle.loads(path(key,view,name).read_bytes())
++                for (m,sc),t in zip(rows,tasks,strict=True):
++                    assert (m['layout'],m['view'],m['name'],m['id'])==(key,view,name,t[0])
++                    assert (m['src'],m['dst'])==(str(t[1]),str(t[2]))
++                    assert (sc is not None)==(m['front']=='repair')
++                    assert {k:str(v)for k,v in manifest(m,sc).items()}=={k:v for k,v in expected.pop(m['uid']).items()if v}
++                if route:rows=[(m,t)for(m,_),t in zip(rows,tasks,strict=True)]
++                yield j,g,rows
++                j+=1
++    assert not grids and not expected
++
++def tests():
++    state=frozen()
++    n=0;profile=[];gen=np.random.default_rng(S['seed'])
++    for j,g,rows in stream(True):
++        n+=len(rows)
++        label=rows[0][0]
++        ij=np.vstack([t[1:3]for m,t in rows])
++        assert len(np.unique(ij,axis=0))==len(ij) and not g.a[tuple(ij.T)].any()
++        xy=(ij[:,::-1]+.5)*g.r
++        np.testing.assert_allclose(g.world(ij),xy,rtol=0,atol=1.e-12)
++        assert np.array_equal(g.index(xy),ij)
++        # Geometry check: isolated cells versus exact horizontal runs at rotated poses.
++        b=partition(label['name'])[0]
++        diffs=[]
++        for i in range(len(ij)):
++            lo=np.maximum(ij[i]-26,0);hi=np.minimum(ij[i]+27,g.a.shape)
++            k=np.argwhere(g.a[lo[0]:hi[0],lo[1]:hi[1]])+lo
++            if not len(k):continue
++            p=k[:,::-1]*g.r
++            boxes=sh.box(p[:,0],p[:,1],p[:,0]+g.r,p[:,1]+g.r)
++            yaw=gen.uniform(-np.pi,np.pi)
++            c,s=np.cos(yaw),np.sin(yaw)
++            shape=sh.Polygon(xy[i]+b@np.array([[c,s],[-s,c]]))
++            boundary=shape.distance(g.wall.boundary)
++            d=min(float(sh.distance(shape,boxes).min()),boundary)
++            if d>.38:continue
++            actual=g.distances(b,np.array([[*xy[i],yaw]]))[0]
++            diffs.append(abs(d-actual))
++            if len(diffs)>=10:break
++        assert diffs and max(diffs)<1.e-8
++        profile.append(dict(layout=label['layout'],view=label['view'],name=label['name'],cases=len(diffs),worst=max(diffs)))
++    assert n==state['n']
++    write(ROOT/'geometry_tests.csv',profile)
++    print('matched raw endpoints',n,'cases',sum(r['cases']for r in profile),'worst',max(r['worst']for r in profile))
++
++def run(mode):
++    state=frozen()
++    if mode=='window':
++        from joint_trial11 import compare
++        compare('ipa_window','ipa',{**S,'inputs':state},state['cases']['repair'])
++    elif mode=='route':
++        from guard11 import solve,audit
++        from activegraph11 import attempt
++        from traverse11 import paired11,audit_route
++        from subcover_trial11 import report
++        def arm(g,task,name,kind,cap):
++            fn=solve if kind in ('compact_pages','compact_diagonal')else attempt
++            return fn(g,task,name,kind,cap)
++        paired11.compare('ipa_route','ipa',True,S['routes'],S['route_cap'],S['seed'],arm,audit_route,
++            stamp=dict(inputs=state,trial=S),population=state['n']-state['cases'].get('endpoint',0),
++            source=lambda:stream(True))
++        report('ipa_route',S['route_contrasts'])
++        audit('ipa_route')
++    else:raise ValueError(mode)
++
++if __name__=='__main__':
++    for cmd in sys.argv[1:]:
++        if cmd=='freeze':print(frozen(True))
++        elif cmd=='test':tests()
++        else:run(cmd)
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,9 +45,9 @@
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph"):
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","ipa_"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    for sub in ("bonn","laserhold","caliper","slit","strand"):
++    for sub in ("ipa","bonn","laserhold","caliper","slit","strand"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+@@ -66,7 +66,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     files.extend((o/"portable").glob("*/checks.csv"))
+     files.extend((o/"portable").glob("*/binding.json"))
+-    for folder in ("bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
++    for folder in ("ipa","bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
+         for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,12 +99,12 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window','ipa_window')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
+             require(geos_ok and integer(row,'integer_code')==1 and row.get('replay_code')=='ok',tag,key,'release gate')
+-        if tag.startswith(('angular_','guard_','laserhold_route','activegraph_')):
++        if tag.startswith(('angular_','guard_','laserhold_route','activegraph_','ipa_route')):
+             require(row['guard_code']=='ok' and float(row['guard_lower'])>=SAFE and
+                     integer(row,'guard_checks')>=1 and integer(row,'integer_code')==1,
+                     tag,key,'in-clock full-route geometry')

@@ -1,0 +1,10 @@
+common,loss,method,ref,same,unexpected,win
+2630,0,gate_joint,gate,2630,0,4
+2392,0,base_joint,base,2392,0,0
+2622,0,refine_wide_joint,refine_wide,2622,0,3
+856,0,gate_joint,B2_joint,0,1411,1778
+800,0,gate_joint,C6_joint,0,1441,1834
+574,0,gate_joint,B5_joint,0,1629,2060
+2392,0,gate_joint,base_joint,2156,242,242
+2625,0,gate_joint,refine_wide_joint,77,1,9
+846,10,base_joint,B2_joint,0,1328,1546

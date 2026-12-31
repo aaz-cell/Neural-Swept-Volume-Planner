@@ -1,0 +1,7 @@
+{
+ "version":"11.150","seed":121500,
+ "hypothesis":"Memory cost, rather than intrinsic connectivity, limits outer-graph proofs on large maps. Retaining the first orientation and current frontier plus terminal equivalence should recover the same exclusion at lower peak storage.",
+ "scope":"All IPA tasks open after indoorproof and the four axis treatments. Offline only, no solver success credit.",
+ "check":"Every pair of 48 labelled cells per random scene compared to full periodic flood fill. Include terminal drops, crossing the cyclic seam, symmetric headings and boundary adjacency. Check cell count and conservative margin. Do not exclude a path from a graph that failed to build.",
+ "levels":[[4,256],[16,1024]]
+}

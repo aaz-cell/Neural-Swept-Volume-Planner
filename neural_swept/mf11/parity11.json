@@ -1,0 +1,7 @@
+{
+  "version":"11.50",
+  "purpose":"Grant precisely the same accelerated solid distance primitive to all six legacy optimizers. Preserve their original optimization dynamics and point gates. Use one absolute wall clock, include dense MF10 interval and independent GEOS plus derivative checks. Report the old-clock relaxed upper counts too.",
+  "seed":115003, "cap":35,
+  "methods":["B2","B3","B5","C0","C5","C6","base","memo"],
+  "primary":[["memo","B2"],["memo","B3"],["memo","B5"],["memo","C0"],["memo","C5"],["memo","C6"],["base","B2"],["memo","base"]]
+}

@@ -1,0 +1,169 @@
+--- /dev/null
++++ b/junction_capacity11.py
+@@ -0,0 +1,62 @@
++"""Remove the online cutoff from the entire junction workload.
++
++The same graph size bound remains in force. This follow-up diagnoses the
++trajectory family and cannot retroactively change any 35 ms decision.
++"""
++from collections import Counter
++from pathlib import Path
++import sys
++
++from junction11 import (design, config, stream, execute, startup, oneclock11,
++                        paired11, OUT, root, read, write, sha, group, tag)
++
++key='junction_capacity'
++spec=dict(version='11.94',protocol=sha(config),methods=['gate','centred','swing'],
++          contrasts=[['swing','gate'],['centred','gate'],['swing','centred']],
++          guard_ms=120000,seed=119401,reason="post hoc, identical node budgets. Never restore timed failures.")
++
++def run():
++    startup(spec['methods'])
++    n=sum(v['front']=='repair'for v in read(root/'tasks.csv'))
++    def measured(*args):
++        r,p=execute(*args)
++        if r['reason']=='timeout' or r.get('junction_code')==-1 or r['ms']>spec['guard_ms']:
++            raise RuntimeError('diagnostic watchdog')
++        return r,p
++    paired11.compare(key,'junction',False,spec['methods'],spec['guard_ms'],spec['seed'],
++              measured,oneclock11.control,stamp=spec,source=stream,population=n)
++
++def report():
++    from late_report11 import record
++    record(key,spec['contrasts'])
++    attempts=[r for r in read(OUT/(tag+'.csv'))if r['method']in spec['methods']]
++    original={(r['uid'],r['method']):r for r in attempts}
++    reference={r['uid']:r for r in attempts if r['method']=='gate'}
++    rows=[]
++    for r in read(OUT/(key+'.csv')):
++        uid,method=r['uid'],r['method']
++        same=original.pop((uid,method))
++        assert all(same[k]==r[k]for k in ('dataset','name','map'))
++        rows.append(dict(uid=uid,dataset=r['dataset'],name=r['name'],map=r['map'],method=method,
++             default_35=reference[uid]['reason'],reason_35=same['reason'],success_35=int(same['success']),
++             attempt_35=int(bool(same.get('first_stop'))),result_35=int(same.get('junction_result') or 0),
++             reason=r['reason'],success=int(r['success']),attempt=int(bool(r.get('first_stop'))),
++             result=int(r.get('junction_result')or 0),code=r.get('junction_code'),
++             shifts=r.get('junction_shifts'),ms=r['ms'],queries=r['queries']))
++    assert not original
++    write(root/'additional_diagnosis.csv',rows)
++    groups=group(rows,'uid')
++    wins=Counter()
++    for (u,),trial in groups.items():
++        have={v['method'] for v in trial if v['success']}
++        assert set(v['method']for v in trial)==set(spec['methods'])
++        wins[','.join(sorted(have)) or 'none']+=1
++    for m in spec['methods']:
++        trial=[r for r in rows if r['method']==m]
++        summary=Counter((r['reason_35'],r['reason'])for r in trial if r['attempt_35'])
++        print(m,len(trial),sum(r['success']for r in trial),summary)
++    print('memberships',wins)
++    write(root/'joint_memberships.csv',[dict(methods=k,n=v)for k,v in sorted(wins.items())])
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        {'run':run,'report':report}[op]()
+--- a/late11.sh
++++ b/late11.sh
+@@ -62,6 +62,7 @@
+  pinned junction_test "$F/test_junction11.py"
+  pinned junction_inputs "$F/junction11.py" freeze
+  pinned junction "$F/junction11.py" run report
++ pinned junction_post "$F/junction_capacity11.py" run report
+  pinned uniform "$F/uniform11.py" run report
+  pinned resource_check "$F/resource11.py" check
+  pinned point9_inputs "$F/historical_points11.py" freeze
+@@ -70,7 +71,7 @@
+  certify_file_groups axial \
+   'original uniform_original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
+-  'junction junction_window' \
++  'junction junction_window junction_capacity' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
+   'ros2 raster_dev raster_yaw raster_full raster_short' \
+   'dev veto_dev together_dev oneclock_dev' \
+--- a/pack11.py
++++ b/pack11.py
+@@ -43,7 +43,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for key in ("oneclock_original","uniform_original","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window",
++    for key in ("oneclock_original","uniform_original","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- a/paper11.py
++++ b/paper11.py
+@@ -24,7 +24,7 @@
+ M=43
+ X=W-M
+ D=X-M
+-PAGES=16
++PAGES=17
+ INK="#122E3B"
+ DARK="#234557"
+ SEA="#006C66"
+@@ -499,8 +499,32 @@
+     end()
+ 
+ 
++def extra():
++    head("15     /     补充复测","同一验证器与更早的合成任务",
++         "两个问题分别使用原始定义。公开窗口全部使用相同的共享时间覆盖树。合成任务只有原始点障碍物，不能作为完整占据区域的证据。",
++         "tables/uniform_original    /    tables/historic_6100    /    mf9_replay_manifest.csv")
++    h2(162,"所有基线使用共享时间覆盖 · 3,050 个首窗")
++    arms=['B2','B3','B5','C0','C5','C6','base','gate']
++    g=summary("uniform_original")
++    table(179,["方法","成功","比例","均时 ms","P95 ms","超时","含回放均时"],
++            [[NAMES[k],g[k]['ok'],pct(g[k]['rate']),fmt(g[k],'ms'),fmt(g[k],'p95'),g[k]['timeout'],fmt(g[k],'with_audit')] for k in arms],
++            [102,54,69,68,67,52,87],(6,7),rh=21,fs=10.2)
++    p=pair("uniform_original","gate","B2")
++    para(401,f"在本轮，窗内重构较 Row8 新增 {int(p['win']):,} 条，损失 {p['loss']} 条，净增 {100*float(p['gain']):.2f} 个百分点，地图聚类区间 {spread(p)}。该组为补充复测，同一个窗口没有获得两次尝试或两份预算。")
++    h2(481,"MF9 原编号 · 6,100 条合成点任务")
++    g=summary("historic_6100")
++    labels=[("B2","Row8"),("B5","Long"),("C6","C6"),("fast_base","零先验"),("fast_bandcoarse-2","解析五档")]
++    table(500,["方案","成功","比例","均时 ms","P95 ms","超时"],
++             [[title,g[k]['ok'],pct(g[k]['rate']),fmt(g[k],'ms'),fmt(g[k],'p95'),g[k]['timeout']] for k,title in labels],
++             [117,72,78,82,81,65],(4,),rh=21,fs=10.3)
++    p=pair("historic_6100","fast_bandcoarse-2","B5")
++    para(656,f"解析五档相对 Long 的成功率差为 {100*float(p['gain']):+.2f} 个百分点，按场景配对区间 {spread(p)}。按相同输入重新求解，共 13 个方法配置，3 个训练种子独立列出。")
++    para(715,"这是历史回测。不得把这 6,100 条重复计入新种子组，也不能将其与公开地图的成功率直接相加。",sz=10.3,limit=751)
++    end()
++
++
+ def boundary():
+-    head("15     /     结果边界","固定条件下还有多少改进空间",
++    head("16     /     结果边界","固定条件下还有多少改进空间",
+          "区分能否找到可行解、能否按时找到以及它在真实机器人上是否可执行。下表中的可行性仅讨论静态几何与本研究的速度和加速度约束。","closure.csv    /    bracket_audit.csv    /    isometry*.csv    /    barn*.csv")
+     a=summary("oneclock_original")["gate"]
+     m=summary("wave_original")["bucket"]
+@@ -519,7 +543,7 @@
+ 
+ 
+ def conclusion():
+-    head("16     /     科研判断","可以开始写哪些结论",
++    head("17     /     科研判断","可以开始写哪些结论",
+         "最有依据的主线是闭实体接触、违反见证反馈与可审查的可行性边界。在这个主线上，学习实验提供了有价值的限制条件。","docs/mf11_paper_contributions.md    /    docs/mf11_reproduction.md")
+     h2(164,"保留的实现与证据")
+     para(191,"需要保持原始支撑点时优先用实体约束和有限次校正。固定首尾状态及总时长但允许换内部结点时，可增加窗内几何重构。遇到切块端点阻塞时，把支撑域移到可行位置或单列整路重搜。对每个输出保留系数、时长、验证和复核记录。")
+@@ -560,7 +584,7 @@
+         raise ValueError("This text refers to the original run. Use your own tables in a replica.")
+     data=io.BytesIO()
+     c=canvas.Canvas(data,pagesize=A4,pageCompression=1,invariant=1)
+-    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,boundary,conclusion):
++    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,extra,boundary,conclusion):
+         render()
+     c.save()
+     writer=PdfWriter()
+--- a/reader11.py
++++ b/reader11.py
+@@ -160,6 +160,8 @@
+             n=sum(r["front"]=="repair" for r in rows(out/"junction/tasks.csv"))
+             blocks.append(("junction_window","新端点  ·  转弯补救","swing centred",n,
+                            GATE+" · 旧地图，新查询 · swing 允许转向时偏移"))
++            if (out/"junction_capacity.csv").is_file():
++                blocks.append(("junction_capacity","诊断  ·  转弯补救，无截止","swing centred",n,"同一新端点组 · 不受 35 ms 限制 · 原展开量上限 · 不回填在线结果"))
+         for key,title in [("k4","4 步"),("k8","8 步"),("k16","16 步"),
+                           ("q300","300 次"),("q1000","1,000 次"),("timed","35 ms")]:
+             tag="resource_"+key

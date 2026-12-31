@@ -1,0 +1,360 @@
+--- a/README.md
++++ b/README.md
+@@ -33,7 +33,20 @@
+ | 能否证明失败 | [closure11.py](closure11.py)、[outer_length11.py](outer_length11.py)、[scan_book11.py](scan_book11.py) | 区分无解的必要条件证书和搜索未果 |
+ | 如何复核统计 | [stats11.py](stats11.py)、[inference11.py](inference11.py)、[verify_book11.py](verify_book11.py) | 逐任务配对、按地图重采样、系数归档和验收一致性 |
+ 
+-完整命令为 `bash neural_swept/mf11/reproduce11.sh full`。继续运行时保留同一目录和源码，完成的阶段会跳过。开始新实验应换输出目录，主脚本拒绝覆盖历史研究目录。原始外部数据的获取与版本见[公开地图说明](../../docs/mf11_public_benchmarks.md)。所有对照都保留失败与超时。
++核心实验命令为 `bash neural_swept/mf11/reproduce11.sh full`。包含外部基线、实测地图、负证据、独立重放和补救对照的扩展命令为 `bash neural_swept/mf11/reproduce11.sh complete`。继续运行时保留同一目录和源码，完成的阶段会跳过。开始新实验应换输出目录，主脚本拒绝覆盖历史研究目录。原始外部数据的获取与版本见[公开地图说明](../../docs/mf11_public_benchmarks.md)。所有对照都保留失败与超时。
++
++## 只做独立核验
++
++使用 [逐任务证据包](proof11.md) 可以跳过训练、编译和计时。单独解包后用标准库从原始地图核验 3,850 个任务的起终点、3,050 个窗口的输入与拒绝分类，以及有解窗口和整路的五次多项式。额外比较 2,502 条 C6 候选的连续点验和完整实体。地图、场景文件由官方来源另行获取。
++
++|问题|实现与入口|
++|---|---|
++| 同一时钟下哪个验证方案最快 | [jointcover11.py](jointcover11.py)、[joint_trial11.py](joint_trial11.py) |
++| 复核后还能用 C6 的系数继续吗 | [referral11.py](referral11.py)、[after11.py](after11.py) |
++| 走廊宽度、朝向与完整路程的限制 | [cutset11.py](cutset11.py)、[portcheck11.py](portcheck11.py)、[wholecase11.py](wholecase11.py) |
++| 什么时候只有段内违规 | [start11.py](start11.py)、[alias11.py](alias11.py)、[depthband11.py](depthband11.py) |
++| 细栅格与实测地图 | [flat11.py](flat11.py)、[bonn11.py](bonn11.py)、[floorwork11.sh](floorwork11.sh) |
++| 如何核对统计与恢复版本 | [reader11.py](reader11.py)、[version_chain11.py](version_chain11.py)、[reconstruct11.py](reconstruct11.py) |
+ 
+ ## 解读注意事项
+ 
+--- a/door11.py
++++ b/door11.py
+@@ -18,7 +18,7 @@
+     return flag==1,int(z[0]),z[1]/2**40,int(z[2])
+ 
+ def test():
+-    from barrier11 import split_graph,cross_bound
++    from portal_negative11 import split_graph,cross_bound
+     rng=np.random.default_rng(spec['seed'])
+     b=arr(partition("L")[0])
+     assert cross_bound('L')[0]<SAFE
+--- a/evidence11.json
++++ b/evidence11.json
+@@ -42,6 +42,8 @@
+     "proof_inputs11.json",
+     "notch_cert11.py",
+     "corner_proof11.py",
++    "corner_proof11.json",
++    "even4.json",
+     "barrier11.py",
+     "barrier11.json",
+     "rings11.json"
+--- a/migration_plot11.py
++++ b/migration_plot11.py
+@@ -28,7 +28,7 @@
+     for kind,v in [('robot',w),('point',linept),('solid',line)]:
+         rows.extend(dict(panel='map',component=kind,x_m=x,y_m=y)for x,y in v)
+     rows.extend(dict(panel='levels',**r)for r in read(OUT/'tables/before/sampling.csv')if r['dataset']=='all')
+-    f=page('A 19 ms violation between two clear samples',
++    f=page('An 18.7 ms violation between two clear samples',
+            'MovingAI Street   /   Milan_2_256, scenario 636    •    original trajectory    •    1.20 × 0.50 m footprint    •    90 mm required',
+            'The line in B is a GEOS reconstruction for illustration. The time bracket and the continuous point-cloud result use independent enclosures.',6.1)
+     ax=f.add_axes([.067,.231,.237,.491])
+@@ -41,10 +41,10 @@
+     ax.plot(*(line-[x0,y0]).T,color=orange,lw=2.0)
+     ax.scatter(*(linept[-1]-[x0,y0]),color=navy,s=29,zorder=3)
+     ax.scatter(*(line-[x0,y0]).T,color=orange,s=22,zorder=4)
+-    ax.text(-.169,.109,'Body',weight='bold',color=teal)
++    ax.text(-.173,-.013,'Body',weight='bold',color=teal,rotation=65)
+     ax.text(.018,.10,'Solid',weight='bold')
+     ax.annotate('Point set',xy=(.0,.072),xytext=(.017,.049),size=9,color=navy,va='center')
+-    ax.annotate(f'{1000*a.distance(pt[k]):.1f} mm',xy=(-.035,.023),xytext=(-.143,.065),
++    ax.annotate(f'{1000*a.distance(pt[k]):.1f} mm',xy=(-.040,.046),xytext=(-.110,.099),
+         arrowprops=dict(arrowstyle='-',color=navy),color=navy,weight='bold',size=9)
+     ax.annotate(f'{d[120]:.3f} mm',xy=(-.044,-.022),xytext=(-.046,-.09),color=orange,weight='bold',size=9,
+         arrowprops=dict(arrowstyle='-',color=orange))
+@@ -78,3 +78,64 @@
+         if j<3:ax.plot([0,1],[y-.16]*2,color=gray,transform=ax.transAxes,lw=.8)
+     f.text(.045,.093,'This was the sole confirmed initial deficit missed at 128 subdivisions among the 3,044 unsafe launches. The reconstruction uses unrounded poses.',size=9.4,color=light)
+     finish(f,'24_milan',rows)
++def remainder():
++    x=read(OUT/'tables/after/launch.csv')
++    cases=[r for r in x if r['witness']=='1']
++    vals=[int(r['hi'])/1000 for r in cases]
++    assert len(x)==3050 and len(cases)==1659
++    mats=read(OUT/'tables/after/transitions.csv')
++    slopes=[]
++    f=page('Most missed violations occur between support times',
++        'MF10 C6    /    2,502 candidates passed the continuous point test    •    1,659 showed a full-area witness    •    required clearance 90 mm',
++        'A and B describe the reconstructed C6 candidates. C starts fresh from each original MF10 input. The historical failures stay in the denominator.',6.25)
++    ax=f.add_axes([.074,.268,.218,.429])
++    panel(ax,'A   Deficits after the point test')
++    ax.set_xlim(-.56,1.56);ax.set_ylim(-.56,1.56)
++    ax.tick_params(labelsize=9)
++    ax.set_xticks([0,1],['At knots','Interior only'])
++    ax.set_yticks([1,0],['At knots','Interior only'],rotation=90,va='center')
++    ax.set_ylabel('Before C6',labelpad=2)
++    ax.set_xlabel('After C6',labelpad=7)
++    lookup={(v['start'],v['end']):int(v['n'])for v in mats}
++    for i,a in enumerate(['knot','interior']):
++        for j,b in enumerate(['knot','interior']):
++            z=lookup[a,b]
++            ax.add_patch(Rectangle((j-.49,1-i-.49),.98,.98,facecolor=plt.get_cmap('Blues')(.10+.81*z/max(lookup.values()))))
++            ax.text(j,1-i,f'{z:,}',fontsize=16,weight='bold',ha='center',va='center',color='white'if z>500 else ink)
++    ax.spines[['bottom','left']].set_visible(False)
++    ax=f.add_axes([.401,.263,.221,.431]);panel(ax,'B   Worst gap, full sweep')
++    cut=[0,50,60,70,80,85,89,90]
++    labs=['Map exit','0–50','50–60','60–70','70–80','80–85','85–89','89–90']
++    total=0
++    for i,(a,b)in enumerate(zip([-1]+cut,cut)):
++        z=sum(a<v<=b for v in vals)
++        total+=z
++        col=orange if i in [0,1]else navy
++        ax.barh(7-i,z,.67,color=col)
++        ax.text(z+10,7-i,f'{z:,}',va='center',fontsize=9,color=ink,weight='bold')
++        slopes.append(dict(panel='B',gap=labs[i],count=z))
++    assert total==len(cases)
++    ax.set(yticks=np.arange(8)[::-1],yticklabels=labs,xlabel='Number of failures',xlim=(0,550))
++    ax.set_xticks([0,200,400])
++    ax.text(.01,1.014,'Minimum clearance (mm)',size=8.8,color=light,transform=ax.transAxes)
++    ax=f.add_axes([.683,.259,.277,.43]);panel(ax,'C   Recoveries out of 1,659')
++    ax.set_xlim(0,1695);ax.set_ylim(-.7,4.93)
++    for i,(k,name)in enumerate([('cross_proxy','Point proposals'),('cross_proxy_cut','Points + witness cuts'),
++                           ('cross_solid','Solid proposals'),('cross_solid_cut','Solids + witness cuts'),('joint_gate_joint','Window reconstruction')]):
++        y=4-i
++        z=sum(int(r[k])for r in cases)
++        col=teal if i==4 else navy if i>1 else blue
++        ax.barh(y,1659,.33,color=pale)
++        ax.barh(y,z,.33,color=col)
++        ax.text(0,y+.30,name,fontsize=9.2,va='baseline')
++        ax.text(1659,y+.30,f'{z:,}',ha='right',weight='bold',color=ink)
++        slopes.append(dict(panel='C',method=k,label=name,count=z))
++    ax.set_yticks([]);ax.spines['left'].set_visible(False)
++    ax.set_xticks([0,500,1000,1500]);ax.set_xlabel('Verified repairs')
++    hidden=sum(int(r['hidden'])for r in cases)
++    f.text(.048,.136,f'{hidden:,} violations ({100*hidden/len(cases):.1f}%) would be missed by a solid check restricted to knots. Six candidates cross the map boundary.',size=9.4,color=ink)
++    f.text(.048,.093,'The first four rows in C share the original timing and knot counts. The last uses the later 35 ms protocol with support refinement.',size=9.3,color=light)
++    finish(f,'25_foreground',[dict(panel='A',**r)for r in mats]+slopes)
++if __name__=='__main__':
++    alias()
++    remainder()
+--- a/pack11.py
++++ b/pack11.py
+@@ -55,7 +55,7 @@
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
+-                "jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
++                "referral_original","referral_even4","referral_dev","jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -75,7 +75,7 @@
+ }
+ stage_diagnose() {
+  pinned portal11 "$F/portal11.py"
+- pinned door "$F/barrier11.py"
++ pinned door "$F/portal_negative11.py"
+  pinned atlas24 "$F/atlas11.py" 24 128
+  pinned atlas48 "$F/atlas11.py" 48 256 U long
+  pinned atlas96 "$F/atlas11.py" 96 512 U long
+@@ -155,5 +155,11 @@
+    run_one exposure_pilot "$P" -u "$F/exposure11.py" --pilot
+    run_one exposure_full "$P" -u "$F/exposure11.py"
+    pinned exposure_tables "$F/exposure_table11.py"
++   pinned initial_figures "$F/migration_plot11.py"
++   pinned handoff_pilot "$F/referral11.py" test dev
++   pinned handoff_confirm "$F/referral11.py" original even4
++   certify_file_groups axial 'dev referral_dev' 'original referral_original' 'even4 referral_even4'
++   pinned handoff_archive "$F/dyadic11.py" summary
++   pinned handoff_ledger "$F/verify_book11.py"
+   fi;;
+ esac
+--- /dev/null
++++ b/portal_negative11.py
+@@ -0,0 +1,86 @@
++"""Negative certificates for untraversable whole-cell portals and route endpoints.
++This standalone screen never supplies a positive certificate.
++"""
++from feasibility11 import *
++from solid11 import Solid
++from functools import lru_cache
++from route11 import prepare
++
++@lru_cache(None)
++def cross_bound(name,r=1.,ny=48,nt=240):
++ # Two occupied r x r cells flanking one vacant cell at (3,3).
++ # Enumerate the continuous transversal segment *and* all orientations.
++ # The maximum of set distance is bounded even in penetration: use the
++ # unsigned solid distance 0 there, never a negative escape cost.
++ b=partition(name)[0]
++ if not Polygon(b).contains(Point(0.,0.)):return np.inf,None,None,None
++ a=np.zeros((7,7),bool);a[2,3]=a[4,3]=True
++ g=Grid(a,r).setup()
++ y,t=np.meshgrid(3*r+(np.arange(ny)+.5)*r/ny,2*np.pi*np.arange(nt)/nt)
++ q=np.c_[np.full(t.size,3.5*r),y.ravel(),t.ravel()]
++ d=g.distances(b,q)
++ direct=Solid(b,g).query(q,2*r)[:,0].clip(min=0)
++ assert abs(d-direct).max()<1.e-8
++ slack=.5*r/ny + np.linalg.norm(b,axis=1).max()*np.pi/nt + 1.e-8
++ return d.max()+slack,d.max(),slack,q[np.argmax(d)].tolist()
++
++def split_graph(g):
++ # Encode each cell by its negative half, central line and positive half.
++ # A blocked central line cuts the two halves apart. At an occupied wall no
++ # path through an open corner is possible with strictly positive clearance.
++ a=np.pad(g.a,1,constant_values=True)
++ across=a[:-2,1:-1]&a[2:,1:-1]&~g.a
++ up=a[1:-1,:-2]&a[1:-1,2:]&~g.a
++ b=(~g.a).repeat(3,0).repeat(3,1)
++ b[:,1::3]&=~across.repeat(3,0)
++ b[1::3,:]&=~up.repeat(3,1)
++ lab,n=label(b)
++ def part(q):
++  x=g.local(q[:,:2])[:,::-1]/g.r
++  i=np.floor(x).astype(int)
++  j=3*i+np.sign(x-i-.5).astype(int)+1
++  if (j<0).any() or (j>=lab.shape).any():raise ValueError('outside')
++  ans=lab[tuple(j.T)]
++  assert (ans>0).all(),(x,j)
++  return ans
++ return part,int(across.sum()+up.sum()),n
++
++def review():
++ cases=[];checks=[]
++ for name in sorted({j[2] for j in old.spec()}):
++  if name=='jackal':continue
++  upper,d,e,pose=cross_bound(name)
++  checks.append(dict(name=name,upper=upper,sample=d,error=e,pose=pose,blocked=int(upper<SAFE)))
++  print(checks[-1])
++ write(OUT/'portal_bounds.csv',checks)
++ for j in old.spec():
++  ds,f,name=j
++  if ds=='barn' or (ds!='nav' and cross_bound(name)[0]>=SAFE):continue
++  g,tasks=prepare(j)
++  if ds=='nav':comp,_,n,k=optimistic(g,partition(name)[0],8)
++  else:
++   assert g.r==1. and not g.discs
++   comp,k,n=split_graph(g)
++  for (m,sc),task in zip(original(j),tasks):
++   if m['front'] not in ('repair','direct'):continue
++   assert task[0]==m['id']
++   q=g.world(np.asarray(task[1:3]))
++   a,b=comp(q)
++   pair=dict(uid=key(m),dataset=ds,map=f,name=name,num_cuts=k,components=n,start=a,goal=b,blocked=int(a!=b),repair=int(sc is not None))
++   if sc is not None:
++    _,z,_,_=sc
++    if g.distances(partition(name)[0],z[[0,-1]]).min()>=SAFE:
++     a1,b1=comp(z[[0,-1]])
++     pair.update(local_blocked=int(a1!=b1),local_start=a1,local_end=b1)
++    else:pair.update(local_endpoint=1)
++   cases.append(pair)
++ for d,g in group(cases,'dataset').items():print(d,len(g),sum(v['blocked'] for v in g),sum(v.get('local_blocked',0) for v in g))
++ write(OUT/'route_topology.csv',cases)
++ for tag,field in [('route_front','blocked'),('route_original','blocked'),('regression','local_blocked'),('extra_original','local_blocked')]:
++  f=OUT/(tag+'.csv')
++  if not f.exists():continue
++  banned={x['uid'] for x in cases if x.get(field)}
++  positive={x['uid'] for x in read(f) if x['success']=='1'}
++  assert not positive&banned,(tag,positive&banned)
++ print('No certificate conflicts with observed successes.')
++if __name__=='__main__':review()
+--- a/proof11.md
++++ b/proof11.md
+@@ -41,3 +41,19 @@
+ - `verify_capsule11.py` 与 `wholecase11.py` 复核二进制双精度多项式、边界、动力学及全程 90 mm 间距。首窗 31,115 条记录去重后 9,585 条轨迹，整路 3,123 条。弧度连续展开，整路末端允许整周。
+ - `scope11.py` 检查固定端点与 Nav2 包围链。`cutset11.py` 只剔除能证明整个位姿盒均违反间距的单元，在其余单元外包图上检查端点连通性。`portcheck11.py` 用必经界面的行程下界排除四个超出允许时长的窗口。负证据要求连续物理路径。不能用数值拼接容差构造跨障碍瞬移。
+ - 结论限于该静态地图、指定自由 SE(2) 刚体、给定起终点和验收定义。没有检验观测地图误差、差速执行、任务可见性或学习性能。
++## 如何复核点验与完整区域不一致
++
++`portable/sampling/checks.csv` 记录初始曲线首次在均匀时刻发现违反的层数。`first=0` 表示在支撑时刻发现，正整数 $k$ 表示每段 $2^k$ 等分，−1 配合 `origin` 区分原本安全的六条。初始曲线中的 `street.Milan_2_256.map.636` 在每段 128 等分的全部采样时刻至少有 90.069 mm 净空，且旧点云在整个时间连续满足要求。`portable/alias_edge/summary.json` 中该案例的真实违反时长介于 18.695682 与 18.695796 毫秒。时长由整段叶区间求和得到，`uncertain` 同时计入上界，未计入下界。
++
++`portable/mf10_public.csv.gz` 仅为旧实验统计表。`capsule_after.json.gz` 是在当前工作区用历史求解器、种子和输入重新计算的 2,502 条点验合格的候选。在 18 项历史统计相同的前提下进行对照。历史 CSV 没有完整候选系数哈希，无法独立证明原始和重建系数逐位相同。这里只核验重建轨迹在原点云和实体上的实际表现，不利用这些候选生成任何在线结果。
++
++- `portable/after/checks.csv` 中 `point_resolved=1` 的候选有 2,502 条。历史 1,659 个真实违反见证在全实体复核中全部得到确认。旧验收成功、未决或超时标签保留。
++- `portable/components/checks.csv` 给出这 1,659 条的独立净空分层。范围为 `lower_um` 含下界、`upper_um` 不含上界。`overlap` 需要有严格内部见证，六个都是越过地图外边界。单独的 `cells_` 和 `boundary_` 列仅用于归因。所有行均拒绝，诊断分界不能用于放行。
++- `portable/transition/checks.csv` 将每个任务上已复核的 `jointcover_original/gate_joint` 系数哈希与初始输入及旧判定配对。3,050 个启动任务中，2,634 个有合格返回，其中 2,628 个同时有输入违反见证。旧点验合格、实体拒绝的 1,659 条中，有 1,637 条由原始输入重新求解并通过。另 21 条固定端点不满足，1 条位姿空间被阻隔。相同编号不表示两版的轨迹相同。
++
++如需只重查代表反例，可以在完整命令成功后执行下列步骤。输出仅写入自建复核目录。脚本对归档的多项式重新计算，不信任曲线图上的采样值。
++
++```bash
++python3 -I neural_swept/mf11/alias11.py --root results/mf11-checks --table results/mf11-checks/points.csv
++python3 -I neural_swept/mf11/bridge_history11.py --root results/mf11-checks
++```
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -51,6 +51,7 @@
+  echo ok
+ }
+ pinned(){ local job=$1;shift;run_one "$job" taskset -c "$MF11_CPU" "$P" -u "$@"; }
++run_one source_preflight "$P" -I "$F/test_sources11.py"
+ make_inputs(){
+  run_one restore "$P" "$F/restore11.py"
+  mkdir -p "$MF3_OUT/data/E" "$MF7_OUT"
+--- /dev/null
++++ b/test_sources11.py
+@@ -0,0 +1,56 @@
++"""Preflight the complete distribution, including old experiments with split names.
++
++No project imports, no downloads, no hardware discovery. Run with python3 -I.
++"""
++import ast,json,re,subprocess
++from collections import Counter
++from pathlib import Path
++
++ROOT=Path(__file__).resolve().parent
++PUBLIC={
++    'paired_report11':'evidence budgets process',
++    'portal_negative11':'review cross_bound split_graph',
++    'barrier11':'verify tasks winding',
++    'evidence11':'join tests verify',
++    'span_original11':'rerun enlarged',
++    'span11':'trial corners run',
++    'baseplots11':'checks sealed witness',
++    'paper11':'build',
++    'restore11':'main',
++    'reconstruct11':'test',
++    'entry11':'',
++    'after11':'run clear',
++    'referral11':'handoff',
++}
++
++def check(folder,api):
++    counts=Counter()
++    methods={}
++    programs={x.name for x in folder.iterdir()if x.is_file()}
++    for file in sorted(folder.iterdir()):
++        if not file.is_file():continue
++        if file.suffix=='.py':
++            source=file.read_bytes()
++            obj=ast.parse(source,filename=str(file))
++            compile(obj,filename=str(file),mode='exec')
++            methods[file.stem]={r.name for r in obj.body if isinstance(r,(ast.FunctionDef,ast.ClassDef))}
++        if file.suffix=='.sh':
++            subprocess.run(['bash','-n',str(file)],check=True)
++            for k in re.findall(r'\$F/([\w.-]+\.(?:sh|py|cpp|hpp|json))\b',file.read_text()):
++                if k not in programs:raise FileNotFoundError((file,k))
++        if file.suffix=='.json':json.loads(file.read_text())
++        counts[file.suffix]+=1
++    for name,minimum in api.items():
++        if name not in methods or not set(minimum.split()).issubset(methods[name]):
++            raise ValueError(('historical module shadowed',name,minimum))
++    portable=json.loads((folder/'evidence11.json').read_text())
++    kit=set(portable['programs'])
++    if len(kit)!=len(portable['programs']) or not kit.issubset(programs):raise ValueError('portable source list')
++    for k in kit:
++        if not k.endswith('.py'):continue
++        for ref in re.findall(r'["\']([\w.-]+11\.(?:py|json))["\']',(folder/k).read_text()):
++            if ref in programs and ref not in kit:raise ValueError(('isolated import missing',k,ref))
++    return dict(counts),len(kit)
++
++if __name__=='__main__':
++    print(check(ROOT,PUBLIC))
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window','ipa_window')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','referral_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window','ipa_window')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

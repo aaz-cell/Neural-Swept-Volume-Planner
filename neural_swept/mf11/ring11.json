@@ -1,0 +1,6 @@
+{
+ "version":"11.143","test_seed":121434,"repeat_seed":121435,
+ "question":"Can the endpoints be subtracted exactly from continuous rotated occupancy templates in the proposal graph? No relaxation of final geometry, no precomputed map, one clock for each search.",
+ "checks":"Explicit bit-mask identity versus all nominal orientations on twelve simple and nonconvex polygons. 288 generated paired cases. Repeat 64 development passes on the independent synthetic plans. Require identical path output, labels visited, and search arcs absent resource limits. Report any additional generated rows and refusals.",
+ "go":"Take to timed full-route replay only if both larger sizes (1024 and 2048) at spatial factor 3 and 32 headings reduce the median shared cost, without any additional limit or safety veto."
+}

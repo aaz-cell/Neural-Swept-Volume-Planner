@@ -1,0 +1,928 @@
+--- a/bend11.py
++++ b/bend11.py
+@@ -19,12 +19,12 @@
+ bend.argtypes=[P,P,I,D,I,P,I,P]
+ bend.restype=I
+ 
+-def propose(s,e,shift,watchdog_ms=120000,budget=1500000):
++def propose(s,e,shift,watchdog_ms=120000,budget=1500000,*,diagnostic=True):
+     p=np.empty((4096,3));params=np.zeros(4)
+     ep=np.ascontiguousarray(e,dtype=np.float64)
+     assert ep.shape==(2,3)and np.isfinite(ep).all()
+     code=bend(s.handle,ptr(ep),int(shift),watchdog_ms*.001,budget,ptr(p),len(p),ptr(params))
+-    if code==-1:raise RuntimeError("Postmortem timeout")
++    if code==-1 and diagnostic:raise RuntimeError("Postmortem timeout")
+     if code>1:
+         p=p[:code].copy()
+         assert np.max(abs(p[[0,-1]]-ep))<1.e-10
+--- a/clock11.py
++++ b/clock11.py
+@@ -58,6 +58,10 @@
+     assert info['lower']>=SAFE
+ 
+ def dataset(split):
++    if split=='junction':
++        from junction11 import stream
++        yield from stream()
++        return
+     if split=='maps2':
+         from maps2 import stream
+         yield from stream()
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -24,7 +24,7 @@
+     return dict(tag=name,pin=old,replica_pin=new,protocol=sha(p[0]),replica_protocol=sha(p[1]))
+ 
+ def same_inputs(a,b):
+-    for rel in ('maps2/tasks.csv','maps2/maps.csv','city/tasks.csv','transfer/manifest.csv',
++    for rel in ('maps2/tasks.csv','maps2/maps.csv','junction/tasks.csv','city/tasks.csv','transfer/manifest.csv',
+                 'exclusions_original.csv','exclusions_sealed.csv','exclusions_unseen.csv',
+                 'exclusions_maps2.csv','closure.csv'):
+         aa=table(a/rel)
+--- /dev/null
++++ b/junction11.json
+@@ -0,0 +1,19 @@
++{
++ "version":"11.91",
++ "class":"Separate hypothesis test on new queries on seen maps. Never update MAPF-1 or MF10 scores.",
++ "hypothesis":"At narrow crossings a proposal that shifts while rotating can reduce the false negatives of a cell centre graph. The final polynomial still needs every gate inside the original shared 35 ms clock.",
++ "source":"Same locked Moving AI archives as maps2.json. Select every file in maze and warehouse including wide passages. Select 48 equally spaced nonduplicate rows of even-2 per map after removing both orientations of all previously used pairs from even-1. Use all remaining when fewer than 48. No outcome filters.",
++ "names":["rect","U","hook11","fork11"],
++ "fork11":[[-0.495,-0.394],[0.495,-0.394],[0.495,0.394],[0.27,0.394],[0.27,0.01],[0.075,0.01],[0.075,0.245],[-0.06,0.245],[-0.06,-0.15],[-0.255,-0.15],[-0.255,0.394],[-0.495,0.394]],
++ "families":["maze","warehouse"],
++ "rows":48,
++ "tag":"junction_window",
++ "cap":35,
++ "seed":119101,
++ "methods":["B2","C6","gate","centred","swing"],
++ "contrasts":[["swing","gate"],["swing","centred"],["centred","gate"],["swing","B2"],["swing","C6"]],
++ "backend":"Oneclock with shared predicates, append cardinal search only if original search failed before reaching verification. Identical poses, durations, input copies and vetoes. Centred has in-place turns only. Swing adds the four-knot shift. Do not retry an unresolved verifier.",
++ "max_expansions":5000,
++ "subgroups":["map","family","shape","passage width from filename"],
++ "notes":"The same maps were used to find the hypothesis. This is not a new map generalization test. Shapes are fully crossed. No network is retrained here."
++}
+--- /dev/null
++++ b/junction11.py
+@@ -0,0 +1,221 @@
++"""Independent endpoint test on an existing family of maps, supplementary only."""
++import collections
++import hashlib
++import io
++import json
++from pathlib import Path
++import sys
++import zipfile
++
++import numpy as np
++import shapely as sh
++from protocol import partition,old,legacy,OUT,SAFE,write,read,atomic,sha,dump,group,bc0
++from trial11 import scene_hash,startup
++from bend11 import propose,now,ms,Solid,ramps,stretch
++from lift11 import lift
++from common11 import common,Fused
++from integer11 import joints,limits,exact,Plan,paired11
++import maps2
++import oneclock11
++
++config=Path(__file__).with_suffix('.json')
++design=json.loads(config.read_text())
++root=OUT/'junction'
++tag=design['tag']
++
++def shapes():
++    bodies=maps2.shapes()
++    key='fork11'
++    p=np.array(design[key])
++    assert sh.Polygon(p).is_valid and sh.Polygon(p).exterior.is_ccw
++    legacy.register(key,p)
++    assert np.array_equal(partition(key)[0],p)
++    bodies[key]=hashlib.sha256(p.tobytes()).hexdigest()
++    return bodies
++
++def queries(file):
++    g,previous=maps2.read_grid(file)
++    path='scen-even/'+file[:-4]+'-even-2.scen'
++    with zipfile.ZipFile(maps2.source/'mapf-scen-even.zip')as z:
++        lines=z.read(path).decode().splitlines()
++    assert lines[0].strip()=='version 1'
++    def pair(t):
++        return tuple(sorted(map(tuple,t[1:3])))
++    used={pair(t) for t in previous}
++    candidates=[]
++    for i,row in enumerate(lines[1:]):
++        if not row.strip():continue
++        a=row.split()
++        assert a[1]==file and len(a)==9 and g.a.shape==tuple(int(a[k])for k in (3,2))
++        x,y,u,v=map(int,a[4:8])
++        p,q=[len(g.a)-1-y,x],[len(g.a)-1-v,u]
++        t=i,p,q,float(a[-1])
++        for r,c in [p,q]:assert 0<=r<len(g.a)and 0<=c<g.a.shape[1]and not g.a[r,c]
++        if pair(t)in used:continue
++        candidates.append(t);used.add(pair(t))
++    n=len(candidates)
++    if not n:raise ValueError('no new input')
++    take=np.linspace(0,n-1,min(n,design['rows']),dtype=int)
++    return g,[candidates[i]for i in take]
++
++def maps():
++    return [r for r in read(maps2.root/'maps.csv')if r['family']in design['families']]
++
++def cache(one):
++    g,cases=queries(one['file'])
++    file=one['file']
++    assert maps2.fingerprint(g.a)==one['bitmap']
++    path=root/(file+'.npz')
++    csv=root/(file+'.csv')
++    if path.is_file() and csv.is_file():
++        with np.load(path,allow_pickle=False)as z:assert str(z['config'])==sha(config)
++        return read(csv)
++    data={'config':sha(config)}
++    rows=[]
++    for name in design['names']:
++        for t in cases:
++            r,sc=old.prep(g,t,name)
++            r.pop('front_ms',None)
++            idx=len(rows)
++            r.update(id=idx,scenario_row=t[0],dataset=one['family'],map=file,name=name,
++                    uid=f"even2.{file}.{t[0]}.{name}",corridor=int(file[:-4].split('-')[-1]))
++            assert (r['front']=='repair')==(sc is not None)
++            if sc is not None:
++                r.update(scene_sha=scene_hash(sc))
++                for k,a in zip("qtp",sc[1:],strict=True):data[f'{idx}_{k}']=a
++            rows.append(r)
++    d=io.BytesIO()
++    np.savez_compressed(d,**data)
++    atomic(path,d.getvalue());write(csv,rows)
++    return read(csv)
++
++def identity():
++    return dict(design=sha(config),shapes=shapes(),tasks=sha(root/'tasks.csv'),
++               source=sha(maps2.root/'tasks.csv'),caches={p.name:sha(p)for p in sorted(root.glob('*.npz'))})
++
++def freeze():
++    maps2.fetch()
++    assert maps2.settings()==json.loads((maps2.root/'lock.json').read_text())
++    shapes()
++    trials=[r for m in maps()for r in cache(m)]
++    assert len(trials)==len({x['uid']for x in trials})
++    if not (root/'lock.json').exists():
++        write(root/'tasks.csv',trials)
++        dump(root/'lock.json',identity())
++    assert identity()==json.loads((root/'lock.json').read_text())and read(root/'tasks.csv')==trials
++    print(sha(root/'tasks.csv'),len(trials),collections.Counter((x['dataset'],x['front'])for x in trials))
++
++def stream():
++    assert identity()==json.loads((root/'lock.json').read_text())
++    index=group(read(root/'tasks.csv'),'map')
++    keys=design['names']
++    for i,m in enumerate(maps()):
++        file=m['file']
++        g,problems=queries(file)
++        assert maps2.fingerprint(g.a)==m['bitmap']
++        series=[]
++        with np.load(root/(file+'.npz'),allow_pickle=False)as z:
++            for n,(r,t)in enumerate(zip(index.pop((file,)),problems*len(keys),strict=True)):
++                assert r['src']==str(t[1]) and r['dst']==str(t[2]) and int(r['scenario_row'])==t[0]
++                assert int(r['id'])==n and r['name']==keys[n//len(problems)]
++                sc=None
++                if r['front']=='repair':
++                    sc=(r['name'],*(z[f'{n}_{k}']for k in 'qtp'))
++                    assert scene_hash(sc)==r['scene_sha']
++                series.append((r,sc))
++        yield i,g,series
++    assert not index
++
++def backend(g,sc,name,method,cap):
++    if method in ('B2','C6','gate'):return common(g,sc,name,method,cap)
++    assert method in ('centred','swing')
++    start=now()
++    r,p=common(g,sc,name,'gate',cap)
++    if p is not None or r['reason'] not in ('front','front_limit','duration','limit'):
++        return r,p
++    # No second clock. The status of the first (failed) attempt remains recorded.
++    initial=r['reason']
++    _,q,t0,_=sc
++    b=partition(name)[0]
++    s=Solid(b,g,gate=1)
++    left=cap-ms(start)
++    if left<=0:return r,None
++    path,log=propose(s,q[[0,-1]],method=='swing',left,design['max_expansions'],diagnostic=False)
++    r.update(first_stop=initial,**{'junction_'+k:v for k,v in log.items()})
++    r['queries']+=log['pairs']
++    if path is None or ms(start)>=cap:return r,None
++    ans=lift(path,t0)
++    if ans is None:
++        c,t=ramps(path)
++        ans=stretch(c,t,t0)
++    if ans is None:
++        r.update(reason='duration')
++        return r,None
++    c,t=ans
++    r.update(repair_front=1,new_knots=len(t)-len(t0),stop_count=len(path)-2)
++    tick=now()
++    d,_,bounds,_=s.check(c,t,depth=16)
++    r['queries']+=s.counts()['pairs']-log['pairs']
++    r.update(area_ms=r.get('area_ms',0.)+ms(tick),area_checks=r.get('area_checks',0)+1)
++    if d!=1 or bounds[0]<SAFE:
++        r.update(reason='junction_witness' if d==0 else 'junction_unresolved')
++        return r,None
++    tick=now()
++    gate=Fused(g)
++    code,lo,hi,count=gate.review_trajectory(b,c,t)
++    r.update(review_poses=r.get('review_poses',0)+gate.n,review_pairs=r.get('review_pairs',0)+gate.pairs,
++             review_cells=r.get('review_cells',0)+gate.cells,lower=lo,clearance=hi,
++             area_lower=bounds[0],area_upper=bounds[1],junction_review_ms=ms(tick),junction_calls=count)
++    if code!='ok' or lo<SAFE:
++        r.update(reason='junction_'+code)
++        return r,None
++    ep=joints(c,t)
++    if (abs(t.sum()-t0.sum())>1.e-8 or abs(ep[0,-1]-bc0(q)[3:]).max()>1.e-7 or
++         abs(ep[1,0]-bc0(q)[:3]).max()>1.e-7 or abs(ep[0,:-1]-ep[1,1:]).max(initial=0.)>1.e-7):
++        r.update(reason='junction_endpoint')
++        return r,None
++    status,info=limits(c,t)
++    if not (status==1).all():
++        r.update(reason='junction_limits')
++        return r,None
++    tick=now()
++    proof=exact.verify(g,b,c,t)
++    r.update(derivative_upper=info[:,1].max(),integer_ms=ms(tick),**{'integer_'+k:v for k,v in proof.items()})
++    if proof['code']!=1 or r.get('wrong'):
++        r.update(reason='junction_'+proof['status'])
++        return r,None
++    r.update(success=1,reason='ok',junction_result=1)
++    return r,Plan(c,t)
++
++def execute(g,sc,name,m,cap):
++    return oneclock11.execute(g,sc,name,m,cap,backend=backend,verification='shared')
++
++def run():
++    methods=design['methods']
++    startup(methods)
++    n=sum(x['front']=='repair'for x in read(root/'tasks.csv'))
++    paired11.compare(tag,'junction',False,methods,design['cap'],design['seed'],execute,
++                     oneclock11.control,stamp=design,source=stream,population=n)
++
++def report():
++    import evidence11
++    import stats11
++    stats11.K.extend(k for k in ('junction_shifts','junction_proposals','junction_pairs',
++      'junction_result','junction_review_ms','integer_ms','veto_ms') if k not in stats11.K)
++    evidence11.evidence(tag,[tag],design['contrasts'])
++    index={r['uid']:r for r in read(root/'tasks.csv')}
++    stats=[]
++    for r in read(OUT/(tag+'.csv')):
++        meta=index[r['uid']]
++        stats.append(dict(r,corridor=meta['corridor']))
++    breakdown=[]
++    for (name,family,span,k),rows in group(stats,'name','dataset','corridor','method').items():
++        breakdown.append(dict(name=name,dataset=family,pitch=span,method=k,n=len(rows),
++            ok=sum(int(x['success']) for x in rows),attempts=sum(bool(x.get('first_stop'))for x in rows),
++            added=sum(bool(x.get('junction_result')) and int(x['success'])for x in rows),
++            mean_ms=np.mean([float(x['ms'])for x in rows])))
++    write(root/'subgroups.csv',breakdown)
++
++if __name__=='__main__':
++    for cmd in sys.argv[1:]:
++        {'freeze':freeze,'run':run,'report':report}[cmd]()
+--- a/late11.sh
++++ b/late11.sh
+@@ -57,11 +57,17 @@
+  pinned post_time "$F/time_replay11.py" negative positive
+  run_one build_bend bash "$F/build_bend.sh"
+  pinned post_bend "$F/bend11.py" test diagnose
++ pinned post_elbow "$F/elbow11.py"
++ pinned post_book "$F/post_book11.py"
++ pinned junction_test "$F/test_junction11.py"
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned junction "$F/junction11.py" run report
+  pinned resource_check "$F/resource11.py" check
+  pinned resource_controls "$F/resource11.py" full report
+  certify_file_groups axial \
+   'original resource_k4 resource_k8 resource_k16 resource_q300 resource_q1000 resource_timed' \
+   'maps2 maps2_window maps2_route' \
++  'junction junction_window' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
+   'ros2 raster_dev raster_yaw raster_full raster_short' \
+   'dev veto_dev together_dev oneclock_dev' \
+--- a/pack11.py
++++ b/pack11.py
+@@ -43,7 +43,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for key in ("oneclock_original","maps2_window_fresh","maps2_route_fresh","wave_original",
++    for key in ("oneclock_original","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+@@ -57,7 +57,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs"):
+         files.extend((o/folder).rglob("*.*"))
+-    for folder in ("maps2","maps2_late","sealed","solids","city","transfer","risk_data","late","progress",
++    for folder in ("maps2","maps2_late","junction","sealed","solids","city","transfer","risk_data","late","progress",
+                    "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
+         files.extend((o/folder).glob("*.*"))
+     if (o/"models").exists():
+--- a/paper11.py
++++ b/paper11.py
+@@ -24,7 +24,7 @@
+ M=43
+ X=W-M
+ D=X-M
+-PAGES=15
++PAGES=16
+ INK="#122E3B"
+ DARK="#234557"
+ SEA="#006C66"
+@@ -468,8 +468,39 @@
+     para(709,"同一批输入上的三个训练种子分别列出。一个非零初始位移占一步。查询不含另外执行的证明和归档复核，在线时间包含所有候选，归档计时单列。")
+     end()
+ 
++def turns():
++    head("14     /     失败后的验证","转角处，几厘米的偏移改变了路径",
++         "从已封存的失败记录提出假设，再更换起终点进行检验。这里不回填原始成绩。所有在线补救都使用同一份剩余时间和独立验证。",
++         "maps2_late/adjudication.csv   /   junction/tasks.csv   /   tables/junction_window")
++    directory=BASE/"maps2_late"
++    unknown=[x for x in rows(directory/"adjudication.csv") if x["fresh"]=="1" and
++            x["kind"]=="window" and x["state"]=="unknown"]
++    assert len(unknown)==39 and all(x["post_stage"] for x in unknown)
++    counts=[sum(x["post_stage"].startswith(label)for x in unknown)
++            for label in ("witness","span","time_witnesses","bend")]
++    assert counts==[18,2,4,15]
++    h2(164,"离线排查 · 39 个未定性窗口全部找到合格轨迹")
++    metrics(182,[(a,str(n),b)for n,(a,b)in zip(counts,[
++        ("延长计算","原求解流程"),("扩大搜索域","保持原时长"),
++        ("改时间分配","同时放宽展开数"),("偏移转向","全部为仓库 U 形")])])
++    para(287,"U 形车体通过 1 m 宽的十字路口时，在格心转动容易撞角。保持格心图其他条件相同，允许候选边在转向中平移，39 个窗口中由 19 个变为 34 个成功。上方数字只记每个步骤第一次找到的正例。")
++    h2(367,"35 ms 复验 · 原地图上的新端点")
++    g=summary("junction_window")
++    n=int(g["gate"]["n"])
++    para(393,f"从迷宫和仓储的第二份任务表按编号等距抽样，排除和第一份样本相同及反向的端点对。四种轮廓全部配对，进入修复的窗口共 {n:,} 个。控制组与偏移组仅在原搜索失败且还有时间时尝试补救。")
++    table(449,["方法","严格成功","比例","均时 ms","P95 ms","超时"],
++          [[name,g[k]["ok"],pct(g[k]["rate"]),fmt(g[k],"ms"),fmt(g[k],"p95"),g[k]["timeout"]]
++           for k,name in [("B2","Row8"),("C6","C6"),("gate","原几何方法"),
++                          ("centred","再试格心旋转"),("swing","允许偏移转向")]],
++          [131,75,70,77,75,65],(4,),rh=22,fs=10.4)
++    p=pair("junction_window","swing","centred")
++    para(618,f"对格心补救，偏移补救多通过 {p['win']} 条，失去 {p['loss']} 条。配对成功率差为 {100*float(p['gain']):+.2f} 个百分点，按地图聚类的 95% 区间为 [{100*float(p['gain_lo']):+.2f}, {100*float(p['gain_hi']):+.2f}]。新端点仍共用旧地图，不能作为新的地图级外推证据。")
++    note(688,"另一个迷宫整路案例通过车体轮廓的支撑距离构造弯道，原几何重新验证通过。离线构造与复核分别约为 1.34 s 和 0.93 s，超出 500 ms 整路预算。",True,h=60)
++    end()
++
++
+ def boundary():
+-    head("14     /     结果边界","固定条件下还有多少改进空间",
++    head("15     /     结果边界","固定条件下还有多少改进空间",
+          "区分能否找到可行解、能否按时找到以及它在真实机器人上是否可执行。下表中的可行性仅讨论静态几何与本研究的速度和加速度约束。","closure.csv    /    bracket_audit.csv    /    isometry*.csv    /    barn*.csv")
+     a=summary("oneclock_original")["gate"]
+     m=summary("wave_original")["bucket"]
+@@ -488,7 +519,7 @@
+ 
+ 
+ def conclusion():
+-    head("15     /     科研判断","可以开始写哪些结论",
++    head("16     /     科研判断","可以开始写哪些结论",
+         "最有依据的主线是闭实体接触、违反见证反馈与可审查的可行性边界。在这个主线上，学习实验提供了有价值的限制条件。","docs/mf11_paper_contributions.md    /    docs/mf11_reproduction.md")
+     h2(164,"保留的实现与证据")
+     para(191,"需要保持原始支撑点时优先用实体约束和有限次校正。固定首尾状态及总时长但允许换内部结点时，可增加窗内几何重构。遇到切块端点阻塞时，把支撑域移到可行位置或单列整路重搜。对每个输出保留系数、时长、验证和复核记录。")
+@@ -529,7 +560,7 @@
+         raise ValueError("This text refers to the original run. Use your own tables in a replica.")
+     data=io.BytesIO()
+     c=canvas.Canvas(data,pagesize=A4,pageCompression=1,invariant=1)
+-    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,boundary,conclusion):
++    for render in (overview,method,certificate,timed,scoped,reach,entire,independent,recorded,synthesis,learned,safety,resource,turns,boundary,conclusion):
+         render()
+     c.save()
+     writer=PdfWriter()
+--- /dev/null
++++ b/post_book11.py
+@@ -0,0 +1,82 @@
++"""Cross-check additional witnesses without editing earlier acceptance records.
++
++Key every comparison by (task, scope). The route and window can have identical
++UIDs and completely different boundary conditions.
++"""
++from collections import Counter
++import hashlib
++import numpy as np
++from protocol import OUT,read,write,dump,sha,pin,group
++from closure11 import check
++from retrospect11 import problems,book,folder
++
++def additions():
++    for label,scope in [('witness','window'),('span',None),('time_witnesses','window'),('bend',None),
++                        ('elbow','route'),('support','route')]:
++        path=folder/(label+'.csv')
++        if label in ('elbow','support') and not path.exists():continue
++        for r in read(path):
++            if not r.get('file'):continue
++            if label in ('witness','span'):
++                assert int(r['constructed'])
++            else:assert r['reason']=='verified'
++            stage=label
++            if label=='bend':stage+=r['enabled']
++            if label=='span':stage+=r['wide']
++            yield dict(stage=stage,uid=r['uid'],kind=scope or r['kind'],file=r['file'],
++                        checksum=r.get('archive_sha')or r.get('sha'),hash=r.get('hash'))
++
++def check_all():
++    pin()
++    files=group(list(additions()),'uid','kind')
++    prior=read(book)
++    key=lambda row:(row['uid'],row['kind'])
++    pending={key(r) for r in prior if r['state']=='unknown'}
++    assert set(files)<=pending
++    extra=[];seen={}
++    for i,g,items in problems():
++        for v,e,sc in items:
++            z=key(v)
++            pending.remove(z)
++            for rec in files.pop(z,[]):
++                f=folder/rec['file']
++                assert f.parent==folder and sha(f)==rec['checksum']
++                with np.load(f,allow_pickle=False)as raw:
++                    c,t=raw['c'],raw['t']
++                    sig=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                    assert not rec['hash']or sig==rec['hash']
++                    task=sc;wind=0
++                    if v['kind']=='route':
++                        # Route goals are SE(2) poses; windows retain the given yaw lift.
++                        end=e.copy()
++                        yaw=np.polyval(c[-1,::-1,2],t[-1])
++                        wind=round((yaw-e[-1,2])/(2*np.pi))
++                        end[-1,2]+=wind*2*np.pi
++                        task=(v['name'],end,t,np.empty((0,2)))
++                    ok,detail=check(g,task,c,t)
++                    assert ok,(rec,detail)
++                    rec.update(detail,hash=sig,winding=wind)
++                rec['first']=int(z not in seen)
++                seen.setdefault(z,rec)
++                extra.append(rec)
++    assert not pending and not files
++    write(folder/'audits.csv',extra)
++    review=[]
++    for v in prior:
++        z=key(v)
++        a=seen.get(z)
++        review.append(dict(**v,capability='constructed'if a else v['state'],
++                           post_stage=a['stage'] if a else '',post_hash=a['hash']if a else ''))
++    assert len(prior)==len({key(row)for row in review})
++    write(folder/'adjudication.csv',review)
++    rows=[]
++    for (fresh,kind),part in group(review,'fresh','kind').items():
++        count=Counter(x['capability']for x in part)
++        rows.append(dict(fresh=fresh,kind=kind,n=len(part),**count,
++                    extra=sum(bool(x['post_stage'])for x in part),
++                    initially_constructed=sum(x['state']=='constructed'for x in part)))
++    write(folder/'ceilings.csv',rows)
++    print('verified',len(extra),'new',len(seen),'first',Counter(a['stage'] for a in seen.values()),rows)
++    dump(folder/'integrity.json',{'reference':sha(book),'additional':sha(folder/'audits.csv'),
++         'combined':sha(folder/'adjudication.csv'),'mode':'post hoc only; never changes time or success fields'})
++if __name__=='__main__':check_all()
+--- a/reader11.py
++++ b/reader11.py
+@@ -104,7 +104,8 @@
+     for uid,m in raw.items():
+         if sorted(m)!=methods:
+             raise ValueError((tag,uid,"missing arm"))
+-        label=closure[uid] if tag.endswith("_original") and tag!="wave_original" else ""
++        fixed=(tag.endswith("_original") and tag!="wave_original") or tag.startswith("resource_")
++        label=closure[uid] if fixed else ""
+         data.append(meta[uid]+[label]+[m[k] for k in methods])
+     s=out/"tables"/tag
+     pairs=[]
+@@ -145,9 +146,22 @@
+     closure={r['uid']:r['outcome'] for r in rows(out/'closure.csv')}
+     if len(closure)!=3050:
+         raise ValueError("closure ledger changed")
+-    blocks=SETS
++    blocks=list(SETS)
+     if preview:
+         blocks=[("oneclock_dev","开发组  ·  界面自测","gate B2",327,GATE),SETS[2],SETS[8],SETS[10]]
++    else:
++        if (out/"junction_window.csv").is_file():
++            n=sum(r["front"]=="repair" for r in rows(out/"junction/tasks.csv"))
++            blocks.append(("junction_window","新端点  ·  转弯补救","swing centred",n,
++                           GATE+" · 旧地图，新查询 · swing 允许转向时偏移"))
++        for key,title in [("k4","4 步"),("k8","8 步"),("k16","16 步"),
++                          ("q300","300 次"),("q1000","1,000 次"),("timed","35 ms")]:
++            tag="resource_"+key
++            if (out/(tag+".csv")).is_file():
++                policy="fast_policy1-1101 base" if key=="timed" else "base B2"
++                desc=GATE if key=="timed" else ("无 35 ms 截止 · 旧版为点查询，新版为实体对 · 原生批次超限拒绝"
++                     if key[0]=="q" else "无 35 ms 截止 · 固定支撑 · gate 单列允许内部换段")
++                blocks.append((tag,"资源对照  ·  "+title,policy,3050,desc))
+     doc = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
+     package=dict(tests=[series(out,x,closure)for x in blocks],cases=assets(out))
+     body=json.dumps(package,allow_nan=False,separators=(",",":"),ensure_ascii=False).replace("<","\\u003c")
+--- /dev/null
++++ b/reconstruct11.py
+@@ -0,0 +1,156 @@
++"""Rebuild any recorded flat MF11 source snapshot in a new directory.
++
++Only plain-text files are written. Diffs are interpreted as data; nothing from
++the tables is executed. No fuzzy matching, existing checkout or Git index.
++"""
++import argparse
++import csv
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import tempfile
++
++HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
++MISSING = "\\ No newline at end of file\n"
++
++def sha(data):
++    return hashlib.sha256(data).hexdigest()
++
++def leaf(s):
++    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",s):
++        raise ValueError(("invalid filename",s))
++    return s
++
++def path_header(line,prefix,folder):
++    if line==prefix+"/dev/null\n":
++        return None
++    if not line.startswith(prefix+folder+"/") or not line.endswith("\n"):
++        raise ValueError(("path header", line))
++    return leaf(line[len(prefix)+2:-1])
++
++def patch(d, raw):
++    lines=raw.splitlines(keepends=True)
++    i=0
++    while i<len(lines):
++        src=path_header(lines[i],"--- ","a")
++        dst=path_header(lines[i+1],"+++ ","b")
++        if (not src and not dst or src and src!=dst and dst or
++            src and src not in d or not src and dst in d):
++            raise ValueError(("invalid edit", src, dst))
++        i+=2
++        prior=d[src].splitlines(keepends=True) if src else []
++        pos=0
++        new=[]
++        nh=0
++        while i<len(lines) and lines[i].startswith("@@ "):
++            m=HEADER.fullmatch(lines[i])
++            if not m:
++                raise ValueError(("invalid hunk",lines[i]))
++            a,n,b,k=(int(s or 1) for s in m.groups())
++            i+=1
++            nh+=1
++            offset=a-int(bool(n))
++            if offset<pos or offset>len(prior):
++                raise ValueError(("discontinuous source",src))
++            new.extend(prior[pos:offset])
++            pos=offset
++            if b-int(bool(k))!=len(new):
++                raise ValueError(("discontinuous target",dst))
++            while n>0 or k>0:
++                op=lines[i][0]
++                text=lines[i][1:]
++                i+=1
++                if i<len(lines)and lines[i]==MISSING:
++                    text=text.removesuffix("\n")
++                    i+=1
++                if op not in (" ","+","-"):
++                    raise ValueError(("invalid diff command",op))
++                if op!="+":
++                    if pos>=len(prior) or prior[pos]!=text:
++                        raise ValueError(("original text mismatch",src,pos))
++                    pos+=1
++                    n-=1
++                if op!="-":
++                    new.append(text)
++                    k-=1
++                if min(n,k)<0:
++                    raise ValueError("negative hunk length")
++        if not nh:
++            raise ValueError(("no edits",src,dst))
++        new.extend(prior[pos:])
++        if dst:
++            d[dst]="".join(new)
++        elif new:
++            raise ValueError(("incomplete deletion",src))
++        else:
++            del d[src]
++
++def history(base,target=None):
++    src={}
++    previous="empty"
++    with (base/"changes/index.csv").open()as f:
++        chain=list(csv.DictReader(f))
++    for row in chain:
++        tag=leaf(row["version"])
++        if row["previous"]!=previous:
++            raise ValueError(("broken version link",previous,tag))
++        raw=(base/"changes"/(tag+".patch")).read_bytes()
++        if sha(raw)!=row["patch_sha"]:
++            raise ValueError((tag,"patch digest mismatch"))
++        patch(src, raw.decode())
++        m=json.loads((base/"versions"/tag/"manifest.json").read_text())
++        if row["base"]!=m["base"] or {k:sha(v.encode())for k,v in src.items()}!=m["files"]:
++            raise ValueError((tag,"source fingerprint mismatch"))
++        previous=tag
++        if tag==target:
++            break
++    if not chain or (target and previous!=target):
++        raise ValueError(("unknown target",target))
++    return previous,src
++
++def save(dest,files):
++    if dest.exists() or dest.is_symlink():
++        raise FileExistsError("Use a new folder. Existing paths are never updated.")
++    dest.parent.mkdir(parents=True,exist_ok=True)
++    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
++        root=Path(tmp)/"mf11"
++        root.mkdir()
++        for k,v in files.items():
++            (root/leaf(k)).write_bytes(v.encode())
++        if dest.exists()or dest.is_symlink():
++            raise FileExistsError(dest)
++        root.rename(dest)
++
++def test():
++    import difflib
++    state={}
++    def diff(a,b):
++        return "".join(r if r.endswith("\n") else r+"\n"+MISSING
++                    for r in difflib.unified_diff((a or "").splitlines(True),(b or "").splitlines(True),
++                         fromfile="a/demo" if a else "/dev/null",tofile="b/demo" if b else "/dev/null"))
++    chain=[None,"old first\nsame\nend","new first\nsame\nend revised\n",
++           "a\nb\nc\nd\n"*8+"z\n","a\nb\nc\nd\n"*7+"v\n",None]
++    for a,b in zip(chain,chain[1:]):
++        patch(state,diff(a,b))
++        if state.get("demo")!=b:raise ValueError("diff roundtrip failed")
++    for text in ("../danger","/escape","a/b","a\n","", ".."):
++        try:leaf(text)
++        except ValueError:continue
++        raise ValueError("unsafe path")
++    try:patch({"demo":"other\n"},diff("hi\n","bye\n"))
++    except ValueError:return
++    raise ValueError("wrong base contents accepted")
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser()
++    parser.add_argument("--out",type=Path,default=os.getenv("MF11_OUT","results/mf11"))
++    parser.add_argument("--to",help="Version tag from changes/index.csv")
++    parser.add_argument("--dest",type=Path,help="Optional new output folder")
++    a=parser.parse_args()
++    test()
++    tag,content=history(a.out,a.to)
++    if a.dest:
++        save(a.dest,content)
++    print("Verified to",tag,len(content),"files",a.dest or "in memory")
+--- a/restore11.py
++++ b/restore11.py
+@@ -1,156 +1,34 @@
+-"""Rebuild any recorded flat MF11 source snapshot in a new directory.
++"""Materialize the immutable MF10 CSVs shipped inside its publication archive.
++Do not write into results/mf10. Check against the *measured* hashes from MF11.
++"""
++import os
++import json
++import hashlib
++from pathlib import Path
++from zipfile import ZipFile
++import shutil
+ 
+-Only plain-text files are written. Diffs are interpreted as data; nothing from
+-the tables is executed. No fuzzy matching, existing checkout or Git index.
+-"""
+-import argparse
+-import csv
+-import hashlib
+-import json
+-import os
+-from pathlib import Path
+-import re
+-import tempfile
+-
+-HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
+-MISSING = "\\ No newline at end of file\n"
+-
+-def sha(data):
+-    return hashlib.sha256(data).hexdigest()
+-
+-def leaf(s):
+-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*",s):
+-        raise ValueError(("invalid filename",s))
+-    return s
+-
+-def path_header(line,prefix,folder):
+-    if line==prefix+"/dev/null\n":
+-        return None
+-    if not line.startswith(prefix+folder+"/") or not line.endswith("\n"):
+-        raise ValueError(("path header", line))
+-    return leaf(line[len(prefix)+2:-1])
+-
+-def patch(d, raw):
+-    lines=raw.splitlines(keepends=True)
+-    i=0
+-    while i<len(lines):
+-        src=path_header(lines[i],"--- ","a")
+-        dst=path_header(lines[i+1],"+++ ","b")
+-        if (not src and not dst or src and src!=dst and dst or
+-            src and src not in d or not src and dst in d):
+-            raise ValueError(("invalid edit", src, dst))
+-        i+=2
+-        prior=d[src].splitlines(keepends=True) if src else []
+-        pos=0
+-        new=[]
+-        nh=0
+-        while i<len(lines) and lines[i].startswith("@@ "):
+-            m=HEADER.fullmatch(lines[i])
+-            if not m:
+-                raise ValueError(("invalid hunk",lines[i]))
+-            a,n,b,k=(int(s or 1) for s in m.groups())
+-            i+=1
+-            nh+=1
+-            offset=a-int(bool(n))
+-            if offset<pos or offset>len(prior):
+-                raise ValueError(("discontinuous source",src))
+-            new.extend(prior[pos:offset])
+-            pos=offset
+-            if b-int(bool(k))!=len(new):
+-                raise ValueError(("discontinuous target",dst))
+-            while n>0 or k>0:
+-                op=lines[i][0]
+-                text=lines[i][1:]
+-                i+=1
+-                if i<len(lines)and lines[i]==MISSING:
+-                    text=text.removesuffix("\n")
+-                    i+=1
+-                if op not in (" ","+","-"):
+-                    raise ValueError(("invalid diff command",op))
+-                if op!="+":
+-                    if pos>=len(prior) or prior[pos]!=text:
+-                        raise ValueError(("original text mismatch",src,pos))
+-                    pos+=1
+-                    n-=1
+-                if op!="-":
+-                    new.append(text)
+-                    k-=1
+-                if min(n,k)<0:
+-                    raise ValueError("negative hunk length")
+-        if not nh:
+-            raise ValueError(("no edits",src,dst))
+-        new.extend(prior[pos:])
+-        if dst:
+-            d[dst]="".join(new)
+-        elif new:
+-            raise ValueError(("incomplete deletion",src))
+-        else:
+-            del d[src]
+-
+-def history(base,target=None):
+-    src={}
+-    previous="empty"
+-    with (base/"changes/index.csv").open()as f:
+-        chain=list(csv.DictReader(f))
+-    for row in chain:
+-        tag=leaf(row["version"])
+-        if row["previous"]!=previous:
+-            raise ValueError(("broken version link",previous,tag))
+-        raw=(base/"changes"/(tag+".patch")).read_bytes()
+-        if sha(raw)!=row["patch_sha"]:
+-            raise ValueError((tag,"patch digest mismatch"))
+-        patch(src, raw.decode())
+-        m=json.loads((base/"versions"/tag/"manifest.json").read_text())
+-        if row["base"]!=m["base"] or {k:sha(v.encode())for k,v in src.items()}!=m["files"]:
+-            raise ValueError((tag,"source fingerprint mismatch"))
+-        previous=tag
+-        if tag==target:
+-            break
+-    if not chain or (target and previous!=target):
+-        raise ValueError(("unknown target",target))
+-    return previous,src
+-
+-def save(dest,files):
+-    if dest.exists() or dest.is_symlink():
+-        raise FileExistsError("Use a new folder. Existing paths are never updated.")
+-    dest.parent.mkdir(parents=True,exist_ok=True)
+-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+-        root=Path(tmp)/"mf11"
+-        root.mkdir()
+-        for k,v in files.items():
+-            (root/leaf(k)).write_bytes(v.encode())
+-        if dest.exists()or dest.is_symlink():
+-            raise FileExistsError(dest)
+-        root.rename(dest)
+-
+-def test():
+-    import difflib
+-    state={}
+-    def diff(a,b):
+-        return "".join(r if r.endswith("\n") else r+"\n"+MISSING
+-                    for r in difflib.unified_diff((a or "").splitlines(True),(b or "").splitlines(True),
+-                         fromfile="a/demo" if a else "/dev/null",tofile="b/demo" if b else "/dev/null"))
+-    chain=[None,"old first\nsame\nend","new first\nsame\nend revised\n",
+-           "a\nb\nc\nd\n"*8+"z\n","a\nb\nc\nd\n"*7+"v\n",None]
+-    for a,b in zip(chain,chain[1:]):
+-        patch(state,diff(a,b))
+-        if state.get("demo")!=b:raise ValueError("diff roundtrip failed")
+-    for text in ("../danger","/escape","a/b","a\n","", ".."):
+-        try:leaf(text)
+-        except ValueError:continue
+-        raise ValueError("unsafe path")
+-    try:patch({"demo":"other\n"},diff("hi\n","bye\n"))
+-    except ValueError:return
+-    raise ValueError("wrong base contents accepted")
+-
+-if __name__=="__main__":
+-    parser=argparse.ArgumentParser()
+-    parser.add_argument("--out",type=Path,default=os.getenv("MF11_OUT","results/mf11"))
+-    parser.add_argument("--to",help="Version tag from changes/index.csv")
+-    parser.add_argument("--dest",type=Path,help="Optional new output folder")
+-    a=parser.parse_args()
+-    test()
+-    tag,content=history(a.out,a.to)
+-    if a.dest:
+-        save(a.dest,content)
+-    print("Verified to",tag,len(content),"files",a.dest or "in memory")
++def main():
++ directory=Path(os.environ['MF11_OUT'])/'mf10-index'
++ folder=Path('results/mf10')
++ files=json.loads(Path(__file__).with_name('index11.json').read_text())
++ directory.mkdir(parents=True,exist_ok=True)
++ for name,h in files.items():
++  p=directory/name
++  if p.exists():data=p.read_bytes()
++  elif (folder/name).is_file():data=(folder/name).read_bytes()
++  else:
++   with ZipFile(folder/'mf10_report.zip')as archive:data=archive.read('results/mf10/'+name)
++  if hashlib.sha256(data).hexdigest()!=h:raise ValueError('unexpected historical result: '+name)
++  if not p.exists():p.write_bytes(data)
++ print('MF10 index verified',len(files),directory)
++ if os.getenv('MF11_SLAM'):
++  sources=json.loads(Path(__file__).with_name('slam_sources.json').read_text())
++  for kind,entries in sources.items():
++   for r in entries:
++    src=Path(os.environ['MF11_SLAM'])/kind/r['path']
++    if hashlib.sha256(src.read_bytes()).hexdigest()!=r['sha256']:raise ValueError(src)
++    dest=directory.parent/'raw'/kind/r['path']
++    dest.parent.mkdir(exist_ok=True,parents=True)
++    if not dest.exists():shutil.copyfile(src,dest)
++if __name__=='__main__':main()
+--- /dev/null
++++ b/test_junction11.py
+@@ -0,0 +1,45 @@
++"""Force a failed first graph to exercise the supplemental branch and all vetoes."""
++from unittest.mock import patch
++import numpy as np
++import junction11 as j
++from protocol import pin,OUT,write,Grid
++from closure11 import check
++
++def test():
++    pin()
++    rows=[]
++    g=np.ones((9,9),bool)
++    g[4]=False
++    g[:,4]=False
++    grid=Grid(g,1.).setup()
++    assert j.shapes()==j.shapes()
++    def stub(*args):
++        return dict(queries=0,steps=0,reason='front',wrong=0,success=0,audit_ms=0.),None
++    for name in ('U','fork11'):
++        for direction in (-1,1):
++            # Source and target do not themselves intersect the corner.
++            a=np.array([0.,direction*np.pi*.5])
++            ends=np.c_[4.5+np.array([-2.,2.])[:,None]*np.c_[np.cos(a),np.sin(a)],a]
++            q=np.linspace(ends[0],ends[1],8)
++            seconds=np.full(7,3.)
++            sc=(name,q,seconds,np.empty((0,2)))
++            with patch.object(j,'common',side_effect=stub):
++                for arm,limit in [('centred',1000.),('swing',1000.),('swing',1.e-9)]:
++                    r,p=j.execute(grid,sc,name,arm,limit)
++                    ok=bool(r['success'])
++                    assert ok==(p is not None)
++                    if limit<1:assert not ok and r['reason']=='timeout'
++                    if arm=='centred'and name=='U':assert not ok
++                    if arm=='swing'and limit>1:
++                        assert ok and r['junction_shifts']>0 and r['integer_code']==1 and r['veto_code']=='ok',r
++                        assert check(grid,sc,p.coefficients,p.durations)[0]
++                    rows.append(dict(name=name,direction=direction,arm=arm,limit=limit,**r))
++                with patch.object(j.exact,'verify',return_value={'code':0,'status':'unresolved'}):
++                    r,p=j.execute(grid,sc,name,'swing',1000.)
++                    assert p is None and r['reason']=='junction_unresolved'and not r['success']
++                with patch('veto11.validate',return_value=('independent',{})):
++                    r,p=j.execute(grid,sc,name,'swing',1000.)
++                    assert p is None and r['reason']=='veto_independent'and not r['success']
++    write(OUT/'junction_tests.csv',rows)
++    print('tested',len(rows),'plus 8 forced vetoes')
++if __name__=='__main__':test()
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -88,7 +88,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

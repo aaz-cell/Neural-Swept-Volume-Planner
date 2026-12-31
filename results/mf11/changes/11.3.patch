@@ -1,0 +1,169 @@
+--- /dev/null
++++ b/correct11.py
+@@ -0,0 +1,31 @@
++"""Optional dynamic tangent constraints and smoothing for contact exchange."""
++from solid11 import *
++@functools.lru_cache(maxsize=64)
++def derivative_maps(ts):
++ t=np.asarray(ts)
++ sample=t[:,None]*np.linspace(0.,1.,17)
++ return tuple(basis(sample,j) for j in [1,2])
++def dynamics(c,t,J,s):
++ # Linearize the norm at the most loaded point per segment and direction.
++ # Final test always recomputes MF10's 65-node quantities.
++ A=[];b=[]
++ for M,vmax,wmax in zip(derivative_maps(tuple(t)),[1.25,1.55],[2.1,4.5]):
++  u=M@c
++  for angular,limit in [(False,vmax),(True,wmax)]:
++   v=abs(u[:,:,2]) if angular else np.sqrt(u[:,:,0]**2+u[:,:,1]**2)
++   ids=np.flatnonzero(v.max(1)>.82*limit)
++   if not len(ids):continue
++   k=v[ids].argmax(1);value=v[ids,k]
++   f=np.zeros((len(ids),3))
++   if angular:f[:,2]=-np.sign(u[ids,k,2])/s.radius
++   else:f[:,:2]=-u[ids,k,:2]/value[:,None]
++   W=(M[ids,k,None,:]@J[ids])[:,0]
++   A.append((W[:,:,None]*f[:,None]).reshape(len(ids),-1))
++   b.append(value-.97*limit)
++ return A,b
++
++def smoothing(c,t,J,s,scale=.5):
++ # One damped discrete diffusion step, acting on knot coordinates, not coefficients.
++ knot=np.vstack((c[:,0],basis(t[-1])@c[-1]))
++ z=.5*(knot[:-2]+knot[2:])-knot[1:-1]
++ return (z*[scale,scale,.7*s.radius*scale]).ravel()
+--- /dev/null
++++ b/progress11.py
+@@ -0,0 +1,23 @@
++from protocol import *
++def report(tag,ref=None):
++ a=read(OUT/(tag+'.csv'))
++ r=read(OUT/(ref+'.csv')) if ref else a
++ return a,r
++def paired(tag,ref=None,base='cut'):
++ a,r=report(tag,ref)
++ out=[];b={v['uid']:v for v in r if v['method']==base}
++ for (m,),g in group(a,'method').items():
++  keep=[v for v in g if v['uid'] in b]
++  for name,h in list(group(keep,'dataset').items())+[(('all',),keep)]:
++   if not h:continue
++   y=np.array([int(v['success']) for v in h])
++   x=np.array([int(b[v['uid']]['success']) for v in h])
++   avg=lambda k:np.mean([float(v.get(k) or 0) for v in h])
++   t=np.array([float(v['ms']) for v in h])
++   row=dict(tag=tag,base=base,dataset=name[0],method=m,N=len(h),y=int(y.sum()),x=int(x.sum()),win=int((y>x).sum()),loss=int((y<x).sum()),
++     ms=t.mean(),p95=np.percentile(t,95),queries=avg('queries'),steps=avg('steps'),active=avg('active'),area=avg('area_checks'),
++     audit=avg('audit_ms'),wrong=sum(int(v.get('wrong') or 0) for v in h),reasons=json.dumps(collections.Counter(v['reason'] for v in h)))
++   out.append(row)
++   if name[0]=='all':print(m,len(h),row['y'],row['x'],row['win'],row['loss'],*(round(row[k],3) for k in ['ms','p95','queries','steps','active','area','audit','wrong']))
++ write(OUT/'progress'/(tag+'_vs_'+base+'.csv'),out)
++if __name__=='__main__':paired(*sys.argv[1:])
+--- a/repair11.py
++++ b/repair11.py
+@@ -1,6 +1,7 @@
+ """Exchange of exact solid witnesses and clamped MINCO updates."""
+ from solid11 import *
+ from block import joints
++from correct11 import smoothing,dynamics
+ from dataclasses import dataclass,replace,asdict
+ now=time.perf_counter
+ def ms(t0):return 1000*(now()-t0)
+@@ -22,11 +23,19 @@
+  cap:float=35.
+  quota:float=np.inf
+  yaw:float=1.
++ pending:bool=False
++ smooth:float=0.
++ dynrow:bool=False
++ pointgate:bool=False
++
+ def cfg(method,**kw):
+  c=Config(name=method)
+  if method=='solid':pass
+  elif method=='exchange':c=replace(c,feedback=True)
+  elif method=='cut':c=replace(c,feedback=True,cache=16,refine=2)
++ elif method in ('pending','regular','balanced','paired'):
++  c=replace(c,feedback=True,cache=16,refine=2,pending=True,
++   smooth=0. if method=='pending' else .85,dynrow=method in ('balanced','paired'),pointgate=method=='paired')
+  else:raise KeyError(method)
+  return replace(c,**kw)
+ def metrics(c,t):
+@@ -55,16 +64,32 @@
+  a=s.query(p,.2)
+  a[:,TIME:]=h[:,TIME:]
+  return a[a[:,ENTITY]!=-10]
+-def step(c,t,J,s,h,conf,prior=None):
++def step(c,t,J,s,h,conf,prior=None,j=0):
+  G=adjoint(h,J,s.radius)
+  scale=np.array([1.,1.,conf.yaw])
+  b=conf.target-h[:,DIST]
+  r=np.repeat(np.minimum(conf.trust,.075*np.minimum(t[:-1],t[1:])**2),3)
+  weight=np.tile(scale,len(t)-1)
++ if conf.dynrow:
++  lin,rhs=dynamics(c,t,J,s)
++  if lin:G=np.vstack([G]+lin);b=np.concatenate([b]+rhs)
++ if conf.smooth and j<3 and prior is None:prior=smoothing(c,t,J,s,conf.smooth*.5**j)/weight
+  z,dual,iterations=solve_qp(G*weight,b,r/weight,conf.reg,conf.sweeps,prior)
+  z*=weight
+  dq=z.reshape(-1,3)/[1.,1.,s.radius]
+- return c+J@dq,dict(inner=iterations,active=int((dual>1e-7).sum()),step_norm=np.linalg.norm(z),pred=min(h[:,DIST]+G@z))
++ return c+J@dq,dict(inner=iterations,active=int((dual>1e-7).sum()),step_norm=np.linalg.norm(z),pred=np.min(h[:,DIST]+G[:len(h)]@z,initial=conf.band))
++def points(sc,c):
++ # Re-execute the original point G5 and its pending fallback without fabricating a trajectory change.
++ from gate7 import lib7,world,gate5
++ n,q,t,o=sc
++ v=np.zeros((len(t),7))
++ lib7.gate7(world(n),len(t),np.ascontiguousarray(c),t,len(o),o,5,v)
++ cost=v[:,4].sum()
++ pending=(v[:,1]<SAFE)&(v[:,0]>=SAFE)
++ if pending.any() and not v[:,3].any():
++  v[pending,:5]=gate5(n,c[pending],t[pending],o)
++  cost+=v[pending,4].sum()
++ return v[:,1].min()>=SAFE,cost
+ def repair(grid,sc,conf,trace=None):
+  start=now()
+  name,q,t,o=sc
+@@ -91,7 +116,13 @@
+    if trace is not None:trace.append(dict(i=j,c=c.copy(),h=h.copy(),d=d))
+    if d>=SAFE or j==conf.steps:
+     tic=now()
++    if conf.pointgate:
++     point,used=points(sc,c)
++     stats['point_checks']+=1;stats['point_calls']+=used
++     if point:stats['point_ok']+=1
+     code,w,proofdata,_=s.check(c,t)
++    if conf.pointgate and point and code==0:stats['point_leak']+=1
++    if conf.pointgate and not point and code==1:status='point_unresolved';break
+     stats['area_checks']+=1
+     stats['area_ms']+=ms(tic)
+     if code==1:
+@@ -101,7 +132,10 @@
+      status='ok' if dynamic_ok(quality) else 'dynamics'
+      low,high=proofdata[:2]
+      break
+-    if code<0:status='unresolved';break
++    if code<0:
++     status='unresolved'
++     if not conf.pending or code==-2 or j==conf.steps:break
++     stats['pending_cuts']+=1
+     status='witness' if w[DIST]>=0 else 'overlap'
+     stats['new_witness']+=1
+     if trace is not None:trace[-1]['witness']=w.copy()
+@@ -115,7 +149,7 @@
+    if j==conf.steps:break
+    if ms(start)>conf.cap:status='timeout';break
+    tic=now()
+-   c,st=step(c,t,J,s,h,conf)
++   c,st=step(c,t,J,s,h,conf,j=j)
+    stats['qp_ms']+=ms(tic)
+    stats['constraints']+=len(h);stats['steps']+=1
+    stats['inner']+=st['inner'];stats['active']+=st['active']
+@@ -127,7 +161,7 @@
+  if latency>conf.cap:status='timeout'
+  result=dict(ms=latency,over=max(0.,latency-conf.cap),reason=status,success=int(status=='ok'),wrong=0,audit_ms=0.,
+   queries=counts['pairs'],area_lower=low,area_upper=high,**counts,
+-  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms'.split()})
++  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
+  if status=='ok':
+   tic=now()
+   outcome,v=audit(grid,sc,c)

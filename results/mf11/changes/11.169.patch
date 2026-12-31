@@ -1,0 +1,90 @@
+--- a/alias11.json
++++ b/alias11.json
+@@ -1,5 +1,5 @@
+ {
+- "version":"11.168",
++ "version":"11.169",
+  "case":"street.Milan_2_256.map.636",
+  "selection":"Maximum first dyadic witness depth on all original launches. This is a post-hoc illustrative case.",
+  "hypothesis":"A continuous point-cloud certificate and a dense uniform closed-area test can both miss a short real 90 mm violation on one unmodified MF10 input.",
+@@ -11,5 +11,6 @@
+  "body_vertex":0,
+  "corner":[167,49],
+  "max_depth":26,
++ "edge_support":"Choose a fixed body point on the incident edge using the leftmost control. Certify the same body point over the interval including the Taylor remainder.",
+  "seed":121680
+ }
+--- a/alias11.py
++++ b/alias11.py
+@@ -47,7 +47,21 @@
+     x,y=T['corner']
+     clouds,err=tube(v)
+     r=ceiling*MICRON-err
+-    return r>0 and all((a-x*U)**2+(b-y*U)**2<r*r for a,b in clouds[T['body_vertex']])
++    if r<=0:return False
++    j=T['body_vertex']
++    left=clouds[j]
++    if all((a-x*U)**2+(b-y*U)**2<r*r for a,b in left):return True
++    # Project the target to a material edge at the start of this interval.
++    # Keep the convex weights fixed, and test the whole polynomial hull.
++    a,b=left[0]
++    for i in ((j-1)%len(clouds),(j+1)%len(clouds)):
++        right=clouds[i]
++        u,v=right[0]
++        d=(u-a)**2+(v-b)**2
++        p=(x*U-a)*(u-a)+(y*U-b)*(v-b)
++        if 0<p<d and all(((d-p)*l+p*m-d*x*U)**2+((d-p)*n+p*o-d*y*U)**2<(r*d)**2
++                         for (l,n),(m,o)in zip(left,right)):return True
++    return False
+ 
+ def sample(v,g,stats,depth=0):
+     if depth<7:
+@@ -111,7 +125,7 @@
+     require(cum==cert[-1][1]and stats['witness_s']>0,'stage count')
+     widths={kind:sum((b-a for a,b,s in cert if s==kind),Q(0)) for kind in ['strict','uncertain','clear']}
+     require(sum(widths.values())==cum and widths['strict']>0,'partition')
+-    out=o/'portable'/'alias'
++    out=o/'portable'/'alias_edge'
+     data=[dict(left=str(a),right=str(b),t0=float(a),t1=float(b),state=s)for a,b,s in cert]
+     S['writefile'](out/'checks.csv',data)
+     spec=dict(settings=T,points=len(pts),leaves=len(cert),segments=len(c),source=doc['source'],
+--- a/evidence11.json
++++ b/evidence11.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "11.167",
++  "version": "11.169",
+   "purpose": "Audit every frozen global start/goal and each supplied repair-window boundary. Assemble exactly one positive or exclusion per scope, retaining all 555 global endpoint rejections. A missing witness, an unresolved condition or two incompatible statements must fail the run.",
+   "publication": "No map images or third-party software bundled. Use original map and scenario archives plus the hash-checked front table and 50 pairs from MF10. The portable capsules retain binary64 footprints and polynomial coefficients. Windows supplied, no claim to reproduce the A* path when only verifying.",
+   "scope": "A separate audit of immutable geometry and budget-independent witnesses. Does not recalculate the planning times or stochastic training. The global witnesses are for joint_original not an online combined choice.",
+@@ -26,6 +26,8 @@
+     "start11.py",
+     "start11.json",
+     "temporal11.py",
++    "alias11.py",
++    "alias11.json",
+     "temporal11.json",
+     "scope11.json",
+     "verify_capsule11.py",
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -125,7 +125,8 @@
+     write_locked(dest/'points.csv',index)
+     shared=['--root',dest,'--raw',raw,'--table',dest/'points.csv']
+     for module,key,call in [('scope','scope',shared),('start','start',shared+['--workers',workers]),
+-          ('temporal','sampling',shared+['--workers',workers]),('cutset','cutset',shared),('portcheck','portals',shared),
++          ('temporal','sampling',shared+['--workers',workers]),
++          ('alias','alias_edge',shared),('cutset','cutset',shared),('portcheck','portals',shared),
+           ('verify_capsule','full',[dest/'portable/capsule_full.json.gz','--raw',raw,'--workers',workers,'--out',dest/'portable/full']),
+           ('wholecase','routes',['verify',*shared,'--workers',workers])]:
+         mark=dest/(key+'.complete')
+--- a/late11.sh
++++ b/late11.sh
+@@ -111,6 +111,7 @@
+  pinned initial_effect "$F/gain11.py"
+  run_one time_grid "$P" -u -I "$F/temporal11.py" "${shared[@]}" --workers "$WORKERS"
+  pinned time_cloud "$F/timecloud11.py"
++ run_one alias_edge "$P" -u -I "$F/alias11.py" "${shared[@]}"
+ }
+ stage_latest(){
+  stage_measure

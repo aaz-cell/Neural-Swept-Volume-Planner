@@ -1,0 +1,8 @@
+{
+ "version":"11.58",
+ "seed":115802,
+ "budget_ms":500,
+ "models":"Coarse cell centers. 12/17 axial and diagonal edge prices and rounded rotation prices. Actual yaw path must be recovered. Unchanged independent continuous release gates.",
+ "methods":{"dev":["axial","bucket","lift","union","full"]},
+ "primary":[["bucket","axial"],["lift","bucket"],["union","lift"],["full","union"]]
+}

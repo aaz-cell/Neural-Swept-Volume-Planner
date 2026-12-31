@@ -1,0 +1,9 @@
+{
+ "version":"11.52",
+ "purpose":"Counterfactual timing of frozen complete planning with no time subtraction. No change to the historical route denominator, map preparation, endpoints or clearance.",
+ "deadline_ms":500.0,
+ "seed":115201,
+ "dev":["locked","expand","bracket"], "original":["locked","expand","bracket"], "sealed":["turn","bracket"],
+ "primary":[["expand","locked"],["bracket","expand"],["bracket","turn"]],
+ "timing":"From task on initialized static grid to return of all coefficients, including planning, failures, original independent hull audit and continuous derivative bounds. The supplementary threshold replication is a veto only."
+}

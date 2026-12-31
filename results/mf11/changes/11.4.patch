@@ -1,0 +1,171 @@
+--- a/repair11.py
++++ b/repair11.py
+@@ -27,6 +27,8 @@
+  smooth:float=0.
+  dynrow:bool=False
+  pointgate:bool=False
++ seed:str='none'
++ seed_at:int=0
+ 
+ def cfg(method,**kw):
+  c=Config(name=method)
+@@ -36,6 +38,8 @@
+  elif method in ('pending','regular','balanced','paired'):
+   c=replace(c,feedback=True,cache=16,refine=2,pending=True,
+    smooth=0. if method=='pending' else .85,dynrow=method in ('balanced','paired'),pointgate=method=='paired')
++ elif method in ('ribbon','side','escape','soft'):
++  c=replace(c,feedback=True,cache=16,refine=2,pending=True,seed=method,seed_at=3 if method=='escape' else 0)
+  else:raise KeyError(method)
+  return replace(c,**kw)
+ def metrics(c,t):
+@@ -149,6 +153,15 @@
+    if j==conf.steps:break
+    if ms(start)>conf.cap:status='timeout';break
+    tic=now()
++   if conf.seed!='none' and j==conf.seed_at:
++    seed,score=ribbon(s,q,global_frame=conf.seed=='side')
++    if conf.seed=='soft':seed[1:-1]=.75*seed[1:-1]+.125*(seed[:-2]+seed[2:])
++    if np.linalg.norm(seed-q)>1e-6:
++     c=coeff(seed,t)
++     stats['ribbon_ms']+=ms(tic);stats['steps']+=1
++     cuts=np.empty((0,13))
++     if trace is not None:trace[-1]['ribbon']=score
++     continue
+    c,st=step(c,t,J,s,h,conf,j=j)
+    stats['qp_ms']+=ms(tic)
+    stats['constraints']+=len(h);stats['steps']+=1
+@@ -161,7 +174,7 @@
+  if latency>conf.cap:status='timeout'
+  result=dict(ms=latency,over=max(0.,latency-conf.cap),reason=status,success=int(status=='ok'),wrong=0,audit_ms=0.,
+   queries=counts['pairs'],area_lower=low,area_upper=high,**counts,
+-  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
++  **{k:stats[k] for k in 'steps constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms pending_cuts point_checks point_calls point_ok point_leak'.split()})
+  if status=='ok':
+   tic=now()
+   outcome,v=audit(grid,sc,c)
+--- a/solid11.cpp
++++ b/solid11.cpp
+@@ -308,3 +308,56 @@
+  }
+  return sweeps;
+ }
++// A chain in the normal bundle of the fixed-time reference. Discrete only
++// for *seeding*. Costs do not authorize release. Midpoints inform knot pairs.
++extern "C" double ribbon11(Scene*s,const Pose*q,const V*dir,int n,int range,double h,double target,double bend,Pose*out){
++ int m=range*2+1;
++ const double inf=1e16;
++ using Vec=std::vector<double>;
++ Vec dp(m*m,inf),next(m*m),cost(m),mid(2*m-1);
++ std::vector<int>parent((n+1)*m*m,-1);
++ auto risk=[&](Pose p){
++  Hit z;s->query(p,target,&z,1);
++  double gap=std::max(0.,target-z.d);
++  return 1300*gap*gap+18*gap;
++ };
++ auto off=[&](int k,int i){return dir[k]*(h*(i-range));};
++ dp[range*m+range]=0;
++ for(int k=1;k<=n;k++){
++  int l=k==n?range:0,r=k==n?range:m-1;
++  for(int b=l;b<=r;b++){
++   V u=off(k,b);cost[b]=.15*u.sq()+risk({q[k].p+u,q[k].a});
++  }
++  Pose center=(q[k]+q[k-1])*.5;
++  V norm=(dir[k]+dir[k-1])*.5;
++  for(int i=0;i<2*m-1;++i)mid[i]=risk({center.p+norm*((i-2*range)*h*.5),center.a});
++  std::fill(next.begin(),next.end(),inf);
++  for(int a=0;a<m;a++)for(int b=l;b<=r;b++){
++   V change=off(k,b)-off(k-1,a);
++   double inertia=2.5*change.sq();
++   if(k==1||k==n)inertia*=2.;
++   double base=cost[b]+mid[a+b]+inertia;
++   int key=a*m+b;
++   for(int p=0;p<m;p++){
++    double prev=dp[p*m+a];if(prev>=inf)continue;
++    V last=k==1?V{}:off(k-1,a)-off(k-2,p);
++    double v=prev+base+bend*(change-last).sq();
++    if(v<next[key]){next[key]=v;parent[k*m*m+key]=p;}
++   }
++  }
++  dp.swap(next);
++ }
++ int a=0,b=range;
++ auto best=inf;
++ for(int i=0;i<m;i++){
++  double v=dp[i*m+range]+bend*off(n-1,i).sq();
++  if(v<best){best=v;a=i;}
++ }
++ if(best>=inf)return -1;
++ out[n]=q[n];out[0]=q[0];
++ for(int k=n;k>=2;--k){
++  out[k-1]={q[k-1].p+off(k-1,a),q[k-1].a};
++  int p=parent[k*m*m+a*m+b];b=a;a=p;
++ }
++ return best;
++}
+--- a/solid11.py
++++ b/solid11.py
+@@ -80,3 +80,21 @@
+  z=np.empty(n);dual=np.empty(m)
+  it=qp(ptr(G),ptr(b),ptr(r),ptr(x),m,n,reg,sweeps,ptr(z),ptr(dual))
+  return z,dual,it
++ribbon_fn=define('ribbon11',D,P,P,P,I,I,D,D,D,P)
++def ribbon(s,q,range_=9,target=.133,bend=3.,global_frame=False):
++ q=arr(q)
++ assert q.ndim==2 and q.shape[1]==3 and 1<=range_<=40 and 2<=len(q)<=10001
++ # Local tangents; in a stop-turn span use the current body axis.
++ x=q[:,:2]
++ v=np.gradient(x,axis=0)
++ if global_frame:v[:]=x[-1]-x[0]
++ norms=np.linalg.norm(v,axis=1)
++ j=norms<1e-7
++ v=v/np.maximum(norms,1e-7)[:,None]
++ v[j]=np.c_[np.cos(q[j,2]),np.sin(q[j,2])]
++ normals=arr(np.c_[-v[:,1],v[:,0]])
++ z=np.empty_like(q)
++ h=(s.radius*2.0+.52)/range_
++ value=ribbon_fn(s.handle,ptr(q),ptr(normals),len(q)-1,range_,h,target,bend,ptr(z))
++ if value<0:raise ArithmeticError('no finite ribbon path')
++ return z,value
+--- /dev/null
++++ b/test_solver.py
+@@ -0,0 +1,40 @@
++from repair11 import *
++from scipy.optimize import minimize
++def run():
++ rng=np.random.default_rng(1106);errors=[]
++ for m,n in [(1,3),(10,9),(8,18),(24,12),(64,33)]:
++  for rep in range(6):
++   G=rng.normal(0,1/np.sqrt(n),size=(m,n))
++   if rep%2 and m>1:G[-1]=(-1 if rep==1 else 1)*G[0]
++   b=rng.uniform(-.15,.37,m);r=rng.uniform(.12,.26,n);prior=rng.normal(0,.08,n)
++   lam=.002
++   def fun(z):
++    v=(b-G@z).clip(0)
++    return .5*(z-prior)@(z-prior)+.5/lam*(v@v),z-prior-G.T@v/lam
++   result=minimize(fun,np.zeros(n),jac=True,bounds=list(zip(-r,r)),method='L-BFGS-B',options=dict(maxiter=10000,ftol=1e-14,gtol=1e-10,maxls=80))
++   for sweeps in (24,30000):
++    z,dual,k=solve_qp(G,b,r,lam,sweeps,prior)
++    gap=fun(z)[0]-result.fun
++    err=np.max(abs(z-result.x))
++    assert np.max(abs(z)-r)<1e-10 and np.min(dual)>=-1e-12
++    if sweeps>24:assert abs(gap)<1e-7 and err<1e-4
++    errors.append(dict(m=m,n=n,rep=rep,sweeps=sweeps,iters=k,gap=gap,err=err))
++ write(OUT/'qp_checks.csv',errors)
++ for steps in [24,30000]:
++  print(steps,max(abs(r['gap']) for r in errors if r['sweeps']==steps))
++ # Check the lateral-chain dynamic program against exhaustive unary + edge + curvature scoring.
++ import itertools
++ q=np.array([[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[3.,0.,0.]])
++ s=Solid(partition('rect')[0],dots=[[1.12,.23],[2.4,-.55]])
++ t=.143;k=2;w=2.8
++ z,val=ribbon(s,q,k,t,w)
++ def score(x):
++  v=q.copy();v[1:-1,1]=x
++  delta=np.diff(v[:,1])
++  p=np.vstack([v[1:],(v[1:]+v[:-1])*.5])
++  d=t-s.query(p,t)[:,0]
++  return .15*x@x+(1300*d*d+18*d).sum()+2.5*(delta@delta+delta[0]**2+delta[-1]**2)+w*np.sum(np.diff(np.r_[0,delta,0])**2)
++ best=min(score(np.array(y)) for y in itertools.product(np.arange(-k,k+1)*(s.radius*2+.52)/k,repeat=2))
++ print('chain',best,val,score(z[1:-1,1]))
++ assert max(abs(best-val),abs(score(z[1:-1,1])-val))<1e-8
++if __name__=='__main__':run()

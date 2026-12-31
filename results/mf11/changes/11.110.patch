@@ -1,0 +1,392 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -8,14 +8,20 @@
+ from protocol import OUT,sha,write,dump,atomic
+ 
+ 
+-def compare(w):
++def compare(w,mode='references'):
++    if mode not in {'references','capacity','subcover'}:
++        raise ValueError('expected references, capacity or subcover')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+-    root=OUT/'replication'/'references'
++    root=OUT/'replication'/mode
+     root.mkdir(parents=True,exist_ok=True)
+     rep.root=root
+     verify(OUT,w,Path(os.getenv('MF11_MODEL','models/mf11')),root/'inputs.csv')
+     tags=sorted(TAGS+['uniform_boxes'])
++    if mode=='capacity':
++        tags+=['capacity_original','capacity_even4']
++    if mode=='subcover':
++        tags=['subcover_dev','subcover_original','subcover_even4']
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+     for path in ['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']:
+@@ -28,7 +34,8 @@
+     write(root/'agreements.csv',agreements)
+     rep.check(w,tags)
+     # The nondev rows are a subset of original and must not count twice.
+-    rep.check(w,['reference_nondev'],'nondev')
++    if mode!='subcover':
++        rep.check(w,['reference_nondev'],'nondev')
+     rows=table(root/'paired.csv')
+     binary=[]
+     for f in sorted(w.glob('*.so')):
+@@ -39,11 +46,15 @@
+     record=json.loads((w/'execution.json').read_text())
+     times=[p for p in (w/'done').iterdir()if p.is_file()]
+     write(root/'stages.csv',[dict(stage=p.name,done=p.read_text().strip())for p in sorted(times)])
+-    for source in (w/'logs'/'commands.txt',w/'execution.json',w/'tables'/'reference_checks.json',
+-                   w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256'):
++    sources=[w/'logs'/'commands.txt',w/'execution.json']
++    if mode!='subcover':
++        sources+=[w/'tables'/'reference_checks.json',w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256']
++    if mode=='capacity':
++        sources+=[w/'tables'/'transport'/'freeze.csv']
++    for source in sources:
+         atomic(root/source.name,source.read_bytes())
+     for k in tags:
+-        for label in ['map_signs','summary','scale_shape','by_design']:
++        for label in ['map_signs','summary','scale_shape','by_design','identity','counters']:
+             p=w/'tables'/k/(label+'.csv')
+             if p.exists():atomic(root/k/p.name,p.read_bytes())
+     summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
+@@ -56,4 +67,12 @@
+     print(summary,flush=True)
+ 
+ 
+-if __name__=='__main__':compare(Path(sys.argv[1]).resolve(strict=True))
++if __name__=='__main__':
++    import argparse
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('folder',type=Path)
++    choice=parser.add_mutually_exclusive_group()
++    for key in ['capacity','subcover']:
++        choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
++    args=parser.parse_args()
++    compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- a/entry11.py
++++ b/entry11.py
+@@ -99,13 +99,14 @@
+         nested proves contiguous groups with a common GEOS time tree.
+         boxes filters non-overlapping subtrees with a swept AABB enclosure.
+         chords builds the exact same secondary hull without per-point objects.
++        joint combines the two GEOS proofs with a stricter shared margin.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+         q,t=_inputs(poses,durations)
+         g=self._grid
+         sc=(name,q,t,np.empty((0,2)))
+-        if review in ('deadline','nested','boxes','chords'):
++        if review in ('deadline','nested','boxes','chords','joint'):
+             from oneclock11 import execute
+             if strategy not in ('gate','base','batch','detour'):
+                 raise ValueError('unknown local strategy')
+--- /dev/null
++++ b/joint_trial11.py
+@@ -0,0 +1,70 @@
++"""One per-trajectory GEOS cover vs separate pass on a matched CPU clock."""
++import json,sys
++from pathlib import Path
++from collections import Counter
++import numpy as np
++from protocol import OUT,group,write,read
++from oneclock11 import startup,execute,control,paired11
++from subcover_trial11 import report
++
++P=json.loads(Path(__file__).with_name('jointcover11.json').read_text())
++
++
++def attempt(g,sc,name,k,cap):
++    method=k.removesuffix('_joint')
++    if method.endswith('_joint'):raise ValueError(k)
++    review='joint' if k!=method else 'chords'
++    return execute(g,sc,name,method,cap,verification=review)
++
++
++def compare(tag,split,config,n):
++    methods=config['methods']
++    contrasts=config['contrasts']
++    startup([m.removesuffix('_joint')for m in methods])
++    spec=dict(experiment=config,pilot=P)
++    if split=='even4':
++        from even4 import design
++        spec.update(even4=design)
++    paired11.compare(tag,split,False,methods,config['cap'],config['seed'],attempt,control,
++                     stamp=spec,population=n)
++    report(tag,contrasts)
++    agreement=[]
++    counters=[]
++    changes=[]
++    rows=read(OUT/(tag+'.csv'))
++    for (arm,),records in sorted(group(rows,'method').items()):
++        keys='veto_hull_calls veto_polygons veto_level veto_joint_fallback veto_leaves veto_ms veto_joint_ms veto_near_ms veto_hull_ms veto_dynamic_ms ms audit_ms queries area_ms review_pairs integer_pairs'.split()
++        totals={k:np.mean([float(r.get(k) or 0)for r in records])for k in keys}
++        selected=[r for r in records if r.get('veto_code')]
++        totals.update(veto_count=len(selected),denied=sum(r['veto_code']!='ok' for r in selected))
++        counters.append(dict(method=arm,n=len(records),**totals))
++    for method,ref in contrasts:
++        summary=Counter()
++        for (uid,),states in sorted(group(rows,'uid').items()):
++            v={k['method']:k for k in states}
++            x,y=v[method],v[ref]
++            a,b=int(x['success']),int(y['success'])
++            summary['common']+=a*b
++            summary['win']+=a>b
++            summary['loss']+=a<b
++            same=x['coef_sha']==y['coef_sha']
++            summary['same']+=a*b and same
++            summary['unexpected']+=a!=b and 'timeout' not in (x['reason'],y['reason'])
++            if a!=b or a*b and not same:
++                changes.append(dict(method=method,ref=ref,uid=uid,reason=x['reason'],reason_ref=y['reason'],
++                   diff=a-b,ms=x['ms'],ref_ms=y['ms'],coef=x['coef_sha'],coef_ref=y['coef_sha']))
++        print(tag,method,summary,flush=True)
++        agreement.append(dict(method=method,ref=ref,**summary))
++    root=OUT/'tables'/tag
++    write(root/'identity.csv',agreement)
++    write(root/'changes.csv',changes)
++    write(root/'counters.csv',counters)
++    # Additional replay with the prior pair of separate GEOS vetoes.
++    from test_jointcover11 import replay
++    replay(split,tag,{name for name in methods if name.endswith('_joint')})
++
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='dev':compare('jointcover_dev','dev',P,P['n'])
++        else:raise ValueError(op)
+--- /dev/null
++++ b/jointcover11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.110",
++ "seed":121100,
++ "pilot":"Use the frozen 327 MF10 development windows. One solver per method, identical time allowance. Try a common sufficient certificate for both GEOS tests. No modification to native geometry, integer enclosure, MF10 replay or archived vetoes.",
++ "timing":"The hull's safety margin covers both the hybrid enclosure and the radius needed to certify the finest uniform midpoint grid. For any inconclusive cover repeat the unchanged tests. Compare coefficient hashes, preserve all refusals and paired times.",
++ "cap":35,
++ "n":327,
++ "methods":["gate","gate_joint","base","base_joint"],
++ "contrasts":[["gate_joint","gate"],["base_joint","base"]],
++ "minimum":"Only extend if time to release falls without an unaccounted geometric discrepancy. Report raw error cases even if a separate check later rejects."
++}
+--- /dev/null
++++ b/jointcover11.py
+@@ -0,0 +1,75 @@
++"""Sufficient GEOS cover for both motion bounds. Nothing is sampled for acceptance.
++
++This code has no access to the exchange optimizer, swept-grid witnesses or
++other replay. Its input is the submitted trajectory and the original map.
++An inconclusive result repeats both previous tests in full.
++"""
++from __future__ import annotations
++from collections import Counter
++import numpy as np
++
++from threshold11 import T,HALF,HALVES,offsets,threshold,near,interval,SAFE
++from sweepbox11 import boxes
++
++PADDING=5.e-8
++
++def previous(g,b,c,t):
++    status,rec=boxes(g,b,c,t)
++    if status!='ok':return status,rec
++    state,lo,_,calls,_=threshold(g,b,c,t,chords=True)
++    rec['hull_calls']=calls
++    if state!='ok' or lo<SAFE:return 'threshold_'+state,rec
++    return 'ok',rec
++
++
++def combined(g,b,c,t,*,budget=30000):
++    """Hybrid lift, then actual non-convex polygons for unresolved intervals.
++
++    In levels [0,3] use the first four levels of the original threshold
++    test, strengthened by arc/2048 to support the independent sampling
++    schedule. In levels [4,11] require both margins at the same midpoint.
++    If an iteration cannot certify, all its unresolved children are tested.
++    """
++    rec=Counter()
++    if (c.shape!=(len(t),6,3) or not len(t) or t.ndim!=1 or
++            not np.isfinite(t).all() or not np.isfinite(c).all() or
++            t.min()<=0 or not np.isfinite(b).all()):
++        return 'invalid',rec
++    z=T@(c*t[:,None,None]**np.arange(6)[None,:,None])
++    z[:,:,:2]=g.local(z[:,:,:2])
++    z[:,:,2]-=g.origin[2]
++    if not np.isfinite(z).all():return 'invalid',rec
++    R=np.linalg.norm(b,axis=1).max()
++    dif=5.*np.diff(z,axis=1)
++    # Bound for the original full piece, not an estimate from samples.
++    arc=np.max(np.linalg.norm(dif[:,:,:2],axis=2)+R*np.abs(dif[:,:,2]),axis=1)
++    if not (np.isfinite(arc).all() and np.isfinite(R)):return 'invalid',rec
++    for level in range(12):
++        if rec["nodes"]+len(z)>budget:break
++        rec['level']=level
++        rec['nodes']+=len(z)
++        if level<4:
++            # On all descendants the control-point displacement from their
++            # midpoint is bounded by arc / 2^(depth+1). At depth 11 this
++            # needs <= arc/4096. The finest uniform bound is arc/2048.
++            keep=interval(g,b,z,R,PADDING+arc/2048.,'hull',chords=True)
++            rec['hull_calls']+=len(z)
++        else:
++            mid=HALF@z
++            delta=z-mid[:,None]
++            reach=np.max(np.linalg.norm(delta[:,:,:2],axis=2)+R*np.abs(delta[:,:,2]),axis=1)
++            if level<11:
++                reach=np.maximum(reach,arc/(2<<level))
++            keep=near(g,mid[:,None,:2]+offsets(b,mid[:,2]),SAFE+PADDING+reach)
++            rec['polygons']+=len(z)
++        if not keep.any():
++            rec['leaves']=(rec['nodes']+len(t))//2
++            return 'ok',rec
++        if level==11:break
++        if 2*np.count_nonzero(keep)>budget-rec['nodes']:break
++        z=(HALVES[:,None]@z[None,keep]).reshape(-1,6,3)
++        arc=np.tile(arc[keep],2)
++    status,costs=previous(g,b,c,t)
++    rec['joint_fallback']=1
++    for key,val in costs.items():rec['repeated_'+key]=val
++    return status,rec
+--- /dev/null
++++ b/test_jointcover11.py
+@@ -0,0 +1,113 @@
++"""Independent scrutiny of the combined enclosure on collisions and clearances."""
++from collections import Counter
++from pathlib import Path
++import sys, json
++from unittest.mock import patch
++import hashlib
++import numpy as np
++
++from protocol import OUT,pin,read,write,Grid,partition,basis,group
++from jointcover11 import combined,previous
++from predicate11 import reference
++from entry11 import World,footprint
++from clock11 import dataset
++P=json.loads(Path(__file__).with_name("jointcover11.json").read_text())
++
++
++def check(g,b,c,t):
++    result,cost=combined(g,b,c,t)
++    independent=previous(g,b,c,t)[0]
++    if result=='ok':
++        assert independent=='ok' and reference(g,b,c,t)=='ok',(result,independent)
++    # Resource exhaustion must be a genuine fallback, even on an empty map.
++    fallback,w=combined(g,b,c,t,budget=0)
++    assert fallback==independent and w['joint_fallback']==1
++    return dict(result=result,reference=independent,**cost)
++
++
++def tests():
++    pin()
++    rng=np.random.default_rng(P['seed'])
++    rows=[]
++    # High angular rates, joins and overlapping footprints. These tests
++    # exercise only the veto, not endpoint or speed admissibility.
++    for i in range(1600):
++        n=1+i%5
++        a=rng.random((23,27))<rng.uniform(.005,.15)
++        r=(.2,.42,1.,1.5)[(i//2)%4]
++        g=Grid(a,r,rng.uniform(-5,5,3),i%2==1).setup()
++        b=partition(['jackal','circle','rect','long','L','U','asym','hook'][i%8])[0]
++        b=b*rng.uniform(.3,1.6)
++        t=rng.uniform(.12,2.9,n)
++        c=rng.normal(size=(n,6,3))*rng.uniform(.01,.21)/t[:,None,None]**np.arange(6)[None,:,None]
++        c[:,0,:2]=g.world(rng.uniform([0,0],[26,22],(n,2)))
++        c[:,0,2]+=rng.normal(0,7,n)
++        if i%5==0:c[:,1,2]+=rng.normal(0,11)/t
++        rows.append(dict(test='motion',i=i,**check(g,b,c,t)))
++    b=partition('long')[0]
++    a=np.zeros((16,16),bool)
++    a[8,8]=True
++    for discs in (True,False):
++        g=Grid(a,.2,discs=discs).setup()
++        t=np.ones(1)
++        c=np.zeros((1,6,3))
++        c[0,0]=[1.1,1.7,-np.pi/2]
++        c[0,1]=[0.,0.,np.pi]
++        assert g.distances(b,basis(np.array([0.,1.]))@c[0]).min()>.09
++        z=check(g,b,c,t)
++        assert z['result']!='ok'
++        rows.append(dict(test='spin',i=int(discs),**z))
++        s=b[:,0].max()
++        for test,x,sign in [('cell',1.6-s-.09,-1),('boundary',s+.09,1)]:
++            for d in (-1.e-6,0.,1.e-8,1.e-6):
++                c=np.zeros((1,6,3))
++                c[0,0]=[x+sign*d,1.7,0.]
++                z=check(g,b,c,t)
++                if d<=0.:assert z['result']!='ok'
++                if d>1.e-7:assert z['result']=='ok'
++                rows.append(dict(test=test,i=int(discs),d=d,**z))
++    c[0,0,0]=np.nan
++    assert combined(g,b,c,t)[0]=='invalid'
++    world=World(a,1.)
++    body=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    good=world.repair(body,q,t,cap_ms=500.,review='joint')
++    assert good.plan is not None and good.stats['veto_code']=='ok'
++    with patch('jointcover11.combined',return_value=('unresolved',{})):
++        bad=world.repair(body,q,t,cap_ms=500.,review='joint')
++        assert bad.plan is None and bad.stats['reason']=='veto_unresolved'
++    with patch('oneclock11.ms',return_value=502.):
++        late=world.repair(body,q,t,cap_ms=500.,review='joint')
++        assert late.plan is None and late.stats['reason']=='timeout'
++    write(OUT/'jointcover_tests.csv',rows)
++    print(Counter((r['result'],r['reference'])for r in rows),flush=True)
++
++
++def replay(split,tag,focus):
++    """Independent baseline veto of every accepted joint-cover trajectory."""
++    selected=group([r for r in read(OUT/(tag+'.csv')) if int(r['success']) and r['method'] in focus],'archive')
++    rows=[]
++    for i,g,items in dataset(split):
++        lab=f'accepted_{i}.npz'
++        if (lab,)not in selected:continue
++        with np.load(OUT/tag/lab,allow_pickle=False)as bundle:
++            for r in selected.pop((lab,)):
++                k=r['record']
++                c,t=bundle[k+'_c'],bundle[k+'_t']
++                assert r['coef_sha']==hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++                b=partition(r['name'])[0]
++                verdict,cost=previous(g,b,c,t)
++                rows.append(dict(uid=r['uid'],method=r['method'],archive=lab,verified=verdict,
++                                 coef_sha=r['coef_sha'],nodes=r.get("veto_nodes"),**cost))
++    if selected:raise ValueError('skipped archives')
++    write(OUT/'tables'/tag/'separate_veto.csv',rows)
++    print('replay',tag,len(rows),Counter(r['verified']for r in rows),flush=True)
++    assert rows and all(r['verified']=='ok'for r in rows)
++
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':tests()
++        elif op=='dev':replay('dev','jointcover_dev',{'base_joint','gate_joint'})
++        else:raise ValueError(op)
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
+--- a/veto11.py
++++ b/veto11.py
+@@ -16,6 +16,11 @@
+     r['veto_dynamic_ms']=ms(tic)
+     b=partition(name)[0]
+     tic=now()
++    if method=='joint':
++        from jointcover11 import combined
++        state,checks=combined(g,b,c,t)
++        r.update(veto_joint_ms=ms(tic),**{'veto_'+k:v for k,v in checks.items()})
++        return state,r
+     if method=='shared':
+         from nest11 import shared
+         state,checks=shared(g,b,c,t)

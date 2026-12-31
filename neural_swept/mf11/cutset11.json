@@ -1,0 +1,40 @@
+{
+  "version": "11.159",
+  "purpose": "Check the 67 local and 122 whole-route non-Nav2 separation claims using only Python integers, an angular cover and per-part polygon containment. No native collision library, numerical solver, or planner output can assign a separation.",
+  "inputs": "MF10 original map and scenario archives, scope11 manifest and locked base bodies, splice endpoint pose pairs from full capsule. All tasks on each inspected map, not just the negative claims.",
+  "scope": "Diagnostic. Positive, unresolved or route-only labels do not determine other outcomes. No online speed claims.",
+  "selection": "L and U bodies, MovingAI; include the street detour case. First recover the old exclusion certificates, then test paths and length independently.",
+  "resolution": {
+    "L": [
+      16,
+      128
+    ],
+    "U": [
+      32,
+      192
+    ]
+  },
+  "body_anchor": {
+    "L": [
+      0,
+      0
+    ],
+    "U": [
+      0,
+      -0.12
+    ]
+  },
+  "radius_mm": {
+    "L": 710,
+    "U": 722
+  },
+  "clearance_mm": 90,
+  "drift_microns": 2,
+  "trials": [
+    1,
+    2,
+    16,
+    128
+  ],
+  "seed": 121590
+}

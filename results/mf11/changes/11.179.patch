@@ -1,0 +1,102 @@
+--- a/late11.sh
++++ b/late11.sh
+@@ -262,6 +262,7 @@
+  certify_file_groups axial 'dev reserve_dev'
+  run_one reserve_small_review "$P" -u "$F/reserve_check11.py" dev
+  pinned reserve_small_tables "$F/reserve_report11.py" reserve_dev
++ pinned reserve_range_guard "$F/test_guard11.py"
+  pinned reserve_compare "$F/reserve_qp11.py" original even5
+  certify_file_groups axial 'original reserve_original' 'even5 reserve_even5'
+  run_one reserve_bounds "$P" -u "$F/reserve_check11.py" original even5
+--- a/pack11.py
++++ b/pack11.py
+@@ -70,6 +70,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     files.extend((o/"portable").glob("*/checks.csv"))
+     files.extend((o/"portable").glob("*/binding.json"))
++    files.extend((o/"diagnostics"/"reference").glob("*.*"))
+     for folder in ("ipa","interior","primitive","bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
+         for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+--- a/reference11.cpp
++++ b/reference11.cpp
+@@ -21,6 +21,9 @@
+ using M = Eigen::Matrix<double, Eigen::Dynamic,Eigen::Dynamic,Eigen::RowMajor>;
+ struct Expired {};
+ struct Stored {};
++// Preserve the 1e4 guard. An out-of-range L-BFGS line-search trial cancels
++// this proposal; it cannot supply coefficients to a caller or stop the run.
++struct OversizeTrial {};
+ struct Quiet {
+   console_bridge::LogLevel old = console_bridge::getLogLevel();
+   Quiet(){console_bridge::setLogLevel(console_bridge::CONSOLE_BRIDGE_LOG_NONE);}
+@@ -129,7 +132,10 @@
+  // L-BFGS uses the differentiable quadratic hinge with the same dynamics.
+  double cost(const MatrixXd& x,VectorXd* perKnot,Three* derivative,bool check,bool noisy){
+     budget();
+-    if(!x.allFinite()||x.cwiseAbs().maxCoeff()>1.e4) throw std::domain_error("prior");
++    if(!x.allFinite()||x.cwiseAbs().maxCoeff()>1.e4) {
++       if(variant==-1) throw OversizeTrial{};
++       throw std::domain_error("prior");
++    }
+     ++evals;
+     Three q=x.transpose();
+     q.col(2)/=R;
+@@ -268,6 +274,7 @@
+     }
+   }catch(Expired const&){status=-10;}
+    catch(Stored const&){status=2;}
++   catch(OversizeTrial const&){if(mode!=-1||task->hit)return -3; status=-1111;}
+   stats[0]=task->object;stats[1]=task->evals;stats[2]=task->iteration;
+   stats[3]=task->checks;stats[4]=task->verify_ms;stats[5]=task->nvalid;
+   stats[6]=status;stats[7]=task->hit;
+--- a/reference11.py
++++ b/reference11.py
+@@ -57,7 +57,7 @@
+         r.update(trial_ms=ms(begin),objective=obj,inner=int(evals),steps=int(iteration),
+              area_checks=int(checks),area_ms=verify_ms,exit_code=int(exit_code),hit=int(hit),
+              checked_geometry=int(geometry),solver=method,rng=seed)
+-        reason=('timeout' if exit_code==-10 else 'dynamics' if geometry else
++        reason=('timeout' if exit_code==-10 else 'invalid_trial' if exit_code==-1111 else 'dynamics' if geometry else
+                 'sampled_only' if checks else 'no_solution')
+         if out is not None:
+             tic=now()
+--- /dev/null
++++ b/test_guard11.py
+@@ -0,0 +1,36 @@
++"""The L-BFGS line search once exceeded the numeric range on this input.
++
++The guard remains unconditional. On a different compiler it need not be
++reached. There is no expectation that this specific instance must fail.
++"""
++from clock11 import dataset
++from exchange11 import cfg
++import reference11
++from reserve_qp11 import control,attempt
++from protocol import OUT,dump
++
++def guard():
++    case='e5.warehouse-20-40-10-2-1.map.740.rect.80'
++    for _,g,tasks in dataset('even5'):
++        for meta,sc in tasks:
++            if sc is None or meta['uid']!=case:continue
++            args=dict(method='wide',seed=reference11.SPEC['draw_seeds'][0])
++            r,p=reference11.search(g,sc,cfg('fast_bridge',cap=1000.),**args)
++            if r.get('exit_code')==-1111:
++                assert r['reason']=='invalid_trial' and p is None and not r['success']
++            name=sc[0]
++            arm='refine_wide_joint'
++            x,sol=attempt(g,sc,name,arm,1000.)
++            if sol is not None:
++                assert x['veto_code']=='ok' and x['integer_code']==1
++                control(g,sc,name,arm,x,sol)
++                assert x['success'] and not x['wrong']
++            else:assert not x['success']
++            data=dict(uid=case,diagnostic_only=True,solver=r['reason'],calls=r['inner'],
++                      status=r.get('exit_code'),intermediate=x.get('initial'),whole=x['reason'])
++            dump(OUT/'numeric_guard.json',data)
++            print(data)
++            return
++    raise ValueError('fixture not found in the frozen fifth-query inputs')
++
++if __name__=='__main__':guard()

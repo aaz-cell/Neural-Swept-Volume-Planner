@@ -1,0 +1,11 @@
+{
+  "version":"11.98",
+  "tag":"uniform_chords",
+  "seed":119802,
+  "cap_ms":35,
+  "population":3050,
+  "methods":["B2","B3","B5","C0","C5","C6","base","gate","base_points","gate_points"],
+  "contrasts":[["gate","gate_points"],["base","base_points"],["gate","B2"],["gate","C6"],["gate","B5"],["base","B2"],["gate","base"]],
+  "scope":"Secondary timing study. All original MF10 tasks in the original order. CPU pin, per-UID permutation. End-to-end including denials and timeouts. Do not choose a previous run or method on the basis of the observed wins. The unaccelerated archival pass can only veto.",
+  "hypothesis":"Build the enclosing GEOS hull from the same ordered vertices joined by chords. This can reduce the allocation tail without suppressing garbage collection or changing any denied trajectory into an accepted one other than through timing or numerical exceptions."
+}

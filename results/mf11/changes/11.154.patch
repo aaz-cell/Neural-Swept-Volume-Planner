@@ -1,0 +1,319 @@
+--- /dev/null
++++ b/linkbook11.json
+@@ -0,0 +1,70 @@
++{
++  "version": "11.154",
++  "concept": "After the posterior adjudications were complete, link the two scopes by the same raw query. In which cases does an impossible frozen splice coexist with an admissible new whole route? Also check all reported positives. Never compare the two budgets as if they were interchangeable.",
++  "resamples": 10000,
++  "seed": 121540,
++  "raw": {"original":3850,"maps2":3168,"bonn":720,"laserhold":960,"ros2":360,"ipa":5760},
++  "cohorts": {
++    "original": [
++      "closure.csv",
++      "bracket_audit.csv",
++      "jointcover_original",
++      "gate_joint",
++      "wave_original",
++      "bucket",
++      3050,
++      3295
++    ],
++    "maps2": [
++      "maps2_late/adjudication.csv",
++      "capability",
++      "maps2_window",
++      "gate",
++      "maps2_route",
++      "axial",
++      1825,
++      2424
++    ],
++    "ros2": [
++      "scan_book.csv",
++      "outcome",
++      "jointcover_ros2",
++      "detour_joint",
++      "shellgraph_ros2_route",
++      "compact_shell32",
++      169,
++      339
++    ],
++    "bonn": [
++      "tables/provenance/bonn.csv",
++      "outcome",
++      "bonn_window",
++      "detour_joint",
++      "shellgraph_bonn_route",
++      "compact_shell32",
++      415,
++      469
++    ],
++    "laserhold": [
++      "tables/provenance/laserhold.csv",
++      "outcome",
++      "laserhold_window",
++      "detour_joint",
++      "shellgraph_laserhold_route",
++      "compact_shell32",
++      556,
++      589
++    ],
++    "ipa": [
++      "ipa/catalogue_complete.csv",
++      "status",
++      "ipa_window",
++      "detour_joint",
++      "shellgraph_ipa_route",
++      "compact_shell32",
++      1775,
++      2059
++    ]
++  },
++  "interpretation": "Matched task, two independent protocols. The 35ms local method has no access to the separate route search. No synthetic successes or timing sum. Reject a roster mismatch or positive against any negative. No averaging across cohorts. Bootstrap clusters are map identifiers, including a single common base layout for both IPA views. With under ten clusters treat ranges as descriptive only."
++}
+--- /dev/null
++++ b/linkbook11.py
+@@ -0,0 +1,161 @@
++"""Cross-scope audit and posterior diagnosis, never a scheduler.
++
++Only joins task identifiers in two independently executed protocols.
++"""
++import csv,hashlib,json,argparse
++from collections import defaultdict
++from pathlib import Path
++
++import numpy as np
++from protocol import OUT,sha,write,dump,group
++
++CONFIG=Path(__file__).with_suffix('.json')
++S=json.loads(CONFIG.read_text())
++POS={'verified','feasible','constructed'}
++NEG={'fixed','fixed_endpoint','duration','nav_ball','cspace','separated','geometry_path','moving_cut'}
++def lines(p):
++    with p.open(newline='')as f:yield from csv.DictReader(f)
++
++def register(records,row,part,label):
++    if row.get('front')=='endpoint':return
++    if part=='local':part='window'
++    if part not in ('window','route') or label not in POS|NEG:
++        raise ValueError(('unknown result',part,label))
++    u=row['uid']
++    if u in records[part]:raise ValueError(('duplicate',part,u))
++    records[part][u]=dict(row,state=label)
++
++def trial(path,reference,order,invalid=0):
++    groups=defaultdict(set)
++    endpoints=defaultdict(set)
++    ret={}
++    for x in lines(path):
++        k=x['method']
++        u=x['uid']
++        if x.get('front')=='endpoint':
++            if u in reference or u in endpoints[k]or int(x['success']):raise ValueError(('endpoint',k,u))
++            endpoints[k].add(u)
++            continue
++        if u in reference:
++            ref=reference[u]
++            for col in ('name','map','dataset','front','view'):
++                if ref.get(col) and x.get(col) and x[col]!=ref[col]:
++                    raise ValueError(('incompatible design',col,u,x[col],ref[col]))
++        if u not in reference or u in groups[k]:raise ValueError(('scope mismatch',str(path),k,u))
++        groups[k].add(u)
++        outcome=reference[u]['state']
++        if int(x['success']):
++            if outcome not in POS or int(x.get('wrong')or 0):
++                raise ValueError(('contradictory success',path,k,u,outcome))
++            if not x.get('archive') or not x.get('coef_sha'):raise ValueError(('no archive',path,k,u))
++        if k==order:ret[u]=x
++    for k,tasks in groups.items():
++        if tasks!=reference.keys() or len(endpoints[k])!=invalid or endpoints[k]!=endpoints[order]:raise ValueError(('incomplete experiment',path,k,len(tasks)))
++    if ret.keys()!=reference.keys():raise ValueError(('primary pairing',path,order))
++    return ret,sum(len(v)+invalid for v in groups.values())
++
++def load(src,name):
++    config=S['cohorts'][name]
++    rel,field,left,a,right,b,nw,nr=config
++    fields=[rel,left+'.csv',right+'.csv']
++    records=defaultdict(dict)
++    if name=='original':
++        fields.append(field)
++        for part,file,flag in [('window',rel,'outcome'),('route',field,'certificate')]:
++            for r in lines(src/file):register(records,r,part,r[flag])
++    else:
++        for r in lines(src/rel):register(records,r,r.get('part')or r['kind'],r[field])
++    windows=records['window']
++    routes=records['route']
++    repair={u for u,r in routes.items() if r['front']=='repair'}
++    if len(windows)!=nw or len(routes)!=nr or repair!=windows.keys():
++        raise ValueError((name,'query count',len(windows),len(routes),len(repair)))
++    w,m=trial(src/fields[1],windows,a)
++    raw=S['raw'][name]
++    y,l=trial(src/fields[2],routes,b,raw-nr)
++    rows=[]
++    counts=dict(cohort=name,raw=raw,endpoint=raw-nr,total_rows=m+l,window_rows=m,route_rows=l,window=nw,valid=nr,
++              direct=nr-nw,window_method=a,route_method=b)
++    for u,r in routes.items():
++        can=r['state']in POS
++        if u not in windows:
++            if r['front']!='direct' or not can:raise ValueError(('direct mismatch',u))
++            continue
++        e=windows[u]
++        ds=e.get('dataset')or r.get('dataset')or name
++        tag=e['state']
++        feasible=int(tag in POS)
++        fixed=int(tag in {'fixed','fixed_endpoint'})
++        if e['map']!=r['map'] or e.get('name') and e['name']!=r['name'] or e.get('dataset') and r.get('dataset') and e['dataset']!=r['dataset']:
++            raise ValueError(('key collision',u))
++        if int(w[u]['success'])==1:state='pass'
++        elif feasible:state='budget_or_search'
++        elif fixed:state='fixed'
++        elif tag=='duration':state='duration'
++        else:state='separation'
++        rows.append(dict(cohort=name,dataset=ds,uid=u,map=r['map'],body=r.get('name',''),
++                  cluster=(r.get('layout')or ds+'/'+r['map']),view=r.get('view',''),
++                  window=tag,route=r['state'],possible=feasible,route_possible=int(can),
++                  achieved=int(w[u]['success']),route_achieved=int(y[u]['success']),
++                  window_reason=w[u]['reason'],route_reason=y[u]['reason'],category=state,
++                  window_ms=w[u]['ms'],route_ms=y[u]['ms']))
++    counts['route_success']=sum(int(x['success'])for x in y.values())
++    counts['route_constructed']=sum(int(x['state']in POS)for x in routes.values())
++    return rows,counts,[dict(cohort=name,rel=f,sha256=sha(src/f)) for f in fields]
++
++def interval(batch,key,seed):
++    values=np.array([[len(t),sum(u[key]for u in t)]for t in group(batch,'cluster').values()])
++    rng=np.random.default_rng(seed)
++    n=len(values)
++    chunks=[]
++    for i in range(0,S['resamples'],500):
++        r=rng.integers(0,n,size=(min(500,S['resamples']-i),n))
++        blocks=values[r].sum(axis=1)
++        chunks.append(blocks[:,1]/blocks[:,0])
++    q=np.quantile(np.concatenate(chunks),[.025,.975])
++    return dict(zip((key+'_low',key+'_high'),q))
++
++def summarize(name,batch):
++    out=[]
++    seed=S['seed']+int.from_bytes(hashlib.sha256(name.encode()).digest()[:4],'little')
++    groups=[('all',batch),('negative',[x for x in batch if not x['possible']]),
++            ('failures',[x for x in batch if not x['achieved']])]
++    groups+=sorted((label,items)for (label,),items in group(batch,'category').items())
++    for tag,rows in groups:
++        if not rows:continue
++        r=dict(cohort=name,category=tag,n=len(rows),maps=len(group(rows,'cluster')))
++        for k in ('possible','achieved','route_possible','route_achieved'):r[k]=sum(x[k]for x in rows)
++        r.update(route_rate=r['route_achieved']/r['n'],can_rate=r['route_possible']/r['n'])
++        for k in ('route_possible','route_achieved'):r.update(interval(rows,k,seed))
++        if tag=='negative':print(name,'local blocked',r['n'],'whole constructive',r['route_possible'],
++                    'whole online',r['route_achieved'],flush=True)
++        out.append(r)
++    return out
++def run(src,out,names):
++    rows=[];status=[];reports=[];inventory=[]
++    for c in names:
++        item,sources,hashes=load(src,c)
++        rows+=item;status.append(sources);inventory+=hashes
++        reports+=summarize(c,item)
++    if len({x['uid']for x in rows})!=len(rows):raise ValueError('UID collision')
++    bygroup=[]
++    for (cohort,ds,m,body,view),sel in group(rows,'cohort','dataset','map','body','view').items():
++        bygroup.append(dict(cohort=cohort,dataset=ds,map=m,body=body,view=view,n=len(sel),
++                  local=sum(x['achieved']for x in sel),whole=sum(x['route_achieved']for x in sel),
++                  impossible=sum(not x['possible']for x in sel),
++                  coexist=sum(x['route_possible'] and not x['possible']for x in sel),
++                  retrieved=sum(x['route_achieved'] and not x['possible']for x in sel),
++                  blocked=sum(not x['route_possible']for x in sel)))
++    for label,d in [('summary',reports),('tasks',rows),('checked',status),('layers',bygroup),('files',inventory)]:
++        write(out/(label+'.csv'),d)
++    summary=dict(cohorts=names,n=len(rows),inputs=len(inventory),algorithm_task_pairs=sum(x['total_rows']for x in status),
++           source=sha(CONFIG),observations=sha(out/'tasks.csv'))
++    dump(out/'pairing.json',summary)
++    print(summary)
++if __name__=='__main__':
++    parser=argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--input',type=Path,default=OUT)
++    parser.add_argument('--output',type=Path,default=OUT/'tables/linkbook')
++    parser.add_argument('--cohort',choices=S['cohorts'],action='append')
++    args=parser.parse_args()
++    run(args.input,args.output,args.cohort or list(S['cohorts']))
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,9 +45,9 @@
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa"):
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa","linkbook"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    for sub in ("ipa","bonn","laserhold","caliper","slit","strand"):
++    for sub in ("ipa","bonn","laserhold","caliper","slit","strand","tables/ipa","tables/linkbook"):
+         files.extend((o/sub).glob("*.json"))
+         files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+@@ -90,7 +90,7 @@
+ 
+ def plans(o):
+     files=list(o.glob("*/accepted_*.npz"))
+-    for folder in ("closed","positive_routes","cases","example","maps2_late","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
++    for folder in ("closed","positive_routes","cases","example","ipa","maps2_late","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse","charge"):
+         files.extend((o/folder).rglob("*.npz"))
+     for p,rel in plain(o,set(files)):
+         if rel.as_posix()=="strand/probe.npz":continue
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -148,5 +148,5 @@
+  rooms) stage_data;stage_train;stage_rooms;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+-  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;stage_rooms;fi;;
++  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;stage_rooms;pinned link_controls "$F/test_linkbook11.py";pinned cross_scope "$F/linkbook11.py";fi;;
+ esac
+--- /dev/null
++++ b/test_linkbook11.py
+@@ -0,0 +1,47 @@
++"""Cross-scope join guards. No dataset, solver or random seed selection."""
++from pathlib import Path
++import tempfile
++import unittest
++from collections import defaultdict
++import numpy as np
++from linkbook11 import trial,write,register,interval
++
++class Linkage(unittest.TestCase):
++    def setUp(self):
++        self.good=[dict(method='x',uid='same',name='robot',map='a',front='repair',success='1',
++                   archive='a.npz',coef_sha='abc',wrong=0),
++                   dict(method='x',uid='bad',name='robot',map='a',front='endpoint',success='0')]
++        self.refs={'same':dict(state='constructed',name='robot',map='a')}
++    def test_scope(self):
++        with tempfile.TemporaryDirectory()as d:
++            p=Path(d)/'test.csv'
++            write(p,self.good)
++            self.assertEqual(trial(p,self.refs,'x',1)[1],2)
++            for rows in [[self.good[0]],self.good*2,self.good[::-1]+[dict(self.good[1],method='y',success=1)],
++                         [self.good[0],dict(self.good[1],uid='same')],[self.good[0],dict(self.good[1],success=1)]]:
++                write(p,rows)
++                with self.assertRaises(ValueError):trial(p,self.refs,'x',1)
++    def test_altered(self):
++        with tempfile.TemporaryDirectory()as d:
++            p=Path(d)/'test.csv'
++            for kwargs in [dict(wrong=1),dict(name='other'),dict(map='not_a'),dict(coef_sha=''),dict(archive='')]:
++                write(p,[dict(self.good[0],**kwargs)])
++                with self.assertRaises(ValueError):trial(p,self.refs,'x')
++            write(p,self.good)
++            for label in ['fixed','duration','moving_cut','cspace','separated','unknown']:
++                with self.assertRaises(ValueError):trial(p,{'same':dict(state=label)},'x',1)
++    def test_registration(self):
++        pool=defaultdict(dict)
++        row=dict(uid='A')
++        register(pool,row,'local','fixed')
++        register(pool,row,'route','verified')
++        self.assertEqual(set(pool),{'window','route'})
++        for part,tag in [('local','fixed'),('other','constructed'),('window','undetermined')]:
++            with self.assertRaises(ValueError):register(pool,row,part,tag)
++    def test_map_intervals(self):
++        mixed=[dict(cluster='same',status=i%2)for i in range(100)]
++        result=interval(mixed,'status',208)
++        self.assertEqual([.5,.5],list(result.values()))
++        for i,x in enumerate(mixed):x['cluster']=str(i%2)
++        self.assertEqual([0.,1.],list(interval(mixed,'status',208).values()))
++if __name__=='__main__':unittest.main()

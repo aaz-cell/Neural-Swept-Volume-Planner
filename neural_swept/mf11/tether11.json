@@ -1,0 +1,8 @@
+{
+ "version":"11.133",
+ "question":"Do missing windows reflect a pose-lattice resolution gap or geometric disconnection? Joint endpoint boxes with the original real-valued yaw. On failed routes test whether refining the free-space superset breaks the connection.",
+ "scope":"Retrospective, all open identifiers after the full .132 pass, selected by explicit status, never used for online scores.",
+ "seed":121330, "levels":[[8,512],[16,1024]], "node_limit":4000000,
+ "edge_rule":"xyz-neighbour closed outer cells. For a route use the periodic 0 -> 0 graph. With a fixed splice use the original lifted yaw plus at most one turn at either extreme for path proposals only. Only a certified separation on the superset, without a winding cap, excludes a task. A connected chain is never sufficient evidence.",
+ "lock":"aec36615ecae2d5f82242a31444046720b2c603c6b23a9d020f0d1ea3c1e1bd3"
+}

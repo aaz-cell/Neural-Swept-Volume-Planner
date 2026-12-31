@@ -1,0 +1,293 @@
+--- /dev/null
++++ b/hull11.py
+@@ -0,0 +1,76 @@
++"""Independent area replay with GEOS hulls of linearized footprint curves.
++This code does not call the online distance or subdivision kernel.
++"""
++from protocol import *
++from maps10 import Bmat
++import shapely as geos
++def enclose(g,body,b):
++ # b[segment,Bezier coefficient,component] in world coordinates.
++ # R(theta_c+e)v = w + e*w^perp + residual, |residual|<=.5*|v|*e^2.
++ a=b[:,:,2];lo=a.min(1);hi=a.max(1);m=(lo+hi)*.5
++ R=np.linalg.norm(body,axis=1).max()
++ err=.5*R*((hi-lo)/2)**2+2.e-8
++ base=body@old.rot(m-g.origin[2]).transpose(0,2,1)
++ n=np.stack((-base[:,:,1],base[:,:,0]),-1)
++ pts=g.local(b[:,:,:2])[:,:,None,:]+base[:,None,:,:]+(a-m[:,None])[:,:,None,None]*n[:,None,:,:]
++ border=np.minimum(pts, g.size-pts).min((1,2,3))
++ if len(g.ij):
++  hull=geos.convex_hull(geos.multipoints(pts.reshape(len(b),-1,2)))
++  ix,d=g.tree.query_nearest(hull,return_distance=True,all_matches=False)
++  if len(ix[0])!=len(b):raise ValueError('invalid empty geometry in audit')
++  border[ix[0]]=np.minimum(border[ix[0]],d-(.5*g.r if g.discs else 0))
++ return border-err
++def clip(b):
++ left=[b[:,0]];right=[b[:,-1]]
++ for _ in range(5):
++  b=.5*(b[:,1:]+b[:,:-1])
++  left.append(b[:,0]);right.append(b[:,-1])
++ return np.vstack([np.stack(left,1),np.stack(right[::-1],1)])
++def audit_hulls(g,body,c,t,levels=4):
++ ctrl=Bmat@(c*t[:,None,None]**np.arange(6)[None,:,None])
++ ids=np.arange(len(t))
++ lower=np.inf;upper=np.inf;calls=0;unresolved=0
++ for k in range(levels+1):
++  d=enclose(g,body,ctrl);calls+=len(d)
++  ok=(d>=SAFE)&np.isfinite(d)
++  lower=min(lower,d[ok].min(initial=np.inf))
++  if ok.all():break
++  if k<levels:
++   ctrl=clip(ctrl[~ok]);ids=np.tile(ids[~ok],2)
++  else:
++   # A non-convex contour may be safe while its convex hull is not.
++   # Replay every original segment with any unproved subinterval from scratch.
++   ix=np.unique(ids[~ok]);unresolved=len(ix)
++   for j in range(0,len(ix),12):
++    v=ix[j:j+12];status,lo,hi,extra=certify(g,body,c[v],t[v]);calls+=extra
++    if status!='ok':return status,-np.inf,hi,calls,unresolved
++    lower=min(lower,lo);upper=min(upper,hi)
++ # Validation-independent upper estimate (sampled; never used as a lower bound).
++ p=basis(np.array(.5))@ (c*t[:,None,None]**np.arange(6)[None,:,None])
++ sample=g.distances(body,p)
++ if not np.isfinite(sample).all():return 'invalid',-np.inf,-np.inf,calls,unresolved
++ upper=min(upper,sample.min())
++ if upper<SAFE:return 'witness',-np.inf,upper,calls,unresolved
++ return 'ok',lower,upper,calls+len(t),unresolved
++
++def verify_hulls():
++ from solid11 import Solid
++ rng=np.random.default_rng(1124);rows=[]
++ for name in ('circle','rect','long','hook','U','L','asym','jackal'):
++  for disc in [False,True]:
++   g=Grid(rng.uniform(size=(20,23))<.03,.43,[-1,1,.43],disc).setup()
++   b=partition(name)[0]
++   t=np.full(220,1.73);q=np.c_[g.world(rng.uniform([2,2],[18,20],(221,2))),rng.uniform(-4,4,221)]
++   c=coeff(q,t)
++   # Samples include random high rotations and narrow safe intervals.
++   for fac in [.08,.3,1.]:
++    a=t*fac
++    ctrl=Bmat@(c*a[:,None,None]**np.arange(6)[None,:,None])
++    low=enclose(g,b,ctrl)
++    pts=(basis(a[:,None]*np.linspace(0,1,17))@c).reshape(-1,3)
++    sample=g.distances(b,pts).reshape(len(a),-1).min(1)
++    assert (low<=sample+1e-9).all()
++    rows.append(dict(name=name,discs=disc,fraction=fac,n=len(a),certified=int((low>=SAFE).sum()),max_excess=max(low-sample)))
++ write(OUT/'hull_bounds.csv',rows)
++ print('intervals',sum(r['n'] for r in rows),'accepted',sum(r['certified'] for r in rows),'max excess',max(r['max_excess'] for r in rows))
++if __name__=='__main__':verify_hulls()
+--- /dev/null
++++ b/route11.py
+@@ -0,0 +1,169 @@
++"""MF10 fixed route first. Two ways of partitioning true unsafe support intervals."""
++from repair11 import *
++from hull11 import audit_hulls
++from scipy.ndimage import distance_transform_edt
++def prepare(job):
++ d,f,name=job
++ grid,tasks=old.dataset(d,f)
++ grid.setup()
++ grid.front=np.ascontiguousarray(distance_transform_edt(~grid.a)*grid.r<(0.30 if d=='barn' else 0.21),np.uint8)
++ return grid,tasks
++def path10(grid,task):
++ idx,a,b,_=task
++ yaw=np.pi/2 if grid.discs else grid.origin[2]
++ endpoints=np.c_[grid.world(np.array([a,b])),[yaw,yaw]]
++ arr=grid.front;path=np.empty(arr.size,np.int32)
++ m=old.search(arr.ctypes.data,*arr.shape,*[int(np.ravel_multi_index(x,arr.shape)) for x in [a,b]],path.ctypes.data)
++ if m<2:return None,None
++ ij=np.array(np.unravel_index(path[:m][::-1],arr.shape)).T
++ points=grid.world(ij)
++ points[[0,-1]]=endpoints[:,:2]
++ return points,endpoints
++def fit10(grid,points,endpoints):
++ u=np.r_[0,np.linalg.norm(np.diff(points,axis=0),axis=1).cumsum()]
++ knots=np.linspace(0,u[-1],max(7,int(np.ceil(u[-1]/max(.48,1.65*grid.r)))+1))
++ pos=np.stack([np.interp(knots,u,v) for v in points.T],1);v=np.gradient(pos,axis=0)
++ angle=np.unwrap(np.r_[endpoints[0,2],np.arctan2(v[1:-1,1],v[1:-1,0]),endpoints[1,2]])
++ q=np.c_[pos,angle];n=len(q)-1
++ chunks=np.array_split(np.arange(n),int(np.ceil(n/12)))
++ t=np.full(n,3.8 if grid.r>.5 else 2.6)
++ c=np.concatenate([coeff(q[r[0]:r[-1]+2],t[r]) for r in chunks])
++ return q,t,c,chunks
++def classify(s,c,t):
++ # Check each temporal segment independently. Avoid a long tail of unresolved
++ # cells when another segment exhausts a per-block node count.
++ out=[]
++ for j in range(0,len(t),12):
++  out.append(s.check(c[j:j+12],t[j:j+12],all_segments=True)[3])
++ return np.concatenate(out)
++def spans11(valid,anchor,max_segments=28):
++ # The same contact may straddle an internal knot. Merge overlapping supports
++ # before splitting long chains, and only partition at safe anchor poses.
++ n=len(valid);ids=np.flatnonzero(~valid)
++ if not len(ids):return []
++ parts=[]
++ for idx in ids:
++  l=max(0,idx-1);r=min(n,idx+2)
++  while l>0 and not anchor[l]:l-=1
++  while r<n and not anchor[r]:r+=1
++  if parts and parts[-1][1]>=l:parts[-1][1]=r
++  else:parts.append([l,r])
++ out=[]
++ for l,r in parts:
++  while r-l>max_segments:
++   cuts=np.flatnonzero(anchor[l+3:l+max_segments+1])+l+3
++   if not len(cuts):break
++   mid=cuts[-1]
++   if r-mid<2 and len(cuts)>1:mid=cuts[-2]
++   out.append((l,int(mid)));l=int(mid)
++  out.append((l,r))
++ return out
++def block(s,c,t,conf,end,start,stat,trace=None):
++ # clamped increments on top of the current piecewise quintics. Base PVA
++ # may be nonzero. Rejected trials are never written to the caller.
++ J=control(t);z=c
++ for j in range(conf.steps+1):
++  if ms(start)>end:return None,'timeout'
++  if j>0:
++   tic=now();state,w,_,_=s.check(z,t);stat['area_ms']+=ms(tic);stat['area_checks']+=1
++   if state==1:
++    if dynamic_ok(metrics(z,t)):return z,'ok'
++    return None,'dynamics'
++   if state==-2:return None,'invalid'
++   if j==conf.steps:return None,'unresolved' if state<0 else 'witness'
++  tic=now()
++  h=contacts(s,z,t,conf.band,conf.bins,conf.neighbors,conf.refine,conf.merge)
++  stat['events_ms']+=ms(tic)
++  if j and state!=1 and w[ENTITY]!=-10:h=np.vstack((h,w))
++  elif not len(h):
++   state,w,_,_=s.check(z,t)
++   if state==1:return z,'ok'
++   if w[ENTITY]==-10:return None,'unresolved'
++   h=w[None]
++  tic=now();z,m=step(z,t,J,s,h,conf,j=j);stat['qp_ms']+=ms(tic)
++  stat['steps']+=1;stat['active']+=m['active'];stat['constraints']+=len(h)
++  if trace is not None:trace.append(z.copy())
++ return None,'witness'
++def full_audit(g,body,c,t,ep):
++ # A Shapely/GEOS complete replay on each union of a few piecewise domains.
++ # A per-segment certificate is sufficient for the entire finite union.
++ j=joints(c,t)
++ if np.max(abs(j[0,:-1]-j[1,1:]),initial=0.)>=1e-7:return 'join',None
++ for pv,pt in zip([j[1,0],j[0,-1]],ep):
++  if np.max(abs(pv[1:]))>=1e-7 or np.max(abs(pv[0,:2]-pt[:2]))>=1e-7 or abs(np.exp(1j*(pv[0,2]-pt[2]))-1)>=1e-7:return 'endpoint',None
++ metric=metrics(c,t)
++ if not dynamic_ok(metric):return 'dynamics',None
++ if os.getenv("FULL_AUDIT","hull")=="hull":
++  why,lo,hi,calls,extra=audit_hulls(g,body,c,t)
++  if why!='ok':return why,None
++  metric.update(clearance=hi,lower=lo,geos_calls=calls,repeat_segments=extra)
++  return 'ok',metric
++ lo=hi=1e20;calls=0
++ for j in range(0,len(t),96):
++  why,l,u,cnt=certify(g,body,c[j:j+96],t[j:j+96])
++  if why=='unresolved':
++   for k in range(j,min(len(t),j+96),12):
++    why,l2,u2,c2=certify(g,body,c[k:k+12],t[k:k+12])
++    if why!='ok':return why,None
++    lo=min(lo,l2);hi=min(hi,u2);calls+=c2
++   continue
++  if why!='ok':return why,None
++  lo=min(lo,l);hi=min(hi,u);calls+=cnt
++ metric.update(clearance=hi,lower=lo,geos_calls=calls)
++ return 'ok',metric
++def finish(s,g,c,t,ep,stat,reason,start,cap,record=None):
++ if reason=='ok':
++  tic=now()
++  if not dynamic_ok(metrics(c,t)):reason='dynamics'
++  elif not np.all(classify(s,c,t)==1):reason='final_gate'
++  stat['verify_ms']+=ms(tic)
++ counts=s.counts()
++ elapsed=ms(start)
++ if elapsed>cap:reason='timeout'
++ stat = dict(stat);stat.update(dict(reason=reason,success=int(reason=='ok'),ms=elapsed,queries=counts['pairs'],audit_ms=0.,wrong=0,**counts))
++ if reason=='ok':
++  tic=now();w,v=full_audit(g,s.body,c,t,ep);stat['audit_ms']=ms(tic)
++  if w!='ok':stat['reason']='audit_'+w;stat['wrong']=int(w=='witness');stat['success']=0
++  else:
++   for k,x in v.items():stat[k]=x
++   if record is not None:record.update(c=c,t=t)
++ return dict(stat)
++def multiroute(g,task,name,method='patch',cap=500,record=None):
++ start=now()
++ s=Solid(partition(name)[0],g)
++ stat=collections.Counter();stat['attempts']=0
++ pts,ep=path10(g,task)
++ if pts is None:return dict(reason='front',success=0,ms=ms(start),audit_ms=0,wrong=0)
++ stat['front_ms']=ms(start)
++ q,t,c,chunks=fit10(g,pts,ep)
++ stat['fit_ms']=ms(start)-stat['front_ms'];stat['n']=len(t)
++ if record is not None:record.update(q=q,initial=c.copy(),chunks=chunks)
++ tic=now();mask=classify(s,c,t)==1
++ stat['locate_ms']=ms(tic)
++ stat['bad_segments']=int((~mask).sum());stat['bad_chunks']=sum(not mask[r].all() for r in chunks)
++ stat['direct']=int(mask.all())
++ if method=='locked':
++  ranges=[(int(r[0]),int(r[-1]+1)) for r in chunks if not mask[r].all()]
++ else:
++  anchor=s.query(q,.10)[:,DIST]>=SAFE
++  ranges=spans11(mask,anchor)
++ stat['windows']=len(ranges);stat['solved']=0;stat['steps']=0
++ conf=cfg('pending')
++ why='ok'
++ for l,r in ranges:
++  if ms(start)>cap:why='timeout';break
++  if r-l>100:why='support_limit';break
++  if s.query(q[[l,r]],.10)[:,DIST].min()<SAFE:why='fixed_join';break
++  stat['attempts']+=1
++  z,why=block(s,c[l:r],t[l:r],conf,cap,start,stat)
++  if z is None and method=='expand' and why!='timeout':
++   stat['expansions']+=1
++   l=max(0,l-4);r=min(len(t),r+4)
++   while l and s.query(c[l,0],.10)[0,0]<SAFE:l-=1
++   while r<len(t) and s.query(c[r,0],.10)[0,0]<SAFE:r+=1
++   if r-l>100:why='support_limit';break
++   z,why=block(s,c[l:r],t[l:r],replace(conf,steps=12),cap,start,stat)
++  if z is None:break
++  c[l:r]=z
++  stat['solved']+=1
++ return finish(s,g,c,t,ep,stat,why,start,cap,record)
+--- /dev/null
++++ b/routes.py
+@@ -0,0 +1,39 @@
++from route11 import *
++def run(tag,methods,split='dev',cap=500):
++ cpu=pin()
++ rows=[];directory=OUT/tag;directory.mkdir(exist_ok=True,parents=True)
++ path=directory/'settings.json'
++ params=dict(methods=methods,split=split,cap=cap,cpu=cpu,audit=os.getenv("FULL_AUDIT","hull"))
++ if path.exists():assert json.loads(path.read_text())==params
++ dump(path,params)
++ for idx,job in enumerate(old.spec()):
++  d,f,name=job
++  if split=='dev' and d=='barn' and f%5!=2:continue
++  if split=='smoke' and idx not in [2,7,12,300,310,320,330,335]:continue
++  dest=directory/f'map_{idx}.csv'
++  if not dest.exists():
++   g,tasks=prepare(job);a=original(job);v=[]
++   for i,((m,sc),task) in enumerate(zip(a,tasks)):
++    assert task[0]==m['id']
++    if split!='all' and d!='barn' and i%(5 if d=='nav' else 10)!=2:continue
++    for method in np.random.default_rng(idx*100+i+217).permutation(methods):
++     r=dict(uid=key(m),dataset=d,map=f,name=name,front=m['front'],method=method)
++     if m['front'] not in ['repair','direct']:r.update(success=0,reason=m['front'])
++     elif method in ('locked','patch','expand'):
++      rec={}
++      r.update(multiroute(g,task,name,method,cap,rec))
++      if sc is not None:
++       h=rec['chunks'][m['block']]
++       assert np.array_equal(sc[1],rec['q'][h[0]:h[-1]+2]) and np.array_equal(coeff(sc[1],sc[2]),rec['initial'][h]),key(m)
++      assert (m['front']=='direct')==bool(r['direct']),(key(m),r['direct'],m['front'])
++     else:
++      from front11 import replan
++      r.update(replan(g,task,name,method,cap))
++     v.append(r)
++   write(dest,v)
++  rows.extend(read(dest))
++  if idx%25==2 or idx>299:print(idx,len(rows),flush=True)
++ write(OUT/(tag+'.csv'),rows)
++ for (d,m),a in group([r for r in rows if r['front'] in ('repair','direct')],'dataset','method').items():
++  print(d,m,len(a),sum(int(r['success']) for r in a),round(np.mean([float(r['ms']) for r in a]),2),collections.Counter(r['reason'] for r in a),flush=True)
++if __name__=='__main__':run(sys.argv[1],sys.argv[4:],sys.argv[2],int(sys.argv[3]))

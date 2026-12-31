@@ -1,0 +1,15 @@
+{
+ "version":"11.119",
+ "question":"Can contracting horizontally connected translational pose runs make finer subpixel search affordable when the storage-only fix is insufficient? Same map, shape, task, 500 ms cap and vetoes. One direction contraction is used for reachability. It does not minimize physical length or duration.",
+ "mechanism":"Occupancy is the complete raster. Each pixel can be decomposed into an odd number of subcells per axis without changing its union. Use fixed angle translations along axes and swept in-place turn links. Solve on horizontal run components. Recover actual points before fitting and validating against the unmodified full map.",
+ "control":["pages","bands","fine"],
+ "hypotheses":[["bands","pages"],["fine","pages"],["fine","bands"]],
+ "seed":121190,
+ "wall_ms":500,
+ "arms":{"pages":"16x16 page inventory. Existing diagonal edges and exact original graph ordering.","bands":"Axis motion at native pitch, 1 then 16 headings","fine":"Axis motion at native pitch first. For each heading count, test a threefold spatial subdivision if unsolved. Share the clock across all stages. The first constant heading attempt is shared with the other searches."},
+ "safety":"Unit check compressed reachability against a full four-neighbour flood on the same graph and against independent swept bodies. A negative result is not an exclusion proof. Run original endpoint and full continuous checks. Never combine positive outputs of different timing arms.",
+ "case_counts":{"ros2":339,"bonn":469},
+ "pilot":"Publish the new variants as measured proposals only. Inspect same-CPU operation count and failures on the earlier ROS 2 pair before applying to 3 additional maps. These 3 are now diagnostics. No more than three unsuccessful iterations on this direction.",
+ "seeds":[121191,121192],
+ "limits":{"runs":6000000,"cells_per_axis":20000,"body_stencil_radius":128}
+}

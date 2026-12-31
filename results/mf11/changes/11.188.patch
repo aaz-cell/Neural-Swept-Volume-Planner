@@ -1,0 +1,110 @@
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -104,7 +104,23 @@
+         if not frozen <= expected or len(frozen) != 112:
+             raise ValueError("wrong original run for the 11.97 check")
+         expected = frozen
+-    if expected != manifests(w):
++    aliases = {}
++    archived = manifests(w)
++    if (
++        frozen_v5
++        and expected ^ archived == {"dual_pilot", "dual_dev"}
++        and "dual_dev" in archived
++    ):
++        # The 11.97 driver used dual_dev for the same two-method pilot.
++        # Compare the two workloads and later the actual (UID, method) keys.
++        a = json.loads((OUT / "dual_pilot/config.json").read_text())
++        b = json.loads((w / "dual_dev/config.json").read_text())
++        cpus = a.pop("cpu"), b.pop("cpu")
++        if a != b or a["split"] != "dev" or a["methods"] != ["fast_bridge", "fast_base"]:
++            raise ValueError("incompatible dual pilot workloads")
++        aliases["dual_pilot"] = "dual_dev"
++        dump(root / "alias.json", dict(aliases=aliases, pins=cpus, config=a))
++    elif expected != archived:
+         raise RuntimeError(
+             ("different coverage of integer audits", expected ^ manifests(w))
+         )
+@@ -127,7 +143,7 @@
+         "late_public",
+         "late_test",
+     ]
+-    repeat.check(w, sorted(set(keys)))
++    repeat.check(w, sorted(set(keys)), replica_alias=aliases)
+     results = repeat.summary(w)
+     commands = w / "logs" / "commands.txt"
+     times = [p for p in (w / "done").iterdir() if p.is_file()]
+--- a/late11.sh
++++ b/late11.sh
+@@ -82,7 +82,7 @@
+   'maps2 maps2_window maps2_route' \
+   'junction junction_window junction_capacity junction_boxes' \
+   'junction3 junction_fresh' \
+-  'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \
++  'dev clock_dev joint_dev allroute_dev cert_dev dual_pilot parity_dev' \
+   'ros2 raster_dev raster_yaw raster_full raster_short' \
+   'dev veto_dev together_dev oneclock_dev' \
+   'original veto_original together_original oneclock_original' \
+--- a/noncontradiction11.py
++++ b/noncontradiction11.py
+@@ -20,7 +20,7 @@
+         if c["split"] in ("original", "dev"):
+             return "route" if c["route"] else "window"
+         return
+-    if name in {"dual_full", "dual_pilot"}:
++    if name in {"dual_full", "dual_pilot", "dual_dev"}:
+         return "window"
+     prefix, _, suffix = name.rpartition("_")
+     if suffix in ("dev", "original"):
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -41,7 +41,7 @@
+  pinned pilot_recovery "$F/portfolio11.py" pilot
+  pinned pilot_risk "$F/cost_test11.py" pilot
+  pinned pilot_late "$F/terminal_test11.py" pilot
+- pinned dual_dev "$F/ledger11.py" dual_dev dev
++ pinned dual_pilot "$F/ledger11.py" dual_pilot dev
+  pinned joint_dev "$F/bracket11.py" dev
+  pinned cross_dev "$F/cross11.py" dev
+  pinned margin_dev "$F/margin11.py" margin_dev dev 8 fixed combined fixed94 pair walls
+--- a/repeat11.py
++++ b/repeat11.py
+@@ -74,13 +74,14 @@
+     return for_print
+ 
+ 
+-def check(w, tags, label="paired"):
++def check(w, tags, label="paired", replica_alias=None):
+     allrows = []
+     deltas = []
+     for tag in tags:
+ 
+         def index(base):
+-            a = table(base / (tag + ".csv"))
++            tag_read = (replica_alias or {}).get(tag, tag) if base == w else tag
++            a = table(base / (tag_read + ".csv"))
+             vals = [r for r in a if r.get("front") != "endpoint"]
+             axes = {(r["uid"], r["method"]): r for r in vals}
+             assert len(axes) == len(vals)
+--- a/test_sources11.py
++++ b/test_sources11.py
+@@ -57,6 +57,19 @@
+     for name, minimum in api.items():
+         if name not in methods or not set(minimum.split()).issubset(methods[name]):
+             raise ValueError(("historical module shadowed", name, minimum))
++    # The historical publication and new cold runs must call this arm by
++    # the same name in the solver, trajectory audit and proof linkage.
++    plan = (folder / "phases11.sh").read_text()
++    audit = (folder / "late11.sh").read_text()
++    expected = 'pinned dual_pilot "$F/ledger11.py" dual_pilot dev'
++    link = ast.parse((folder / "noncontradiction11.py").read_bytes())
++    labels = {n.value for n in ast.walk(link) if isinstance(n, ast.Constant)}
++    if (
++        plan.count(expected) != 1
++        or audit.count(" cert_dev dual_pilot parity_dev") != 1
++        or not {"dual_full", "dual_pilot", "dual_dev"}.issubset(labels)
++    ):
++        raise ValueError("dual development arm has inconsistent archive names")
+     portable = json.loads((folder / "evidence11.json").read_text())
+     kit = set(portable["programs"])
+     if len(kit) != len(portable["programs"]) or not kit.issubset(programs):

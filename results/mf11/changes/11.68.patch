@@ -1,0 +1,172 @@
+--- /dev/null
++++ b/bi11.cpp
+@@ -0,0 +1,78 @@
++// A material disc moves continuously under the rigid transform even when
++// its centre differs from the reference point. Nonconnection is necessary;
++// union of cells on this graph never suffices for a positive certificate.
++#include "stripe11.cpp"
++namespace mf11 {
++struct Twin : Stripe {
++    V mark{};
++    explicit Twin(Scene& scene):Stripe(scene){}
++    void inscribe() {
++        Poly body(int(s.body.size()));body.reset(s.body,Pose{});
++        V step=(body.hi-body.lo)*(1./12.);
++        auto try_point=[&](V z){
++            double reach=-body.disc(z,0.).d;
++            if(reach>rad+1e-10){
++                mark=z;rad=reach;
++            }
++        };
++        for(int i=0;i<12;i++)for(int j=0;j<12;j++)
++            try_point({body.lo.x+step.x*(i+.5),body.lo.y+step.y*(j+.5)});
++        // Improve locally. This is not claimed to be a largest circle.
++        for(int a=0;a<3;++a){
++            auto prev=mark;step=step*.5;
++            for(int i=-1;i<=1;++i)for(int j=-1;j<=1;++j)
++                try_point(prev+V{i*step.x,j*step.y});
++        }
++        extent=(safe+rad-1.e-7)/s.r+(s.discs?.5:0.);
++    }
++    int search(Pose p,Pose q,int cap,bool shift){
++        if(shift)inscribe();
++        if(!useful()||1LL*H*W>2000000000LL)return -1;
++        auto cell=[&](Pose z) {
++            V x=s.toLocal(z.p+Rot(z.a)(mark)-s.origin.p);
++            double a=x.x/s.r,b=x.y/s.r;
++            if(!(a>=0&&b>=0&&a<W&&b<H))return -1;
++            return int(b)*W+int(a);
++        };
++        int u=cell(p),v=cell(q);
++        if(u<0||v<0)return -1;
++        if(u==v)return 1;
++        if(s.grid[u]||s.grid[v])return 0;
++        index();
++        std::vector<unsigned char> seen(H*W);
++        std::vector<int> work[2];
++        size_t head[2]={0,0};
++        work[0].push_back(u);work[1].push_back(v);
++        seen[u]=1;seen[v]=2;
++        while(head[0]<work[0].size()&&head[1]<work[1].size()){
++            size_t a=work[0].size()-head[0],b=work[1].size()-head[1];
++            int k=a>b || (a==b && head[0]>head[1]);
++            if(++reached>cap)return -2;
++            int z=work[k][head[k]++],r=z/W,c=z%W;
++            for(int j=0;j<4;j++){
++                int y=r+Lattice::dy[j],x=c+Lattice::dx[j];
++                if(y<0||x<0||y>=H||x>=W)continue;
++                int dest=y*W+x;
++                if(seen[dest]==k+1||s.grid[dest])continue;
++                if(pass_row(std::max(r,y),std::max(c,x),r==y)){
++                    if(seen[dest]!=0)return 1;
++                    seen[dest]=k+1;
++                    work[k].push_back(dest);
++                }
++            }
++        }
++        return 0;
++    }
++};
++}
++extern "C" int twin11(mf11::Scene*s,const mf11::Pose*p,int cap,int shift,double*info) {
++ if(s->rows<=0||s->cols<=0||s->r<=0||!p[0].valid()||!p[1].valid())return -1;
++ try {
++  mf11::Twin a(*s);
++  int ans=a.search(p[0],p[1],cap,shift);
++  info[0]=a.rad;info[1]=a.extent;
++  info[2]=a.reached;info[3]=a.edges;info[4]=a.comparisons;info[5]=a.stripes;
++  info[6]=a.mark.x;info[7]=a.mark.y;
++  return ans;
++ }catch(...){return -1;}
++}
+--- /dev/null
++++ b/bi11.py
+@@ -0,0 +1,80 @@
++"""Admissible bidirectional fine-grid disconnection, optional body-fixed marker."""
++from stripe11 import *
++from stripe11 import reference
++from frozen_base import legacy
++from trial11 import shapes
++choose=ct.CDLL(str(OUT/'bi11.so')).twin11
++choose.argtypes=[P,P,I,I,P]
++choose.restype=I
++def twin(s,ends,cap=20000,shift=False):
++    x=arr(ends);a=np.zeros(8)
++    if x.shape!=(2,3)or not np.isfinite(x).all():raise ValueError('endpoints')
++    code=choose(s.handle,ptr(x),cap,int(shift),ptr(a))
++    return code,dict(portal_code=code,ball=a[0],extent=a[1],portal_cells=int(a[2]),
++                     portal_edges=int(a[3]),portal_pairs=int(a[4]),portal_words=int(a[5]),
++                     origin_x=a[6],origin_y=a[7])
++class Bi(Fused):
++    portal_screen=staticmethod(twin)
++class Translated(Fused):
++    portal_screen=staticmethod(functools.partial(twin,shift=True))
++def test():
++    pin();shapes()
++    rng=np.random.default_rng(116801)
++    rows=[]
++    for i in range(600):
++        name=['jackal','U','recess11','L','circle','chisel11','rect','hook'][i%8]
++        a=rng.random((40,45))<rng.uniform(.02,.22)
++        a[:12,:12]=False;a[-12:,-12:]=False
++        r=float(rng.choice([.04,.08,.1,.15,.2,.25]))
++        z=Grid(a,r,rng.normal(size=3),bool((i//8)%2)).setup()
++        b=partition(name)[0];p=sh.Polygon(b)
++        s=Solid(b,z,gate=1)
++        q=np.c_[z.world(np.array([[7,7],[32,37]])),rng.normal(size=2)]
++        for shift in (False,True):
++            code,stats=twin(s,q,5000,shift)
++            marker=arr([stats['origin_x'],stats['origin_y']])
++            center=sh.Point(marker)
++            if stats['ball']>0:
++                assert p.contains(center) and abs(p.boundary.distance(center)-stats['ball'])<2e-12
++            if code>=0:
++                alt=Solid(b-marker,z,gate=1)
++                u=q.copy()
++                for e in u:e[:2]+=old.rot(e[2])@marker
++                assert np.max(abs(z.distances(b,q)-z.distances(b-marker,u)))<1.e-8
++                eq,_=reference(alt,u,5000)
++                assert eq==code,(i,shift,eq,code,stats)
++            rows.append(dict(i=i,name=name,shift=shift,**stats))
++    print('marker tests',len(rows),collections.Counter(x['portal_code'] for x in rows))
++    write(OUT/'bi_tests.csv',rows)
++
++def verify():
++    out=[]
++    for split,tag in [('original','boundwindow_original'),('ros2','boundwindow_ros2')]:
++        old_success={r['uid']for r in read(OUT/(tag+'.csv')) if int(r['success'])}
++        for i,g,items in dataset(split):
++            if g.r>.5:continue
++            for m,sc in items:
++                if sc is None:continue
++                s=Solid(partition(sc[0])[0],g,gate=1)
++                u=m['uid']
++                for key,routine in [('original',reference),('twin',twin),('shift',Translated.portal_screen)]:
++                    tic=now()
++                    code,r=routine(s,sc[1][[0,-1]])
++                    r.update(ms=ms(tic),uid=u,ref=int(u in old_success),dataset=m['dataset'],method=key)
++                    assert code!=0 or u not in old_success
++                    out.append(r)
++    write(OUT/'bi_checks.csv',out)
++    for k,a in group(out,'dataset','method').items():
++        print(k,len(a),collections.Counter(r['portal_code']for r in a),np.mean([r['ms']for r in a]))
++
++def trial(g,sc,name,kind,cap):
++    return window(g,sc,name,'axial',cap,review={'dense':Fused,'twin':Bi,'shift':Translated}[kind])
++
++def study(split):
++    paired11.compare('bi_'+split,split,False,['dense','twin','shift'],35.,116802,trial,more,
++                     stamp=dict(threshold=.09,limit=20000))
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        elif k=='check':verify()
++        else:study(k)
+--- /dev/null
++++ b/build_bi.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/bi11.cpp" -o "$O/bi11.so.tmp"
++mv "$O/bi11.so.tmp" "$O/bi11.so"

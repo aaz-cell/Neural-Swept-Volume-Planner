@@ -1,0 +1,368 @@
+--- a/compare_ref11.py
++++ b/compare_ref11.py
+@@ -9,8 +9,8 @@
+ 
+ 
+ def compare(w,mode='references'):
+-    if mode not in {'references','capacity','subcover','jointcover'}:
+-        raise ValueError('expected references, capacity, subcover or jointcover')
++    if mode not in {'references','capacity','subcover','jointcover','lasers'}:
++        raise ValueError('expected references, capacity, subcover, jointcover or lasers')
+     if not w.is_dir()or w.is_relative_to(OUT.resolve()):
+         raise ValueError('supply a separate reproduction folder')
+     root=OUT/'replication'/mode
+@@ -24,9 +24,20 @@
+         tags=['subcover_dev','subcover_original','subcover_even4']
+     if mode=='jointcover':
+         tags=['jointcover_dev','jointcover_original','jointcover_even4','jointcover_ros2']
++    if mode=='lasers':
++        tags=['factor_dev','factor_original','factor_even4','bonn_window','bonn_route','bonn_extra_window',
++              'laserhold_window','laserhold_route','laserextra_window']
++        tags += [key+'_'+area+'_route'for key in ('pages','bands','cornerlinks','pull','phase','guard','angular')
++                for area in ('ros2','bonn')]
+     if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
+     labels=[]
+-    for path in ['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']:
++    registered=['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']
++    if mode=='lasers':
++        registered+=['bonn/tasks.csv','laserhold/tasks.csv']
++        for cohort in ('bonn','laserhold'):
++            rel=Path(cohort)/'lock.json'
++            if sha(w/rel)!=sha(OUT/rel):raise ValueError(('laser manifest mismatch',rel))
++    for path in registered:
+         left,right=OUT/path,w/path
+         if table(left)!=table(right):raise ValueError(('inconsistent task manifests',path))
+         labels.append(dict(file=path,size=len(table(left)),primary=sha(left),replica=sha(right)))
+@@ -58,6 +69,20 @@
+             required={x['coef_sha'] for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint') and int(x['success'])}
+             if {x['coef_sha'] for x in checks}!=required or not all(x['verified']=='ok' for x in checks):
+                 raise ValueError((tag,'disagreement in extra vetoes'))
++    if mode=='lasers':
++        for tag in tags:
++            if not (tag.startswith('factor') or tag.endswith('window')):continue
++            checks=table(w/'tables'/tag/'separate_veto.csv')
++            required={x['coef_sha']for x in table(w/(tag+'.csv')) if x['method'].endswith('_joint')and int(x['success'])}
++            if {x['coef_sha']for x in checks}!=required or not all(x['verified']=='ok' for x in checks):
++                raise ValueError((tag,'repeat independent replay discrepancy'))
++        for rel in ('bonn/closed.csv','extension.csv','spliceproof.csv','caliper/proofs.csv'):
++            src=w/rel
++            if not src.exists():raise ValueError(('missing experiment',str(src)))
++            atomic(root/rel,src.read_bytes())
++        def results(src):
++            return {(x['uid'],x['part']):x['outcome'] for x in table(src/'bonn/closed.csv')}
++        if results(OUT)!=results(w):raise ValueError('inconsistent offline Bonn verdicts')
+     if mode=='capacity':
+         sources+=[w/'tables'/'transport'/'freeze.csv']
+     for source in sources:
+@@ -81,7 +106,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('folder',type=Path)
+     choice=parser.add_mutually_exclusive_group()
+-    for key in ['capacity','subcover','jointcover']:
++    for key in ['capacity','subcover','jointcover','lasers']:
+         choice.add_argument('--'+key,action='store_const',const=key,dest='mode')
+     args=parser.parse_args()
+     compare(args.folder.resolve(strict=True),args.mode or 'references')
+--- /dev/null
++++ b/laserwork11.sh
+@@ -0,0 +1,63 @@
++# Sourced by phases11.sh. The two independent checks for .131 and .114
++# deliberately run in Python isolated mode. Failed stages are never marked done.
++stage_lasers(){
++ local b
++ # Test the two independent accelerations in a common frozen problem.
++ run_one build_reference bash "$F/build_reference.sh"
++ run_one build_bend bash "$F/build_bend.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ pinned factorial "$F/factor11.py" test dev original even4
++ certify_file_groups axial 'dev factor_dev' 'original factor_original' 'even4 factor_even4'
++ export MF11_BONN="${MF11_BONN:-$O/raw/2dslam.zip}"
++ if [[ ! -f "$MF11_BONN" ]]; then
++  if [[ "$MF11_BONN" != "$O/raw/2dslam.zip" ]];then
++   echo "Missing supplied MF11_BONN file" >&2;return 1
++  fi
++  mkdir -p "$O/raw"
++  run_one archive_bonn curl -fL -C - --retry 3 'https://www.ipb.uni-bonn.de/html/projects/kuang2023ral/2dslam.zip' -o "$MF11_BONN"
++ fi
++ # The reader validates SHA-256 before decoding any archive entry.
++ run_one laser_inputs "$P" -u "$F/bonn11.py" freeze test
++ pinned laser_open "$F/bonn11.py" window route
++ certify_file_groups axial 'bonn bonn_window bonn_route'
++ run_one laser_outer "$P" -u "$F/bonn_bounds11.py" classify book
++ for b in pages bands_route cornerlinks phase strand tether;do
++   run_one "build_$b" bash "$F/build_$b.sh"
++ done
++ for b in pages bands_route cornerlinks pull phase guard;do
++   pinned "laser_$b" "$F/${b}11.py" test ros2 bonn
++ done
++ run_one laser_fine "$P" -u "$F/bonn_extra11.py" outer
++ pinned laser_unlimited "$F/bonn_extra11.py" window
++ pinned laser_angles "$F/angular11.py" test ros2 bonn
++ certify_file_groups axial \
++  'bonn bonn_extra_window pages_bonn_route bands_bonn_route cornerlinks_bonn_route pull_bonn_route phase_bonn_route guard_bonn_route angular_bonn_route' \
++  'ros2 pages_ros2_route bands_ros2_route cornerlinks_ros2_route pull_ros2_route phase_ros2_route guard_ros2_route angular_ros2_route'
++ pinned laser_review "$F/bonn_extra11.py" book
++ run_one laser_new_queries "$P" -u "$F/laserhold11.py" freeze test
++ pinned laser_transfer "$F/laserhold11.py" window route
++ certify_file_groups axial 'laserhold laserhold_window laserhold_route'
++ # No offline result below can modify the online success tables above.
++ pinned laser_yaw "$F/yawcase11.py"
++ pinned laser_notch "$F/slit11.py"
++ run_one laser_projection "$P" -u "$F/strand11.py" test first next replay
++ run_one laser_refit "$P" -u "$F/weave11.py" test run
++ pinned laser_bridge "$F/caliper11.py"
++ pinned laser_proofs -I "$F/caliper_check11.py" "$O" "$MF11_BONN"
++ run_one laser_book "$P" -u "$F/laserbook11.py"
++ pinned laser_repeat "$F/extension11.py" window
++ certify_file_groups axial 'laserhold laserextra_window'
++ run_one laser_disjoint "$P" -u "$F/extension11.py" outer diagnose
++ run_one laser_tether "$P" -u "$F/tether11.py" test 0 1
++ run_one laser_splice "$P" -u "$F/spliceproof11.py" test 0 1 book
++ run_one laser_pulses "$P" -u "$F/pulse11.py" test 0 1
++ pinned laser_final "$F/dyadic11.py" summary
++ if [[ -f "$O/done/verify_book" ]];then
++   pinned laser_extended_book "$F/verify_book11.py"
++   pinned laser_extended_targets "$F/targets11.py"
++ fi
++}
+--- a/pack11.py
++++ b/pack11.py
+@@ -66,7 +66,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     files.extend((o/"portable").glob("*/checks.csv"))
+     files.extend((o/"portable").glob("*/binding.json"))
+-    for folder in ("bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof"):
++    for folder in ("bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse"):
+         for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+@@ -90,7 +90,7 @@
+ 
+ def plans(o):
+     files=list(o.glob("*/accepted_*.npz"))
+-    for folder in ("closed","positive_routes","cases","example","maps2_late","yawcase","slit","strand","weave","extension","tether","spliceproof"):
++    for folder in ("closed","positive_routes","cases","example","maps2_late","yawcase","slit","strand","weave","extension","tether","spliceproof","pulse"):
+         files.extend((o/folder).rglob("*.npz"))
+     for p,rel in plain(o,set(files)):
+         if rel.parts[0] in {"raw","compat","dependencies","mpl"}:
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -129,6 +129,7 @@
+ }
+ source "$F/math11.sh"
+ source "$F/late11.sh"
++source "$F/laserwork11.sh"
+ case "$mode" in
+  data) stage_data;;
+  train) stage_data;stage_train;;
+@@ -142,7 +143,8 @@
+  capacity) stage_data;stage_train;stage_references;stage_capacity;;
+  subcover) stage_data;stage_train;stage_subcover;;
+  jointcover) stage_data;stage_train;stage_jointcover;;
++ lasers) stage_data;stage_train;stage_lasers;;
+  full|complete)
+   stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest
+-  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;fi;;
++  if [[ "$mode" == complete ]];then stage_references;stage_capacity;stage_subcover;stage_jointcover;stage_lasers;fi;;
+ esac
+--- /dev/null
++++ b/pulse11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.135","seed":121350,
++ "hypothesis":"Some projected paths can satisfy the frozen total time after exact rest-to-rest cubic S-curves and visibility compression. Compare independently to time-minimized quintic edges on the same geometric polyline. Check whether a different equivalent time partition only resolves the legacy temporal bound.",
++ "source":"All lifted window seeds with a full independent spatial witness from 11.134 but failed original duration or verification. All .132 and .134 failures retained.",
++ "limits":[1.25,2.1,1.55,4.5],"ramp":0.20,"dilation":1.002,
++ "cap":60000,"horizon":30,"passes":2,"slices":[1,8,32],
++ "constraint":"Knot changes permitted strictly inside the block. Same raw angle at ends, zero PVA increments, same total duration and independent continuous area rechecks including archived geometry. Repartitioning must not change the curve. Offline feasibility only."
++}
+--- /dev/null
++++ b/pulse11.py
+@@ -0,0 +1,170 @@
++"""A bounded rest-to-rest C2 time law for a validated affine pose chord.
++Velocities and accelerations are synchronized across translation and yaw.
++No steering, drive or jerk bound is inferred. Only for offline witnesses.
++"""
++from pathlib import Path
++from collections import Counter
++import os,sys,time,json
++import numpy as np
++from protocol import OUT,read,write,sha,group,parallel
++from repair11 import metrics,joints
++from flow11 import limits
++from spliceproof11 import minimum,retime,folder
++from lift11 import restrict
++from closure11 import check
++from extension11 import inputs,bundle
++from solid11 import Solid
++from reduce11 import shorten
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++dest=OUT/'pulse'
++def edge(a,b):
++    v,w,dw,alpha=S['limits'];e=S['ramp']
++    assert 0<e<.5
++    p=b-a
++    d=np.linalg.norm(p[:2])
++    angle=abs(p[2])
++    u=max(d/v,angle/w)
++    r=max(d/dw,angle/alpha)
++    if r<=1.e-14:
++        # The path builder removes repeated vertices, but not very short
++        # positive-length edges. Stop for at least one numerical interval.
++        u=max(u,1.e-8);r=max(r,1.e-10)
++    amax=1./r
++    peak=min(1./u,np.sqrt(amax*(1-e)))
++    t=peak/((1-e)*amax)
++    m=e*t;cruise=1./peak-t
++    pieces=[m,t-2*m,m,max(0.,cruise),m,t-2*m,m]
++    tail=np.array([1.,0.,-1.,0.,-1.,0.,1.])*amax/m
++    t=np.array(pieces)
++    use=t>1.e-12
++    t=t[use];tail=tail[use]
++    scale=max(float(S['dilation']),.03/t.sum())
++    t=t*scale
++    z=np.zeros((len(t),6))
++    z[:,3]=tail/(6*scale**3)
++    for i,h in enumerate(t):
++        r,s,q,j=z[i,:4]
++        x=((j*h+q)*h+s)*h+r
++        y=(3*j*h+2*q)*h+s
++        angle=3*j*h+q
++        if i+1<len(t):z[i+1,:3]=x,y,angle
++    c=z[:,:,None]*p
++    c[:,0]+=a
++    return c,t
++
++def rest(p):
++    items=[edge(a,b) for a,b in zip(p,p[1:]) if not np.array_equal(a,b)]
++    if not items:items=[edge(p[0],p[-1])]
++    return tuple(np.concatenate(series)for series in zip(*items))
++
++def stretch(c,t,t0):
++    if t.sum()>t0.sum():return
++    fac=t.sum()/t0.sum()
++    return restrict(c*fac**np.arange(6)[None,:,None],t/fac,t0)
++
++def split(c,t,n):
++    if n==1:return c,t
++    from lift11 import BINOM
++    assert n>=2
++    v=t[:,None]*np.arange(n)[None,:]/n
++    shift=v[:,:,None,None]**np.maximum(0,np.arange(6)[None,:]-np.arange(6)[:,None])
++    return ((BINOM*shift)@c[:,None]).reshape(-1,6,3),np.repeat(t/n,n)
++
++def test():
++    rng=np.random.default_rng(S['seed'])
++    rows=[]
++    for i in range(240):
++        a=rng.normal(size=3)
++        p=np.array([a,a+rng.normal(size=3)*rng.uniform(.01,5.)])
++        if i%3==1:p[1,:2]=a[:2]
++        if i%3==2:p[1,2]=a[2]
++        if i==0:p[1]=a
++        c,t=rest(p)
++        old=t.sum()
++        v=metrics(c,t)
++        assert v['dynamic']<=1. and min(limits(c,t)[0])==1
++        h=rng.uniform(.9,1.7,5)
++        h=h*old*1.1/h.sum()
++        assert stretch(c,t,h*.6)is None
++        c,t=stretch(c,t,h)
++        a=metrics(c,t)
++        u,w=split(c,t,8)
++        b=metrics(u,w)
++        j=joints(u,w)
++        error=max(abs(j[1,0,0]-p[0]).max(),abs(j[0,-1,0]-p[-1]).max(),abs(j[0,:-1]-j[1,1:]).max(initial=0),
++             abs(j[1,0,1:]).max(),abs(j[0,-1,1:]).max())
++        # Exact restriction of the old polynomial at 8 subspan origins.
++        assert error<1.e-8 and min(limits(u,w)[0])==1
++        assert abs(a['jerk']-b['jerk'])<1.e-6*max(1.,a['jerk'])
++        rows.append(dict(j=i,n=len(u),jerk=b['jerk'],dynamic=v['dynamic'],total=old,err=error))
++    write(dest/'unit.csv',rows)
++    print('pulse tests',len(rows),max(x['err']for x in rows),flush=True)
++
++def evaluate(g,b,sc,ep,row,j,p,depth):
++    out=[]
++    h=sc[2]
++    for law in ['quintic','cubic']:
++        key=f"{row['uid']}_{j}_{depth}_{law}"
++        outfile=dest/(key+'.csv')
++        if outfile.exists():out+=read(outfile);continue
++        tick=time.perf_counter()
++        if law=='quintic':
++            duration=minimum(p).sum()
++            q=retime(p,h)
++        else:
++            raw=rest(p);duration=raw[1].sum()
++            q=stretch(*raw,h)
++        r=dict(uid=row['uid'],map=row['map'],name=row['name'],part='window',level=j,scheme=law,
++            reduction=depth,points=len(p),outcome='undetermined',allocated=h.sum(),minimum=duration,
++            reason='duration',input=row['failed_sha'])
++        if q is not None:
++            r.update(reason='verification')
++            for n in S['slices']:
++                c,t=split(*q,n)
++                valid,data=check(g,sc,c,t)
++                for field in ['review','upper','lower','integer','independent','legacy_lower','native','dynamics','proof_ms']:
++                    r[field+'_'+str(n)]=data.get(field,'')
++                if valid:
++                    motion=metrics(c,t)
++                    r.update(bundle(g,b,sc,ep,r,'time',law,dest/f'{j}_{depth}_{law}',dict(c=c,t=t,path=p)),
++                             **{i:motion[i]for i in ['acc','speed','omega','length','jerk']},
++                             reason='ok',subdivision=n)
++                    break
++        r.update(seconds=time.perf_counter()-tick)
++        write(outfile,[r])
++        out+=read(outfile)
++    return out
++
++def inspect(job):
++    k,b,rows,j=job
++    g,body,data=inputs(k,b)
++    lookup={m['uid']:(sc,ep)for m,sc,t,ep in data}
++    out=[]
++    s=Solid(body,g,gate=2)
++    for r in rows:
++        sc,ep=lookup[r['uid']]
++        file=folder/str(j)/r['failed']
++        assert sha(file)==r['failed_sha']
++        with np.load(file,allow_pickle=False)as z:p=z['path']
++        start=len(out)
++        for depth in range(S['passes']+1):
++            out+=evaluate(g,body,sc,ep,r,j,p,depth)
++            if depth==S['passes']:break
++            u,_=shorten(s,p,cap=S['cap'],h=S['horizon'])
++            if len(p)==len(u):break
++            p=u
++        print(r['uid'],j,Counter((x['scheme'],x['reason'])for x in out[start:]),flush=True)
++    return out
++
++def run(j):
++    v=[r for r in read(OUT/('spliceproof_'+str(j)+'.csv'))if r['part']=='window'and r['reason']in ['verification','duration']]
++    work=[(k,b,rows,j)for (k,b),rows in group(v,'map','name').items()]
++    rows=[x for batch in parallel(inspect,work,min(4,int(os.getenv('WORKERS',1)))) for x in batch]
++    write(OUT/('pulse_'+str(j)+'.csv'),rows)
++    print('seeds',len(v),'solved',len({x['uid']for x in rows if x['reason']=='ok'}))
++
++if __name__=='__main__':
++    for arg in sys.argv[1:]:
++        if arg=='test':test()
++        else:run(int(arg))
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|complete) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover complete" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references|capacity|subcover|jointcover|lasers|complete) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references capacity subcover jointcover lasers complete" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should

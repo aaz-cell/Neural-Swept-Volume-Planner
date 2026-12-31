@@ -1,0 +1,14 @@
+{
+  "rate_mean": [
+    "base",
+    "fast_bandhand-2"
+  ],
+  "rate_mean_p95_audit": [
+    "base",
+    "fast_bandhand-2"
+  ],
+  "rate_with_audit": [
+    "base",
+    "fast_bandhand-2"
+  ]
+}

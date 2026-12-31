@@ -1,0 +1,190 @@
+--- /dev/null
++++ b/build_stripe.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/stripe11.cpp" -o "$O/stripe11.so.tmp"
++mv "$O/stripe11.so.tmp" "$O/stripe11.so"
+--- a/local11.py
++++ b/local11.py
+@@ -9,7 +9,7 @@
+  if callable(method) or method in ('screen','censor'):
+   if g.r<=.5:
+    s=Solid(partition(name)[0],g,gate=1)
+-   code,extra=screen(s,q[[0,-1]])
++   code,extra=getattr(type(g),'portal_screen',screen)(s,q[[0,-1]])
+    negative=code==0
+   variant=method if callable(method) else ('walls' if method=='censor' else 'phase')
+  else:raise ValueError(method)
+--- /dev/null
++++ b/stripe11.cpp
+@@ -0,0 +1,93 @@
++// 11.67. The same optimistic necessary-condition graph as portal11.cpp.
++// Move skipping of empty footprint-width scanlines ahead of mask evaluation.
++#include "portal11.cpp"
++#include <cstring>
++namespace mf11 {
++struct Stripe : Portal {
++    int b=0,w=0;
++    std::vector<uint64_t> rows[2];
++    long long stripes=0;
++    explicit Stripe(Scene& s):Portal(s){}
++    void index(){
++        precompute();
++        b=int(std::ceil(extent))+1;
++        w=2*b+1;
++        for(auto &t:rows)t.assign(w*w,0);
++        for(auto item:kernel){
++            rows[0][(b+item.i)*w+b+item.j]=item.mask;
++            rows[1][(b+item.j)*w+b+item.i]=item.mask;
++        }
++    }
++    bool pass_row(int y,int x,bool side){
++        ++edges;
++        int left=std::max(0,x-b),right=std::min(W,x+b+1);
++        int top=std::min(H,y+b+1);
++        uint64_t covered=0;
++        for(int r=std::max(0,y-b);r<top;++r){
++            auto mask=rows[side].data()+(r-y+b)*w+(left-x+b);
++            auto a=s.grid+int64_t(r)*W+left;
++            for(int offset=0;offset<right-left;offset+=8) {
++                ++stripes;
++                uint64_t nonempty=0;
++                int size=std::min(8,right-left-offset);
++                std::memcpy(&nonempty,a+offset,size);
++#if __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
++                nonempty=__builtin_bswap64(nonempty);
++#endif
++                while(nonempty){
++                    int i=__builtin_ctzll(nonempty)/8;
++                    nonempty&=~(uint64_t(255)<<(i*8));
++                    uint64_t update=mask[offset+i];
++                    if(update){
++                        ++comparisons;
++                        covered|=update;
++                        if(covered==~uint64_t(0))return false;
++                    }
++                }
++            }
++        }
++        return true;
++    }
++    int traverse(Pose p,Pose q,int max){
++        if(!useful()||1LL*H*W>2000000000LL)return -1;
++        auto node=[&](Pose z){
++            V x=s.toLocal(z.p-s.origin.p);
++            double a=x.x/s.r,b=x.y/s.r;
++            if(!(a>=0&&b>=0&&a<W&&b<H))return -1;
++            return int(b)*W+int(a);
++        };
++        int start=node(p),end=node(q);
++        if(start<0||end<0)return -1;
++        if(start==end)return 1;
++        index();
++        std::vector<unsigned char> seen(H*W);
++        std::vector<int> todo(1,start);
++        seen[start]=1;
++        for(size_t k=0;k<todo.size();++k){
++            if(++reached>max)return -2;
++            int r=todo[k]/W,c=todo[k]%W;
++            for(int j=0;j<4;++j){
++                int y=r+Lattice::dy[j],x=c+Lattice::dx[j];
++                if(y<0||x<0||y>=H||x>=W)continue;
++                int dest=y*W+x;
++                if(seen[dest]||s.grid[dest])continue;
++                if(pass_row(std::max(r,y),std::max(c,x),r==y)){
++                    if(dest==end)return 1;
++                    seen[dest]=1;todo.push_back(dest);
++                }
++            }
++        }
++        return 0;
++    }
++};
++}
++extern "C" int stripe11(mf11::Scene*s,const mf11::Pose*p,int cap,double*info) {
++    if(s->rows<=0||s->cols<=0||s->r<=0||!p[0].valid()||!p[1].valid())return -1;
++    try{
++        mf11::Stripe a(*s);
++        int ans=a.traverse(p[0],p[1],cap);
++        info[0]=a.rad;info[1]=a.extent;
++        info[2]=a.reached;info[3]=a.edges;info[4]=a.comparisons;info[5]=a.stripes;
++        return ans;
++    }catch(...){return -1;}
++}
+--- /dev/null
++++ b/stripe11.py
+@@ -0,0 +1,72 @@
++"""11.67. Skip empty grid strips during optimistic portal checks on fine grids."""
++from fused11 import Fused
++from integer11 import *
++from portal11 import screen as reference
++from solid11 import P,I,D,ct,ptr
++access=ct.CDLL(str(OUT/'stripe11.so')).stripe11
++access.argtypes=[P,P,I,P]
++access.restype=I
++
++def packed(s,ends,cap=20000):
++    x=arr(ends);a=np.zeros(6)
++    if x.shape!=(2,3) or not np.isfinite(x).all():raise ValueError('endpoints')
++    code=access(s.handle,ptr(x),cap,ptr(a))
++    return code,dict(portal_code=code,ball=a[0],extent=a[1],portal_cells=int(a[2]),
++                   portal_edges=int(a[3]),portal_pairs=int(a[4]),portal_words=int(a[5]))
++
++class Packed(Fused):
++    portal_screen=staticmethod(packed)
++
++def check(s,p,r,order,lim):
++    for i in order:
++        fun=[reference,packed][i]
++        t=now()
++        code,detail=fun(s,p,lim)
++        dt=ms(t)
++        prefix=['dense','packed'][i]
++        r[prefix+'_ms']=dt
++        r.update({prefix+'_'+k:v for k,v in detail.items()})
++    for k in ['portal_code','portal_cells','portal_edges','ball','extent']:
++        assert r['dense_'+k]==r['packed_'+k],r
++    return r
++
++def test(real=True):
++    pin()
++    rng=np.random.default_rng(116701);out=[]
++    for i in range(840):
++        h,w=rng.integers(8,112,size=2)
++        g=Grid(rng.uniform(size=(h,w))<rng.uniform(.005,.25),rng.choice([.01,.05,.09,.15,.25,.3,.5]),rng.normal(size=3),bool(i%2)).setup()
++        name=['circle','jackal','L','long','rect','hook','U'][i%7]
++        s=Solid(partition(name)[0],g,gate=1)
++        z=rng.uniform([0,0],[w,h],size=(2,2))
++        rot=g.origin[2]
++        xy=g.origin[:2]+z@np.array([[np.cos(rot),np.sin(rot)],[-np.sin(rot),np.cos(rot)]])*g.r
++        p=np.c_[xy,rng.normal(size=2)]
++        out.append(check(s,p,dict(dataset='synthetic',i=i),rng.permutation(2),int(rng.choice([20,100,10000]))))
++    if real:
++        for split in ('original','ros2'):
++            for i,g,batch in dataset(split):
++                if g.r>.5:continue
++                for m,sc in batch:
++                    if sc is None:continue
++                    name=sc[0]
++                    s=Solid(partition(name)[0],g,gate=1)
++                    out.append(check(s,sc[1][[0,-1]],dict(uid=m['uid'],dataset=m['dataset'],i=i),rng.permutation(2),20000))
++    write(OUT/('stripe_tests.csv' if real else 'stripe_random.csv'),out)
++    for k,rows in group(out,'dataset').items():
++        print(k,len(rows),collections.Counter(x['dense_portal_code']for x in rows),
++                *[np.mean([x[j+'_ms']for x in rows]) for j in ('dense','packed')],flush=True)
++
++def execute(g,sc,name,kind,cap):
++    return window(g,sc,name,'axial',cap,review={'dense':Fused,'packed':Packed}[kind])
++
++def more(g,sc,name,kind,r,p):
++    audit_window(g,sc,name,'axial',r,p)
++
++def run(split):
++    paired11.compare('stripe_'+split,split,False,['dense','packed'],35.,116702,execute,more,
++                     stamp=dict(threshold=.09,same_graph=True))
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        else:run(k)

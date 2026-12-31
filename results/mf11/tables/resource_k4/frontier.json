@@ -1,0 +1,17 @@
+{
+  "rate_mean": [
+    "base",
+    "fast_bandcoarse-2",
+    "fast_policy1-1101"
+  ],
+  "rate_mean_p95_audit": [
+    "base",
+    "fast_bandcoarse-2",
+    "fast_policy1-1101"
+  ],
+  "rate_with_audit": [
+    "base",
+    "fast_bandcoarse-2",
+    "fast_policy1-1101"
+  ]
+}

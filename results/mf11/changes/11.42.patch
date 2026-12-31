@@ -1,0 +1,731 @@
+--- a/build.sh
++++ b/build.sh
+@@ -4,6 +4,6 @@
+ cxx="${CXX:-g++}"
+ "$cxx" -std=c++17 -O3 -fPIC -shared neural_swept/mf10/astar.cpp -o "$O/compat/astar.so.tmp"
+ mv "$O/compat/astar.so.tmp" "$O/compat/astar.so"
+-cp -n results/mf10/points.csv "$O/compat/"
++cp -n "${MF11_INDEX:-results/mf10}/points.csv" "$O/compat/"
+ "$cxx" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/solid11.cpp" -o "$O/solid11.so.tmp"
+ mv "$O/solid11.so.tmp" "$O/solid11.so"
+--- /dev/null
++++ b/early11.json
+@@ -0,0 +1,202 @@
++{
++  "baseline_synthetic": {
++    "count": 500,
++    "split": "test",
++    "arguments": {},
++    "methods": [
++      "B2",
++      "B3",
++      "B5",
++      "C0",
++      "C5",
++      "C6"
++    ]
++  },
++  "dev_solid": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "solid",
++      "exchange",
++      "cut"
++    ]
++  },
++  "dev_regular": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "pending",
++      "regular",
++      "balanced",
++      "paired"
++    ]
++  },
++  "dev_ribbon": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "ribbon",
++      "escape"
++    ]
++  },
++  "dev_planes": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "pending",
++      "prune",
++      "planes"
++    ]
++  },
++  "syn_solid": {
++    "count": 240,
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "B5",
++      "solid",
++      "cut"
++    ]
++  },
++  "syn_regular": {
++    "count": 240,
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "pending",
++      "regular",
++      "balanced",
++      "paired"
++    ]
++  },
++  "syn_ribbon": {
++    "count": 240,
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "ribbon",
++      "side",
++      "escape",
++      "soft"
++    ]
++  },
++  "syn_planes": {
++    "count": 240,
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "pending",
++      "planes",
++      "side",
++      "plane_side"
++    ]
++  },
++  "masks": {
++    "count": 480,
++    "split": "oracle",
++    "arguments": {},
++    "methods": [
++      "active_all",
++      "active_binding",
++      "active_dual",
++      "active_random",
++      "active_first",
++      "active_depth",
++      "active_viol"
++    ]
++  },
++  "strips": {
++    "count": 480,
++    "split": "oracle",
++    "arguments": {},
++    "methods": [
++      "strip_full",
++      "strip_risk",
++      "strip_near",
++      "strip_wide",
++      "strip_lazy",
++      "strip_sparse",
++      "strip_random",
++      "strip_hindsight"
++    ]
++  },
++  "bands": {
++    "count": 480,
++    "split": "oracle",
++    "arguments": {},
++    "methods": [
++      "strip_full",
++      "strip_near",
++      "strip_bandoracle-1",
++      "strip_bandoracle-2",
++      "strip_bandzero-1",
++      "strip_bandzero-2",
++      "strip_bandhand-2",
++      "strip_bandrand-2",
++      "strip_bandcoarse-3",
++      "strip_bandcoarse-5"
++    ]
++  },
++  "fast_oracle": {
++    "count": 480,
++    "split": "oracle",
++    "arguments": {},
++    "methods": [
++      "fast_base",
++      "fast_near",
++      "fast_full",
++      "fast_bandcoarse-2",
++      "fast_bandcoarse-3",
++      "fast_bandcoarse-5",
++      "fast_bandoracle-1",
++      "fast_bandzero-1"
++    ]
++  },
++  "dev_fast": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "fast_base",
++      "fast_bandcoarse-2",
++      "fast_full"
++    ]
++  },
++  "dev_face": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "fast_face",
++      "fast_reserve",
++      "fast_corridor"
++    ]
++  },
++  "dev_pose": {
++    "split": "dev",
++    "arguments": {
++      "seed_at": 4
++    },
++    "methods": [
++      "fast_posepivot",
++      "fast_posecross",
++      "fast_posepath"
++    ]
++  },
++  "dev_insert": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "fast_insert",
++      "fast_split",
++      "fast_tight"
++    ]
++  },
++  "dev_refine": {
++    "split": "dev",
++    "arguments": {},
++    "methods": [
++      "fast_adapt",
++      "fast_bridge",
++      "fast_critical"
++    ]
++  }
++}
+--- /dev/null
++++ b/early11.py
+@@ -0,0 +1,10 @@
++"""Replay pre-selection ablations, including the failed variants."""
++from run11 import *
++from synthetic11 import run as synthetic
++def early():
++ specs=json.loads(Path(__file__).with_suffix('.json').read_text())
++ for tag,w in specs.items():
++  args=tag,w['methods'],w['split']
++  if 'count'in w:synthetic(*args,w['count'],**w['arguments'])
++  else:public(*args,**w['arguments'])
++if __name__=='__main__':early()
+--- /dev/null
++++ b/index11.json
+@@ -0,0 +1,8 @@
++{
++  "download.json": "13662d2536a03a9da16f141820d6d6932b790d065787cac77ecda6b9df6cd2f2",
++  "front.csv": "30575ab21c8aa59777e24ec0b9ebbc412c7776b3e70966f2d7612a408001a6a1",
++  "paired.csv": "02f0de656a6f3c1d8dcd5d4c4c7e20a4172add91fa980c9213e4566b5b2f5abf",
++  "points.csv": "7dc4558bfd6d4ffd54541d42bb9503b3dea87a6f8f849701492c67992e60c677",
++  "public.csv": "c72f00984d785f5cea0e1dc59893d248d14037b8b5d7d637abe20f7a34f073dc",
++  "public_manifest.csv": "e2e0eaac63cea4975dcde097b0e1dab332d36cf0f6edf7562ef9bce6cf0b6984"
++}
+--- /dev/null
++++ b/kin_bound11.py
+@@ -0,0 +1,139 @@
++"""An optimistic portal-length lower bound for a fixed-time local window.
++
++This module cannot grant success. Any verified plan must be consistent with
++the necessary conditions. No precomputed result enters a planner.
++"""
++from fractions import Fraction as F
++from scipy.sparse.csgraph import dijkstra
++from turn_bound11 import possible
++from atlas11 import Atlas, neighborhood
++from protocol import *
++from scipy.sparse import csr_matrix
++
++def quadrature():
++    # Projection onto 9 moment equations. Small exact arithmetic, one time only.
++    x=[F(i,32) for i in range(-32,33)]
++    a=[[sum(v**(i+j) for v in x) for j in range(9)]+[F((i+1)%2,i+1)]for i in range(9)]
++    for i in range(9):
++        a[i]=[v/a[i][i] for v in a[i]]
++        for j in range(9):
++            if j!=i:
++                a[j]=[v-a[j][i]*w for v,w in zip(a[j],a[i])]
++    w=[sum(a[j][-1]*v**j for j in range(9))for v in x]
++    assert min(w)>0
++    for j in range(9):
++        assert sum(k*t**j for k,t in zip(w,x))==F(1,j+1) if j%2==0 else sum(k*t**j for k,t in zip(w,x))==0
++    return w
++
++def position(A,words,pose):
++    p=pose[:2]+old.rot(pose[2]) @ A.marker
++    y,x=np.floor(p[::-1]*A.f).astype(int)
++    k=int(np.rint(pose[2]*A.k/(2*np.pi)))%A.k
++    i,j=y//A.f,x//A.f
++    code=A.pattern(words[i,j])[y%A.f,x%A.f,k]
++    assert code>0
++    return (i,j,int(code))
++
++def rectangular_norm(x):
++    # x_i = [lower x, lower y, upper x, upper y].
++    e=x[:,:2,None]-x[:,2:].T
++    dx=np.maximum(0,np.maximum(e,e.transpose(2,1,0)))
++    return np.maximum(np.hypot(dx[:,0,:],dx[:,1,:])-2.e-7,0.)
++
++def gluing(A,d,u,v,k):
++    # At a tile crossing, both adjacent voxels have to remain possible.
++    # Return a rectangle enclosing each *position origin*, not a marker.
++    L=A.ports[u][2+2*d];R=A.ports[v][1+2*d]
++    y,w=np.nonzero((L!=0)&(R!=0))
++    if not len(w):return []
++    alpha=w*2*np.pi/A.k
++    shift=-(old.rot(alpha) @ A.marker)
++    e=2*np.linalg.norm(A.marker)*np.sin(np.pi/(2*A.k))+1e-6
++    m=np.full((len(w),2),1.)
++    m[:,d]=y/A.f
++    # d=0 gives a horizontal face with a variable x.
++    lo=m+shift-e
++    hi=m+shift+e
++    hi[:,d]+=1./A.f
++    ids=np.stack((L[y,w],R[y,w],y*k//A.f),1)
++    groups,out=np.unique(ids,axis=0,return_inverse=True)
++    out=out.ravel()
++    b,c=np.full((len(groups),2),np.inf),np.full((len(groups),2),-np.inf)
++    np.minimum.at(b,out,lo);np.maximum.at(c,out,hi)
++    return [(a,z,p) for (a,z,_),p in zip(groups,np.column_stack([b,c]))]
++
++def relaxed(A,g,ep,T,degree,cache):
++    assert g.r==1. and not g.discs and np.all(g.origin==0)
++    # The allowance includes the numerical gate for the 65-node speed test.
++    vmax=1.25*(1+1e-6)+1.e-6
++    region,_=possible(g,A.marker,ep,T,vmax)
++    words=neighborhood(g.a)
++    for u in np.unique(words[region]):
++        if u not in A.ports:A.pattern(u)
++    components=collections.defaultdict(list)
++    boxes=[np.r_[p[:2],p[:2]]for p in ep]
++    for n,p in enumerate(ep):
++        components[position(A,words,p)].append(n)
++    for y,x in zip(*np.nonzero(region)):
++        u=words[y,x]
++        for d,(i,j) in enumerate(((y+1,x),(y,x+1))):
++            if i>=g.a.shape[0] or j>=g.a.shape[1] or not region[i,j]:continue
++            v=words[i,j]
++            k=(d,u,v,degree)
++            if k not in cache:cache[k]=gluing(A,*k)
++            for a,b,p in cache[k]:
++                components[y,x,a].append(len(boxes))
++                components[i,j,b].append(len(boxes))
++                boxes.append(p+np.array([x,y,x,y]))
++    # Cooperatively dropping travel *within* a portal can only lower length.
++    # Two different faces of the same cell never belong to the same pair
++    # of cells. Multiple links between only the same portals need special
++    # handling: duplicate directed edges must be minimized, never summed.
++    z=np.array(boxes)
++    starts=[];ends=[];weights=[]
++    for q in components.values():
++        if len(q)<2:continue
++        ii=np.array(q)
++        i,j=np.triu_indices(len(q),1)
++        starts.append(ii[i]);ends.append(ii[j])
++        weights.append(rectangular_norm(z[ii])[i,j])
++    if not starts:return 0.,0,0
++    lhs,rhs,cost=map(np.concatenate,(starts,ends,weights))
++    c=np.minimum(lhs,rhs)*len(z)+np.maximum(lhs,rhs)
++    ix=np.argsort(c);first=np.where(np.r_[True,np.diff(c[ix])!=0])[0]
++    w=np.minimum.reduceat(cost[ix],first)
++    idx=c[ix[first]]
++    graph=csr_matrix((w,(idx//len(z),idx%len(z))),shape=(len(z),len(z)))
++    length=dijkstra(graph,indices=0,directed=False)[1]
++    return float(length),len(z),len(w)
++
++def main(f=24,k=128):
++    q=quadrature()
++    path=OUT/'speed_moments.csv'
++    write(path,[dict(i=i,numerator=w.numerator,denominator=w.denominator) for i,w in enumerate(q)])
++    unknown={r['uid']:r for r in read(OUT/'within_summary.csv')}
++    rows=[]
++    for name in sorted({r['name']for r in unknown.values()}):
++        bank={}
++        atlas=Atlas(name,f,k)
++        for job in old.spec():
++            if job[2]!=name or not any(uid.startswith(f'{job[0]}.{job[1]}.') for uid in unknown):continue
++            g,tasks=load(job)
++            for m,sc in tasks:
++                uid=key(m)
++                if uid not in unknown:continue
++                t=sc[2];q0=sc[1][[0,-1]];T=t.sum()
++                # PVA contours are continuous. Allow extra guard on length.
++                maximum=T*(1.25*(1+1.e-6)+1.e-6)
++                for degree in [1,6]:
++                    tic=time.perf_counter()
++                    length,n,e=relaxed(atlas,g,q0,T,degree,bank)
++                    incompatible=bool(length>maximum+1.e-5)
++                    assert not(incompatible and unknown[uid]['original']=='1')
++                    row=dict(uid=uid,name=name,map=job[1],phase=f,yaw=k,bins=degree,
++                         nodes=n,edges=e,lower=length,upper=maximum,incompatible=int(incompatible),ms=1000*(time.perf_counter()-tic))
++                    rows.append(row)
++                    print(uid,degree,round(length,2),round(maximum,2),incompatible,flush=True)
++    assert len(rows)==2*len(unknown)
++    write(OUT/f'kin_bound_{f}_{k}.csv',rows)
++if __name__=='__main__':main(*map(int,sys.argv[1:]))
+--- /dev/null
++++ b/phases11.sh
+@@ -0,0 +1,71 @@
++# Sourced after the native checks. Each step and its internal shards resume independently.
++stage_data() {
++ run_one source_ros "$P" -u "$F/slam_source11.py"
++ run_one prepare_ros "$P" -u "$F/slam11.py"
++ run_one confirm "$P" -u "$F/confirm11.py" confirm scale barnshape
++ run_one procedural "$P" -u "$F/solid_data11.py" pilot:300 oracle:900 train:4800 val:1800 holdout:2400 transfer:1200
++ run_one new_map_lock "$P" -u "$F/bracket11.py" freeze
++ run_one new_decision_inputs "$P" -u "$F/terminal_data11.py" train validation test public
++}
++stage_train() {
++ pinned baseline "$F/frozen_base.py" baseline
++ pinned early "$F/early11.py"
++ pinned active "$F/watch11.py" point solid
++ pinned cost_oracle "$F/cost_oracle11.py"
++ pinned rescue_oracle "$F/rescue_oracle11.py" oracle
++ run_one learn_band "$P" -u "$F/train11.py"
++ run_one rejection_labels "$P" -u "$F/decision11.py" train val
++ run_one learn_stop "$P" -u "$F/fit_cost11.py"
++ run_one late_labels "$P" -u "$F/terminal11.py" train validation
++ run_one learn_restart "$P" -u "$F/terminal_fit11.py"
++ run_one population_lock "$P" -u "$F/trial11.py" lock
++ run_one risk_lock "$P" -u "$F/challenge11.py"
++ run_one restart_lock "$P" -u "$F/terminal_data11.py" freeze
++}
++stage_formal() {
++ pinned pilot "$F/lab11.py" lab_pilot pilot 300 fast_bandcoarse-2 fast_base fast_bridge fast_face fast_insert
++ pinned leaf "$F/lab11.py" lab_collect pilot 300 leaf_guard leaf_min leaf_multi leaf_near leaf_precise
++ pinned lab "$F/lab11.py" lab_oracle oracle 900 fast_bandcoarse-2 fast_base fast_bridge fast_insert fast_policy1-1101 leaf_multi leaf_near
++ pinned paired_routes "$F/lab_routes11.py"
++ pinned profile "$F/profile11.py"
++ pinned cache_route "$F/routes.py" route_original all 500 locked expand
++ pinned studies "$F/study11.py" regression eval_test eval_independent eval_shapes extra_original route_front eval_confirm extra_confirm eval_barnshape extra_barnshape eval_scale extra_scale eval_ros2 extra_ros2 budget_points budget_grid
++ run_one supplement bash "$F/supplement11.sh"
++ run_one close bash "$F/close11.sh"
++ run_one extra bash "$F/extra11.sh"
++}
++stage_diagnose() {
++ pinned door "$F/barrier11.py"
++ pinned atlas24 "$F/atlas11.py" 24 128
++ pinned atlas48 "$F/atlas11.py" 48 256 U long
++ pinned atlas96 "$F/atlas11.py" 96 512 U long
++ pinned tile4 "$F/tiles11.py" 4 16 500 all
++ pinned tile8 "$F/tiles11.py" 8 32 500 random512-40
++ pinned cylinders "$F/reach11.py" original 16 128
++ for dims in '8 64' '16 128' '32 256';do
++   read -r f k <<< "$dims"
++   pinned "barn_shape_$f" "$F/reach11.py" shape "$f" "$k"
++ done
++ for wall in open wall refine;do
++   run_one "outer_$wall" env MF11_OUTER="$wall" "$P" -u "$F/outer11.py"
++ done
++ pinned replay "$F/replay11.py" original unseen
++ pinned bracket_check "$F/bracket_audit11.py"
++ run_one residual "$P" -u "$F/residual11.py"
++ pinned time_bound "$F/turn_bound11.py" memo_original 24 128
++ pinned time_dev "$F/turn_trial11.py"
++}
++stage_report() {
++ run_one stats "$P" -u "$F/report11.py"
++ pinned cases "$F/cases11.py"
++ pinned draw "$F/draw11.py"
++ pinned figures "$F/figures11.py"
++}
++case "$mode" in
++ data) stage_data;;
++ train) stage_data;stage_train;;
++ formal) stage_data;stage_train;stage_formal;;
++ diagnose) stage_diagnose;;
++ report) stage_report;;
++ full) stage_data;stage_train;stage_formal;stage_diagnose;stage_report;;
++esac
+--- a/protocol.py
++++ b/protocol.py
+@@ -14,7 +14,7 @@
+ from repair import response
+ from data7 import coeff
+ geometry()
+-HIST=Path('results/mf10')
++HIST=Path(os.getenv('MF11_INDEX','results/mf10'))
+ BASES=('B2','B3','B5','C0','C5','C6')
+ SAFE=.09
+ def read(file):
+@@ -43,7 +43,8 @@
+ def original(job):
+  d,f,name=job
+  filename=f'{d}_{f}_{name}.pkl'
+- p=HIST/'inputs'/filename
++ p=Path('results/mf10/inputs')/filename
++ if os.getenv('MF11_REBUILD_INPUTS')=='1':p=OUT/'reconstructed'/filename
+  if not p.exists():
+   p=OUT/'reconstructed'/filename
+   if not p.exists():atomic(p,pickle.dumps(old.prepare(job),protocol=5))
+--- /dev/null
++++ b/reproduce11.sh
+@@ -0,0 +1,97 @@
++#!/usr/bin/env bash
++# Run from within any directory. New results and all builds go to one dedicated root.
++set -euo pipefail
++cd "$(dirname "$0")/../.."
++mode=${1:-smoke}
++case "$mode" in
++  smoke|build|freeze|data|train|tests|formal|diagnose|report|full) ;;
++  *) echo "choices: build smoke freeze tests data train formal diagnose report full" >&2; exit 2;;
++esac
++export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
++# Neither a researcher accidentally exporting an old path nor a symlink should
++# address old measurements. A new run needs a fresh folder or our own marker.
++out_abs=$(realpath -m "$MF11_OUT")
++for old in results/mf{1..11} models/mf{1..11} neural_swept docs;do
++  orig=$(realpath -m "$old")
++  [[ "$out_abs" != "$orig" && "$out_abs"/ != "$orig"/* ]] || { echo "Protected: $out_abs" >&2; exit 2; }
++done
++if [[ -d "$MF11_OUT" && ! -e "$MF11_OUT/.mf11" && -n "$(ls -A "$MF11_OUT")" ]];then
++ echo "Existing output folder without MF11 replica marker, select another MF11_OUT." >&2
++ exit 2
++fi
++mkdir -p "$MF11_OUT"
++export MF11_CPU=${MF11_CPU:-8} MF11_INDEX="$MF11_OUT/mf10-index"
++export MF11_MODEL="$MF11_OUT/models"
++export WORKERS=${WORKERS:-6}
++export P=${P:-python3}
++unset PYTHONOPTIMIZE
++stamp=$(sha256sum neural_swept/mf11/*.{cpp,hpp,py,sh,json}|sha256sum|cut -d' ' -f1)
++if [[ -f "$MF11_OUT/.mf11" && $(cat "$MF11_OUT/.mf11") != "$stamp" ]];then
++ echo "Code changed since this replica was made. Choose a fresh MF11_OUT." >&2; exit 2
++fi
++echo "$stamp" > "$MF11_OUT/.mf11"
++source neural_swept/mf11/env.sh
++mkdir -p "$O"/{done,models}
++printf 'MF11_OUT=%s, mode=%s, CPU=%s\n' "$O" "$mode" "$MF11_CPU"
++taskset -c "$MF11_CPU" "$P" -c 'import sys; assert __debug__;print(sys.version)'
++# No writes to older experiments. Build the older native helpers in the replica.
++export MF7_OUT="$O/compat/m7" MF7_MODEL="$PWD/models/mf7" MF5_OUT="$O/compat/m5" MF6_OUT="$O/compat/m6"
++export MF2_BUILD="$O/compat/m2" MF3_OUT="$O/compat/m3" MF4_OUT="$O/compat/m4"
++export MF10_MODEL="$PWD/models/mf10" MF9_MODEL="$PWD/models/mf9"
++run_one() {
++ local name=$1
++ shift
++ if [[ -e "$O/done/$name" ]]; then echo "resume $name";return;fi
++ printf '%s %s ' "$(date -u +%FT%TZ)" "$name" | tee -a "$O/logs/commands.txt"
++ printf '%q ' "$@" >>"$O/logs/commands.txt"
++ printf '\n' >>"$O/logs/commands.txt"
++ "$@" >> "$O/logs/$name.log" 2>&1 || { tail -n 18 "$O/logs/$name.log";return 1; }
++ date -u +%FT%TZ > "$O/done/$name"
++ echo ok
++}
++pinned(){ local job=$1;shift;run_one "$job" taskset -c "$MF11_CPU" "$P" -u "$@"; }
++make_inputs(){
++ run_one restore "$P" "$F/restore11.py"
++ mkdir -p "$MF3_OUT/data/E" "$MF7_OUT"
++ cp neural_swept/mf3/model/{weights.txt,margin.txt} "$MF3_OUT/data/E/"
++ cp results/mf7/{train,val,hard,ID}.csv "$MF7_OUT/"
++ run_one m2 bash neural_swept/mf2/build.sh
++ run_one m3 bash neural_swept/mf3/build.sh
++ run_one contacts bash neural_swept/mf3/native.sh contacts
++ for lib in core events search;do run_one "m4_$lib" bash neural_swept/mf4/build.sh "$lib";done
++ for n in 5 6 7;do run_one "m$n" bash "neural_swept/mf$n/build.sh";done
++ for lib in build build_mixed build_tiles build_steer build_portal build_lift build_raster build_quick;do
++  run_one "$lib" bash "$F/$lib.sh"
++ done
++}
++archives(){
++ # Verify cached MF10 archives in place read-only, or fetch a fresh local copy.
++ if [[ "$MF10_DATA" == "$PWD/results/mf10/raw" && ! -f "$MF10_DATA/BARN_dataset.zip" ]];then export MF10_DATA="$O/archives";fi
++ if [[ -e "$MF10_DATA/BARN_dataset.zip" && "$MF10_DATA" != "$O/archives" ]];then
++   run_one public_source "$P" neural_swept/mf10/download10.py --offline
++ else
++   run_one public_source "$P" neural_swept/mf10/download10.py
++ fi
++}
++set_cover(){
++ run_one freeze "$P" -u "$F/protocol.py"
++ pinned barn "$F/barn11.py"
++ pinned nav "$F/feasibility11.py"
++}
++make_inputs
++if [[ "$mode" == build ]]; then exit;fi
++archives
++if [[ "$mode" == tests || "$mode" == full || "$mode" == smoke ]]; then
++ for test in test_solid test_solver test_planes test_mixed verified11 threshold11;do pinned "$test" "$F/$test.py";done
++ if [[ "$mode" == smoke ]];then
++  pinned backends "$F/frozen_base.py" smoke_base
++  pinned smoke "$F/smoke11.py"
++  exit
++ fi
++ run_one pilot_data "$P" -u "$F/solid_data11.py" pilot:300
++ for test in knot11 collector11 portal11 elastic11 lift11 atlas11 front11 tiles11 reach11 flow11 margin11 steer11 replay11 raster11 quick11;do pinned "$test" "$F/$test.py";done
++ if [[ "$mode" == tests ]];then exit;fi
++fi
++set_cover
++if [[ "$mode" == freeze ]];then exit;fi
++source "$F/phases11.sh"
+--- /dev/null
++++ b/restore11.py
+@@ -0,0 +1,34 @@
++"""Materialize the immutable MF10 CSVs shipped inside its publication archive.
++Do not write into results/mf10. Check against the *measured* hashes from MF11.
++"""
++import os
++import json
++import hashlib
++from pathlib import Path
++from zipfile import ZipFile
++import shutil
++
++def main():
++ directory=Path(os.environ['MF11_OUT'])/'mf10-index'
++ folder=Path('results/mf10')
++ files=json.loads(Path(__file__).with_name('index11.json').read_text())
++ directory.mkdir(parents=True,exist_ok=True)
++ for name,h in files.items():
++  p=directory/name
++  if p.exists():data=p.read_bytes()
++  elif (folder/name).is_file():data=(folder/name).read_bytes()
++  else:
++   with ZipFile(folder/'mf10_report.zip')as archive:data=archive.read('results/mf10/'+name)
++  if hashlib.sha256(data).hexdigest()!=h:raise ValueError('unexpected historical result: '+name)
++  if not p.exists():p.write_bytes(data)
++ print('MF10 index verified',len(files),directory)
++ if os.getenv('MF11_SLAM'):
++  sources=json.loads(Path(__file__).with_name('slam_sources.json').read_text())
++  for kind,entries in sources.items():
++   for r in entries:
++    src=Path(os.environ['MF11_SLAM'])/kind/r['path']
++    if hashlib.sha256(src.read_bytes()).hexdigest()!=r['sha256']:raise ValueError(src)
++    dest=directory.parent/'raw'/kind/r['path']
++    dest.parent.mkdir(exist_ok=True,parents=True)
++    if not dest.exists():shutil.copyfile(src,dest)
++if __name__=='__main__':main()
+--- /dev/null
++++ b/smoke11.py
+@@ -0,0 +1,29 @@
++"""Short offline round trip with full geometry, rejection and one route."""
++from certified11 import *
++from bracket11 import execute
++from replay11 import check
++from route11 import prepare
++def exercise():
++ j=('barn',0,'jackal')
++ g,tasks=prepare(j)
++ z={}
++ r=execute(g,tasks[0],j[2],cap=500.,record=z)
++ assert r['success'] and len(z['c'])==len(z['t'])
++ ends=np.c_[g.world(np.array(tasks[0][1:3])),np.full(2,np.pi*.5)]
++ assert check(g,partition(j[2])[0],z['c'],z['t'],ends)['code']=='proved'
++ local=[]
++ for j in list(old.spec())[:12]:
++  g,p=load(j)
++  for m,sc in p:
++   if sc is None:continue
++   for method in ('dual_base','dual_memo'):
++    r,c=protect(g,sc,method)
++    assert (c is not None)==bool(r['success'])
++    if c is not None:
++     assert r['lower']>=SAFE and r['dual_queries']>0 and r['ms']<=35
++    local.append(dict(uid=key(m),method=method,**r))
++   assert protect(g,sc,cap=.0001)[1] is None
++ assert len(local)>0 and any(r['success'] for r in local)
++ print('route triple replay, strict local releases / attempts',sum(r['success']for r in local),len(local))
++ write(OUT/'smoke_certified.csv',local)
++if __name__=='__main__':exercise()
+--- /dev/null
++++ b/within11.py
+@@ -0,0 +1,83 @@
++"""Offline failure adjudication for real local endpoints, isolated from the scheduler.
++
++Input = every failure of a named complete run which has neither a fixed endpoint
++nor a negative certificate. An infeasible time law or exhausted finite graph
++does not rule out a feasible path. Count only trajectories verified on the
++original time axis. Record relaxed-duration witnesses separately.
++"""
++from quick11 import lookup
++from lift11 import lift, profile
++from residual11 import negative
++from flow11 import limits
++from repair11 import now, ms, audit, dynamic_ok, metrics
++from solid11 import Solid
++from protocol import *
++from threshold11 import threshold
++
++VARIANTS = [(2,8,0),(4,16,1),(8,32,1),(8,64,1)]
++
++def examine(g,sc,p,retime=True):
++    name,q,t,o=sc
++    body=partition(name)[0]
++    raw,t1=profile(p)
++    answer={'original_s':float(t.sum()),'rest_s':float(t1.sum()),'arcs':len(t1)}
++    if retime:
++        pair=lift(p,t)
++        if pair is None: return dict(answer,status='duration')
++    else:
++        pair=(raw,t1)
++    c,w=pair
++    s=Solid(body,g,gate=1)
++    val=s.check(c,w)
++    if val[0]!=1:return dict(answer,status='witness' if val[0]==0 else 'unresolved')
++    if not (limits(c,w)[0]==1).all() or not dynamic_ok(metrics(c,w)):return dict(answer,status='dynamic')
++    status,info=audit(g,(name,q,w,o),c)
++    if status!='ok':return dict(answer,status='audit_'+status)
++    v=threshold(g,body,c,w)
++    if v[0]!='ok':return dict(answer,status='recheck_'+v[0])
++    return dict(answer,status='proved',minimum_lower=info['lower'],derivatives=info['dynamic'])
++
++def probe(tag='local_original'):
++    exc=negative(True)
++    s0={r['uid']:r for r in read(OUT/(tag+'.csv')) if r['method']=='screen' and not int(r['success']) and r['uid'] not in exc}
++    results=[]
++    for j in old.spec():
++        if not any(i.startswith(f'{j[0]}.{j[1]}.') for i in s0):continue
++        g,tasks=load(j)
++        for m,sc in tasks:
++            uid=key(m)
++            if uid not in s0:continue
++            f=OUT/'within'/f'{uid}.csv'
++            z=f.with_suffix('.npz')
++            if not f.exists() or not z.exists():
++                rows=[]
++                name,q,t,o=sc
++                proposed={}
++                for sub,k,mix in VARIANTS:
++                    tic=now()
++                    s=Solid(partition(name)[0],g,gate=1)
++                    code,p,counts=lookup(s,q,sub,k,mix,True,2500.,limit=350000)
++                    row=dict(uid=uid,map=j[1],name=name,dataset=j[0],reason=s0[uid]['reason'],resolution=sub,yaw=k,mix=mix,found=code,search_ms=ms(tic),queries=s.counts()['pairs'],**counts)
++                    if p is not None:
++                        proposed[f'path_{sub}_{k}']=p
++                        row.update(examine(g,sc,p))
++                        if row['status']=='duration':row['longer_time_only']=examine(g,sc,p,False)['status']
++                        if row['status']=='proved':assert row['minimum_lower']>=.09
++                    else:row.update(status={-3:'node_limit',-2:'extent',0:'exhausted',-1:'timeout'}[code])
++                    row['total_ms']=ms(tic)
++                    rows.append(row)
++                    print(uid,sub,k,row['status'],round(row['search_ms'],2),flush=True)
++                buf=io.BytesIO()
++                np.savez_compressed(buf,**proposed);atomic(z,buf.getvalue());write(f,rows)
++            results+=read(f)
++    assert len(results)==len(VARIANTS)*len(s0)
++    write(OUT/'within.csv',results)
++    v=group(results,'uid')
++    report=[]
++    for (uid,),rows in v.items():
++        proven=[r for r in rows if r['status']=='proved']
++        relaxed=[r for r in rows if r.get('longer_time_only')=='proved']
++        report.append(dict(uid=uid,name=rows[0]['name'],dataset=rows[0]['dataset'],map=rows[0]['map'],votes=len(proven),original=int(bool(proven)),relaxed_only=int(bool(relaxed and not proven)),min_search_ms=min((float(r['search_ms'])for r in proven),default=None)))
++    print(collections.Counter((r['original'],r['relaxed_only'])for r in report))
++    write(OUT/'within_summary.csv',report)
++if __name__=='__main__':probe()

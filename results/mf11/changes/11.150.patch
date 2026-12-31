@@ -1,0 +1,388 @@
+--- /dev/null
++++ b/baseplots11.py
+@@ -0,0 +1,86 @@
++"""Supplementary evidence figures using stored trajectories and measured comparisons."""
++from figures11 import *
++
++def witness():
++    example='point_region'
++    key='initial_0'
++    cfg,g,sc,rows,frames=load_case(example)
++    rec=next(r for r in read(OUT/'cases'/'violation_intervals.csv')if r['case']==example and r['frame']==key)
++    t0=float(rec['time']);l=float(rec['left']);r=float(rec['right']);B=float(rec['speed_bound'])
++    u=frames[key];j=int(rec['segment']);body=partition(sc[0])[0]
++    tt=np.linspace(float(rec['bracket_left']),float(rec['bracket_right']),601)
++    q=basis(tt-sum(u['t'][:j]))@u['c'][j]
++    d=1000*np.maximum(0.,g.distances(body,q))
++    p=basis(t0-sum(u['t'][:j]))@u['c'][j]
++    points=np.array([json.loads(rec[k])for k in ('robot','obstacle')])
++    b,o=g.local(points);center=.5*(b+o)
++    fig,ax=figure('07   /   Violation evidence','A witness gives a certified unsafe time interval',
++         f"Task {rec['uid']}. The proof uses the full footprint and a speed bound. The distance trace is for inspection only.",gap=.21,figsize=(10,5.8),width_ratios=[1,1.55])
++    scene(ax[0],g,np.stack((center-.13,center+.13)),.33)
++    a=ax[0]
++    a.add_patch(Polygon(footprint(g,body,p),closed=True,facecolor=SKY,edgecolor=CYAN,lw=1.3))
++    a.plot([o[0],b[0]],[o[1],b[1]],'o-',color=RUST,ms=4,lw=1.7)
++    a.annotate(f"{1000*float(rec['exact_unsigned']):.1f} mm",xy=center,xytext=(14,40),textcoords='offset points',
++               arrowprops={'arrowstyle':'->','color':RUST},color=RUST,fontweight='bold',bbox=dict(fc='white',ec='none',pad=2))
++    a.set_title(f"Closest pair at {t0:.2f} s",loc='left')
++    a=ax[1];panel(a,'Search bracket and a proven subset','Area clearance (mm)')
++    a.axvspan(l,r,color=RUST,alpha=.14,label='Certified violation')
++    a.axhline(90,color=RUST,lw=1.1,ls='--')
++    a.text(tt[-1],93,'90 mm',ha='right',va='bottom',color=RUST,fontsize=8)
++    a.plot(tt,d,color=CYAN,lw=2,label='Sampled for display')
++    ds=1000*float(rec['exact_unsigned'])
++    xx=np.linspace(l-.12,r+.12,121)
++    a.plot(xx,ds+1000*B*np.abs(xx-t0),lw=1.35,color=INK,label='Lipschitz upper bound')
++    a.plot(t0,ds,'o',color=RUST)
++    a.set_xlim(tt[0],tt[-1]);a.set_xlabel('Trajectory time (s)')
++    a.set_ylim(0,max(172,d.max()+8))
++    a.legend(loc='upper right',frameon=True,framealpha=.94,fontsize=7)
++    h=f"At least {(r-l)*1000:.1f} ms of this {(tt[-1]-tt[0]):.2f} s search bracket violate the threshold. A wider low-clearance region may exist."
++    note(fig,h)
++    finish(fig,'07_witness')
++
++def sealed():
++    tab=table('sealed_window');base=tab['B2'];n=int(base['n'])
++    tags=['B2','B3','B5','C0','C5','C6','dual_base','dual_memo']
++    keys=['Row8','A3','Long','C0','C5','C6','Fixed knots','Reseed']
++    f,ax=figure('08   /   Frozen confirmation','Repair gains on previously unused maps',
++      f"42 Maze and Random maps. {n:,} windows under the 35 ms protocol with separate veto replay. No pooling across training seeds.",gap=.43,figsize=(10.6,6.))
++    bars(ax[0],values(keylist(tab,tags),scale=100),keys,[GREY]*6+[CYAN,SEA])
++    ax[0].set_title('Window success',loc='left');ax[0].set_xlabel('Strictly verified   (%)')
++    vals=read(TABLES/'sealed_window'/'paired.csv')
++    gains=[next(x for x in vals if x['dataset']=='all' and x['method']==k and x['ref']==r)for k,r in
++           [('dual_memo','B2'),('dual_memo','C6'),('dual_memo','B5'),('dual_base','B2'),('dual_memo','dual_base')]]
++    lab=['Reseed vs Row8','Reseed vs C6','Reseed vs Long','Fixed vs Row8','Reseed vs fixed']
++    a=ax[1];y=np.arange(len(lab));a.set_yticks(y,lab);a.set_ylim(4.8,-.7)
++    a.axvline(0,color=GREY,ls='--',lw=1);a.set_xlim(-3,94);a.grid(axis='x',color=FOG)
++    for i,v in enumerate(gains):
++        x,L,U=[100*float(v[k]) for k in ('gain','gain_lo','gain_hi')]
++        col=CYAN if i==3 else SEA
++        a.errorbar(x,i,xerr=np.array([[x-L,U-x]]).T,fmt='o',color=col,capsize=3,lw=1.5,ms=5.2)
++        a.text(x,i+.34,f"+{x:.1f}  [{L:.1f}, {U:.1f}]",size=8,ha='center',color=col)
++    a.set_title('Paired change by comparator',loc='left');a.set_xlabel('Percentage points   (95% intervals)')
++    f.subplots_adjust(left=.118)
++    note(f,'Fixed uses the original MINCO supports. Reseed may add stops inside the same window. Intervals resample all observations within a map together.')
++    finish(f,'08_confirmation')
++def checks():
++    rows=read(OUT/'review_all.csv')
++    f,ax=figure('09   /   Verification','Changing the distance backend without changing the tests',
++      f"MF10 time intervals and dense replay. {len(rows):,} curves, including rejected inputs and approved outputs. Times include both area checks where applicable.",gap=.36)
++    for i,new in enumerate([False,True]):
++        a=ax[i];v=[r for r in rows if (r['method']!='input')==new]
++        X=values(v,'geos_ms');Y=values(v,'scan_ms')
++        assert all(r['geos_status']==r['scan_status']for r in v)
++        lo=min(X.min(),Y.min())*.8;hi=max(X.max(),Y.max())*1.3
++        a.loglog([lo,hi],[lo,hi],ls='--',color=GREY)
++        a.scatter(X,Y,s=6,alpha=.21,color=CYAN if not new else SEA,lw=0,rasterized=True)
++        a.set_xlim(lo,hi);a.set_ylim(lo,hi)
++        a.set_xlabel('Original distance evaluator   (ms)');a.set_ylabel('Batched distance evaluator   (ms)')
++        a.set_title(('Released trajectories' if new else 'Initial trajectories')+f'   ·   n = {len(v):,}',loc='left')
++        a.text(.04,.93,f'Means   {X.mean():.2f}  →  {Y.mean():.2f} ms',size=8.3,color=INK,transform=a.transAxes,va='top')
++    f.subplots_adjust(left=.105)
++    note(f,'The dashed line denotes equal time. All paired dispositions agree, including six unresolved inputs. This plot isolates verification cost.')
++    finish(f,'09_verification')
++if __name__=='__main__':
++    witness()
++    sealed()
++    checks()
+--- /dev/null
++++ b/build_streamcut.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -O3 -fno-fast-math -ffp-contract=off -shared -fPIC "$F/streamcut11.cpp" -o "$O/streamcut11.so.tmp"
++mv "$O/streamcut11.so.tmp" "$O/streamcut11.so"
+--- a/floorwork11.sh
++++ b/floorwork11.sh
+@@ -56,6 +56,8 @@
+  for k in strand tether;do run_one "build_$k" bash "$F/build_$k.sh";done
+  run_one ipa_posterior "$P" -u "$F/indoorproof11.py" test 0 1 book
+  run_one ipa_axis "$P" -u "$F/orient11.py" test run
++ run_one build_streamcut bash "$F/build_streamcut.sh"
++ run_one ipa_stream "$P" -u "$F/streamcut11.py" test 0 1
+  stage_subtract
+  stage_graph shellgraph ipa
+  pinned room_plots "$F/indoor_plot11.py" rooms
+--- a/math11.sh
++++ b/math11.sh
+@@ -63,5 +63,5 @@
+   'dev boundwindow_dev boundroute_dev qp_dev_timed qp_dev_diagnostic angle_dev wave_dev door_dev'
+  pinned envelope_summary "$F/dyadic11.py" summary
+  pinned intervals "$F/witness11.py"
+- pinned figures_paper "$F/paper11.py"
++ pinned figures_paper "$F/baseplots11.py"
+ }
+--- /dev/null
++++ b/streamcut11.cpp
+@@ -0,0 +1,140 @@
++// Stream the closed outer graph in heading order. No route can be released by this code.
++#include "overgrid11.cpp"
++namespace rolling {
++using namespace overgrid;
++struct Run{int a,b;};
++using Bands=std::vector<std::vector<Run>>;
++using Strips=std::vector<Link>;
++int quotient(int n,int d){return n>=0?n/d:-1-((-n-1)/d);}
++struct Cut: Levels{
++ int factor,height,nt;
++ const int* terminals;
++ Bands free;
++ Cuts first,prev;
++ std::vector<char> located;
++ std::vector<int> renumber;
++ Cut(int h,int w,const unsigned char*m,int f,int count,const int* ends):
++   Levels(h*f,w*f),factor(f),height(h),nt(count),terminals(ends),free(h),located(count,0){
++    for(int i=0;i<count;i++)runs.push_back({-1,-1,-1,-1,i});
++    for(int y=0;y<h;y++){
++       int start=-1;
++       for(int x=0;x<=w;++x){
++         if(x<w&&!m[size_t(y)*w+x]){
++           if(start<0)start=x;
++         }else if(start>=0){
++           free[y].push_back({start*f,x*f});
++           start=-1;
++         }
++       }
++    }
++ }
++ // Keep holes in nonconvex masks. Only integer offsets from the same
++ // original obstacle row may merge, by union with no added offset.
++ std::vector<Strips> layout(const Strips& src){
++    std::vector<Strips> all(factor);
++    Strips temp;
++    for(int p=0;p<factor;p++){
++       auto&out=all[p];
++       temp.clear();
++       for(Link t:src) temp.push_back({quotient(t.y+p,factor),t.a,t.b});
++       std::sort(temp.begin(),temp.end(),[](auto a,auto b){return a.y==b.y?a.a<b.a:a.y<b.y;});
++       for(auto t:temp){
++          if(out.empty()||out.back().y!=t.y||out.back().b<t.a)out.push_back(t);
++          else out.back().b=std::max(out.back().b,t.b);
++       }
++       std::sort(out.begin(),out.end(),[](auto a,auto b){return a.b-a.a>b.b-b.a;});
++    }
++    return all;
++ }
++ Cuts sweep(const Strips& src,int a){
++    auto masks=layout(src);
++    Cuts next(H+1);
++    std::vector<Run> before,after;
++    for(int y=0;y<H;y++){
++       next[y]=int(runs.size());
++       int v=y/factor;
++       before=free[v];
++       for(auto e:masks[y%factor]){
++         if(before.empty())break;
++         int u=v+e.y;
++         if(u<0||u>=height){before.clear();break;}
++         const auto &dest=free[u];
++         after.clear();
++         for(size_t i=0,j=0;i<before.size()&&j<dest.size();){
++            int l=std::max(before[i].a,dest[j].a-e.a);
++            int b=dest[j].b-e.b+1;
++            int r=std::min(before[i].b,b);
++            if(l<r)after.push_back({l,r});
++            bool left=before[i].b<=b, right=before[i].b>=b;
++            i+=left;j+=right;
++         }
++         before.swap(after);
++       }
++       for(auto r:before)runs.push_back({a,y,r.a,r.b,(int)runs.size()});
++       if(runs.size()>100000000)throw Invalid{};
++       if(y>0)merge_rows(next[y-1],next[y],next[y],(int)runs.size());
++    }
++    next[H]=(int)runs.size();
++    for(int i=0;i<nt;i++){
++       const int *p=terminals+3*i;
++       if(p[0]!=a)continue;
++       int y=p[1],x=p[2];
++       if(y<0||y>=H||x<0||x>=W)continue;
++       for(int j=next[y];j<next[y+1];j++){
++         if(runs[j].start<=x&&x<runs[j].end){
++            located[i]=1;
++            int l=find(i),r=find(j);
++            runs[std::max(l,r)].component=std::min(l,r);
++            break;
++         }
++       }
++    }
++    return next;
++ }
++ void forget(Cuts &cur) {
++    const int offset=cur[0]-first[H];
++    if(!offset)return;
++    // The relative order of the frontier decides the retained root ID.
++    // Finish every find on the old labels before overwriting any vertex.
++    renumber.assign(runs.size(),-1);
++    std::vector<Summary> keep;
++    keep.reserve(runs.size()-offset);
++    for(int i=0;i<(int)runs.size();i++){
++        if(i==first[H])i=cur[0];
++        if(i==(int)runs.size())break;
++        int r=find(i);
++        if(renumber[r]<0)renumber[r]=(int)keep.size();
++        keep.push_back(runs[i]);
++        keep.back().component=renumber[r];
++    }
++    runs.swap(keep);
++    for(int &z:cur)z-=offset;
++ }
++};
++int prove(const double*b,int n,const unsigned char*m,int h,int w,double pitch,int f,int k,int nt,const int*term,int*out,Int*stats){
++ if(n<3||!b||!m||!term||!out||!stats||nt<2||nt>1024||h<1||w<1||std::max(h,w)>10000||
++    pitch<.01||pitch>.15||f<1||f>16||k<8||k>4096)throw Invalid{};
++ auto size=mul(exact(pitch),1,f);
++ stats[0]=grid;
++ Cut z(h,w,m,f,nt,term);
++ for(int a=0;a<k;a++){
++    auto current=z.sweep(stencil(b,n,k,a,size,stats),a);
++    stats[2]+=current.back()-current[0];
++    stats[3]=std::max(stats[3],(Int)z.runs.size());
++    if(!a)z.first=current;
++    else {
++        z.adjacent(current,z.prev);
++        if(a>1)z.forget(current);
++    }
++    z.prev.swap(current);
++ }
++ z.adjacent(z.prev,z.first);
++ for(int j=0;j<nt;j++)
++    out[j]=z.located[j]?z.find(j):-1;
++ return 1;
++}
++}
++extern "C" int streamcut11(const double*b,int n,const unsigned char*m,int h,int w,double pitch,int f,int k,int nt,
++                           const int*term,int*out,proof::Int*stats) {
++ try{return rolling::prove(b,n,m,h,w,pitch,f,k,nt,term,out,stats);}catch(...){return -1;}
++}
+--- /dev/null
++++ b/streamcut11.json
+@@ -0,0 +1,7 @@
++{
++ "version":"11.150","seed":121500,
++ "hypothesis":"Memory cost, rather than intrinsic connectivity, limits outer-graph proofs on large maps. Retaining the first orientation and current frontier plus terminal equivalence should recover the same exclusion at lower peak storage.",
++ "scope":"All IPA tasks open after indoorproof and the four axis treatments. Offline only, no solver success credit.",
++ "check":"Every pair of 48 labelled cells per random scene compared to full periodic flood fill. Include terminal drops, crossing the cyclic seam, symmetric headings and boundary adjacency. Check cell count and conservative margin. Do not exclude a path from a graph that failed to build.",
++ "levels":[[4,256],[16,1024]]
++}
+--- /dev/null
++++ b/streamcut11.py
+@@ -0,0 +1,115 @@
++"""A low-memory, periodic necessary-condition test. No positive safety verdict."""
++import ctypes as ct
++import sys,json,os,time,math
++from pathlib import Path
++from collections import Counter
++import numpy as np
++from protocol import OUT,write,read,group,sha,atomic,parallel,partition
++import fringe11 as fg
++from solid11 import P,I,D,arr,ptr
++from indoorproof11 import key,source
++from ipa11 import grid,register
++import orient11
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++lib=ct.CDLL(str(OUT/'streamcut11.so'))
++fn=lib.streamcut11
++fn.argtypes=[P,I,P,I,I,D,I,I,I,P,P,P]
++fn.restype=I
++dest=orient11.DEST.parent/'stream'
++def labels(g,b,term,f,k):
++    # Zero origin, no yaw offset, material strictly covers the reference point.
++    if g.discs or any(g.origin)or not fg.sh.Polygon(b).is_valid or not fg.interior(b,[0.,0.]):
++        raise ValueError('only valid centred polygonal footprints and raster graphs')
++    x=arr(b)
++    m=np.ascontiguousarray(g.a,np.uint8)
++    v=np.ascontiguousarray(term,np.int32)
++    if v.ndim!=2 or v.shape[1]!=3 or not ((0<=v[:,0])&(v[:,0]<k)).all():
++        raise ValueError('expected valid heading, row, column labels')
++    s=np.zeros(4,np.int64)
++    y=np.zeros(len(v),np.int32)
++    start=time.perf_counter()
++    good=fn(ptr(x),len(x),ptr(m),*m.shape,g.r,f,k,len(v),ptr(v),ptr(y),ptr(s))
++    if good!=1:raise RuntimeError(('stream proof unavailable',m.shape,f,k,good))
++    return y,dict(margin=s[0],markers=s[1],runs=s[2],peak=s[3],seconds=time.perf_counter()-start)
++
++def map_poses(g,p,f,k):
++    labels=[]
++    for pose in p:
++        x,y=[math.floor(fg.Q(t)*f/fg.Q(g.r))for t in pose[:2]]
++        a=round(pose[2]*k/(2*np.pi))
++        if max(abs(fg.Q(pose[2])*fg.unit*k-4*a*m)for m in (fg.PI2,fg.PI2+1))>2*fg.PI2+fg.Q(fg.unit*k,10**8):
++            raise ValueError('uncertain terminal orientation')
++        labels.append((a%k,y,x))
++    return np.asarray(labels,np.int32)
++def test():
++    register()
++    rows=[]
++    rng=np.random.default_rng(S['seed'])
++    for j in range(48):
++        name=['slot126','arm141','rect'][j%3]
++        b=partition(name)[0]
++        f,k=j%5+1,[48,64,96,128][j%4]
++        a=rng.random((48,80))>=rng.choice([.0,.0,.001,.004])
++        if j%2:a[:,40]=0
++        if j%4==1:a[15:34,40]=1
++        g=grid(a)
++        z,inf=fg.sparse(g,b,f,k,2000000)
++        t=rng.integers([0,0,0],[k,len(a)*f,a.shape[1]*f],(48,3),dtype=np.int32)
++        if len(z):
++            u=z[rng.integers(0,len(z),32)]
++            t[:32]=u[:,:3]
++            t[:32:2,2]=u[::2,3]-1
++        t[32:36]=[[w,f*24,f*16]for w in [0,k-1,1,k//2]]
++        t[36:38]=[t[0],t[32]]
++        t[-1]=[0,-1,50]
++        x,r=labels(g,b,t,f,k)
++        y=np.full(len(t),-1)
++        for n,(v,h,w)in enumerate(t):
++            jx=z[(z[:,0]==v)&(z[:,1]==h)&(z[:,2]<=w)&(w<z[:,3])]
++            assert len(jx)<=1
++            if len(jx):y[n]=jx[0,4]
++        eq=lambda v:(v[None,:]==v[:,None])&(v[:,None]>=0)
++        assert np.array_equal(eq(x),eq(y)) and r['runs']==len(z)
++        assert tuple(inf)==(r['margin'],r['markers'])
++        rows.append(dict(j=j,profile=name,f=f,k=k,endpoints=len(t),components=len(set(x)-{-1}),
++                         linked=int(eq(x).sum()),**r))
++    write(dest/'tests.csv',rows)
++    print('all-pairs consistency',len(rows),sum(r['runs']for r in rows),sum(r['linked']for r in rows),flush=True)
++
++def remaining():
++    a=orient11.inputs()
++    groups=group(read(orient11.folder/'all.csv'),'uid','part')
++    assert set(groups)==set(map(key,a))
++    return [x for x in a if not any(int(v['positive'])for v in groups[key(x)])]
++
++def solve(job):
++    task,j=job
++    uid,part=key(task)
++    file=dest/str(j)/(uid+'_'+part+'.csv')
++    if file.exists():return read(file)[0]
++    g,b,index=source(task['layout'],task['view'],task['name'])
++    sc,t,ep=index[uid]
++    p=sc[1][[0,-1]]if part=='window'else ep
++    f,k=S['levels'][j]
++    for q in p:assert fg.witness(g,b,q)is None
++    t=map_poses(g,p,f,k)
++    ids,meta=labels(g,b,t,f,k)
++    exclusion=int(ids[0]!=ids[1] or min(ids)<0)
++    r=dict(uid=uid,part=part,f=f,k=k,separated=exclusion,terminals=t.tolist(),labels=ids.tolist(),**meta)
++    if not j:assert int(task['runs'])==r['runs'] and not exclusion
++    write(file,[r])
++    print(j,r,flush=True)
++    return read(file)[0]
++
++def run(j):
++    tasks=remaining()
++    jobs=[(x,j)for x in tasks]
++    if jobs:write(dest/f'level_{j}.csv',parallel(solve,jobs,min(3,int(os.getenv('WORKERS',2)))))
++    else:atomic(dest/f'level_{j}.csv',b'uid,part,separated\n')
++
++if __name__=='__main__':
++    for arg in sys.argv[1:]:
++        if arg=='test':test()
++        elif arg in ('0','1'):run(int(arg))
++        else:raise KeyError(arg)

@@ -1,0 +1,117 @@
+--- a/exchange11.py
++++ b/exchange11.py
+@@ -11,7 +11,7 @@
+   return propose(s,q,t,method,stat,trace)
+  raise KeyError(method)
+ def settings(method):
+- if method in ('base','face','reserve','corridor'):return 'none'
++ if method in ('base','face','reserve','corridor','insert','split','tight'):return 'none'
+  if method in ['near','full','lazy','risk','wide'] or method.startswith('band'):return 'strip_'+method
+  if method.startswith(('policy','pose')):return method
+  raise ValueError(method)
+@@ -32,7 +32,7 @@
+    code,w,bounds,_=s.check(c,t)
+    st['area_ms']+=ms(tic);st['area_checks']+=1
+    if trace is not None:
+-    trace.append(dict(c=c.copy(),w=w.copy(),code=code,upper=bounds[1],i=j))
++    trace.append(dict(t=t.copy(),c=c.copy(),w=w.copy(),code=code,upper=bounds[1],i=j))
+    if code==1:
+     tic=now()
+     dyn=valid_dynamics(c,t);st['dyn_ms']+=ms(tic)
+@@ -47,6 +47,24 @@
+    why={-2:'invalid',-1:'unresolved',0:'overlap' if w[0]<0 else 'witness'}[code]
+    if j==conf.steps or code==-2:break
+    if ms(start)>conf.cap:why='timeout';break
++   if j==4 and conf.name in ('fast_insert','fast_split','fast_tight'):
++    from knot11 import insert
++    tic=now()
++    if conf.name=='fast_split':ids=np.arange(len(t))
++    else:
++     state,w,bounds,codes=s.check(c,t,all_segments=True)
++     st['area_checks']+=1
++     ids=np.flatnonzero(codes!=1)
++    if len(ids):
++     q,t,c=insert(q,t,c,ids)
++     st['inserted']=len(ids)
++     sc=(name,q,t,o)
++     J=None
++     cache=np.empty((0,13))
++     code,w,bounds,_=s.check(c,t)
++     st['area_checks']+=1
++     if trace is not None:trace[-1].update(t=t.copy(),c=c.copy(),w=w.copy(),code=code)
++    st['refit_ms']+=ms(tic)
+    if proposal!='none' and j==conf.seed_at:
+     tic=now()
+     q1=seed(s,q,t,proposal,st,trace)
+@@ -82,6 +100,7 @@
+     raw=len(h)
+     h=faces(s,c,h)
+     st['face_rows']+=len(h)-raw
++   if conf.name=='fast_tight' and j>=4:local=replace(conf,dynrow=True)
+    c,a=step(c,t,J,s,h,local,j=j)
+    st['qp_ms']+=ms(tic)
+    st['constraints']+=len(h);st['steps']+=1
+@@ -94,7 +113,7 @@
+  if dt>conf.cap:why='timeout'
+  result=dict(ms=dt,over=max(0.,dt-conf.cap),reason=why,success=int(why=='ok'),wrong=0,audit_ms=0.,
+   queries=queries,area_lower=lo,area_upper=hi,**counts,
+-  **{k:st[k] for k in 'steps face_rows constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
++  **{k:st[k] for k in 'steps inserted refit_ms face_rows constraints active inner events_ms area_checks area_ms dyn_ms new_witness qp_ms ribbon_ms jump bad_proposal rows oracle_ms oracle_pairs passes touched point_ms point_calls inference feature_ms decoder_ms network_calls expand_dp'.split()})
+  if why=='ok':
+   tic=now()
+   outcome,v=audit(g,sc,c)
+--- /dev/null
++++ b/study11.py
+@@ -0,0 +1,52 @@
++"""Serial, pinned protocol runner. Inputs frozen before reading any confirm outcome."""
++from trial11 import *
++import synthetic11,routes,run11
++import contextlib
++
++def point_set(split):
++ methods=PLAN['synthetic']
++ manifest=read(OUT/(split+'_manifest.csv'))
++ for r in manifest:
++  sc,_=synth(split,int(r['index']))
++  assert scene_hash(sc)==r['sha256']
++ startup(methods)
++ results=synthetic11.run('eval_'+split,methods,split,PLAN['split_counts'][split])
++ assert {x['uid'] for x in results}=={x['uid'] for x in manifest}
++
++def budgets(dataset):
++ if dataset=='points':
++  methods=['B2','B5','C6','fast_base','fast_bandcoarse-2','fast_policy1-1101']
++  # First 240, not selected by any planner's success.
++  def trial(tag,**kw):synthetic11.run(tag,methods,'independent',240,**kw)
++ elif dataset=='grid':
++  # Query units for an MF10 point and a full grid stencil are not equal.
++  # Use the same distance primitive for the constrained comparison.
++  methods=['fast_base','fast_bandcoarse-2','fast_policy1-1101']
++  def trial(tag,**kw):run11.public(tag,methods,'dev',**kw)
++ else:raise KeyError(dataset)
++ startup(methods)
++ for v in PLAN['controls']['steps']:
++  trial(f'{dataset}_k{v}',cap=np.inf,steps=v)
++ for v in PLAN['controls']['queries']:
++  trial(f'{dataset}_q{v}',cap=np.inf,steps=8,quota=v)
++ for v in PLAN['controls']['deadline_ms']:
++  trial(f'{dataset}_t{v}',cap=v,steps=8)
++
++def execute(k):
++ start=now()
++ print('stage',k,time.strftime('%Y-%m-%d %H:%M:%S'),flush=True)
++ with (OUT/'logs'/(k+'.log')).open('a',buffering=1) as log:
++  with contextlib.redirect_stdout(log):
++   print('resume',time.strftime('%Y-%m-%d %H:%M:%S'),flush=True)
++   if k=='regression':run11.public(k,PLAN['local_public'],'all')
++   elif k=='route_front':routes.run(k,['halt','still','turn'],'all',500)
++   elif k.startswith('budget_'):budgets(k[7:])
++   elif k.startswith('eval_'):
++    if k[5:] in PLAN['split_counts']:point_set(k[5:])
++    else:external(k[5:])
++   else:raise KeyError(k)
++ print('done',k,'seconds',round(now()-start,1),flush=True)
++if __name__=='__main__':
++ assert pin()==int(os.getenv('MF11_CPU','8')),os.sched_getaffinity(0)
++ check_lock()
++ for name in sys.argv[1:]:execute(name)

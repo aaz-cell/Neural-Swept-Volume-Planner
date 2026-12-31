@@ -1,0 +1,10 @@
+{
+  "version":"11.123",
+  "hypothesis":"The existing GEOS verifier may be inconclusive at near-grazing chord replacements. Keep the unshortened path before release. A failed shortcut can be rejected, the raw sequence rechecked from scratch, all on the same elapsed clock. Verify the whole chosen sequence independently even after the timed overlap, dynamics and dyadic checks.",
+  "control":["pages","diagonal","compact_pages","compact_diagonal","compact_merged"],
+  "seed":121230,
+  "wall_ms":500,
+  "case_counts":{"ros2":339,"bonn":469},
+  "hypotheses":[["compact_pages","pages"],["compact_diagonal","diagonal"],["compact_diagonal","compact_pages"],["compact_merged","compact_diagonal"],["compact_merged","compact_pages"]],
+  "status":"This is a fresh paired comparison, since every arm charges full GEOS in addition to integer sweep, endpoints, dynamics and hull gates. No hidden feedback from the archival veto. Refusal means no returned trajectory. Real map diagnostic only."
+}

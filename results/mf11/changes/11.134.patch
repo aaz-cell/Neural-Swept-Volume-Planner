@@ -1,0 +1,244 @@
+--- a/pack11.py
++++ b/pack11.py
+@@ -45,9 +45,11 @@
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+-    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_"):
++    for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser"):
+         files += list((o/"tables").glob(prefix+"*/*.csv"))
+-    files.extend((o/"bonn").glob("*.json"))
++    for sub in ("bonn","laserhold","caliper","slit","strand"):
++        files.extend((o/sub).glob("*.json"))
++        files.extend((o/sub).glob("*.csv"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
+                 "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev","capacity_original","capacity_even4","subcover_original","subcover_even4","subcover_dev",
+                 "jointcover_original","jointcover_even4","jointcover_dev","jointcover_ros2",
+@@ -64,6 +66,8 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     files.extend((o/"portable").glob("*/checks.csv"))
+     files.extend((o/"portable").glob("*/binding.json"))
++    for folder in ("bonn","laserhold","caliper","yawcase","slit","strand","weave","extension","tether","spliceproof"):
++        for pattern in ('*.csv','*.json'):files.extend((o/folder).rglob(pattern))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs","portability"):
+         files.extend((o/folder).rglob("*.*"))
+     for folder in ("bonn","maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","sealed","solids","city","transfer","risk_data","late","progress",
+@@ -86,7 +90,7 @@
+ 
+ def plans(o):
+     files=list(o.glob("*/accepted_*.npz"))
+-    for folder in ("closed","positive_routes","cases","example","maps2_late"):
++    for folder in ("closed","positive_routes","cases","example","maps2_late","yawcase","slit","strand","weave","extension","tether","spliceproof"):
+         files.extend((o/folder).rglob("*.npz"))
+     for p,rel in plain(o,set(files)):
+         if rel.parts[0] in {"raw","compat","dependencies","mpl"}:
+--- a/reader11.py
++++ b/reader11.py
+@@ -191,10 +191,19 @@
+                 blocks.append((tag,label,keys,n,"独立激光地图 · 自定义静态任务 · "+("35 ms 首窗" if n==415 else "500 ms 整路")))
+         for split,label,n in (("ros2","ROS 2",339),("bonn","激光地图",469)):
+             for stem,desc,keys in [("pages","按需分配","pages hybrid"),("bands","行区间","bands pages"),
+-                                   ("cornerlinks","对角连接","diagonal pages"),("pull","轨迹缩短","pull_diagonal pull_pages")]:
++                                   ("cornerlinks","对角连接","diagonal pages"),("pull","轨迹缩短","pull_diagonal pull_pages"),
++                                   ("phase","子行合并","merged staged"),
++                                   ("guard","独立检查与回退","compact_diagonal compact_pages")]:
+                 tag=stem+"_"+split+"_route"
+                 if (out/(tag+".csv")).is_file():
+                     blocks.append((tag,label+"  ·  "+desc,keys,n,"同图追加诊断 · 500 ms 整路 · 路线长度与执行时间另计"))
++        for tag,title,pair,n,limit in [
++                ("angular_bonn_route","激光地图  ·  角度诊断","x3a16 x3a32",469,"60 s 看门狗 · 不计入在线结果"),
++                ("laserhold_window","激光地图  ·  新端点首窗","detour_joint gate_joint",556,"35 ms 首窗"),
++                ("laserhold_route","激光地图  ·  新端点路线","compact_diagonal compact_pages",589,"500 ms 整路 · 另报更细分辨率"),
++                ("bonn_extra_window","激光地图  ·  首窗诊断","detour_joint gate_joint",415,"60 s 看门狗 · 不计入在线结果"),
++                ("laserextra_window","激光地图  ·  新端点诊断","detour_joint gate_joint",556,"60 s 看门狗 · 不计入在线结果")]:
++            if (out/(tag+".csv")).is_file():blocks.append((tag,title,pair,n,limit))
+         for ending,label,n in (("original","原始窗口",3050),("even4","新查询与分辨率",1496)):
+             if (out/("subcover_"+ending+".csv")).is_file():
+                 blocks.append(("subcover_"+ending,label+"  ·  判定余量","plane_lift gate",n,
+--- /dev/null
++++ b/spliceproof11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.134",
++ "hypothesis":"Restore continuous yaw in the lifted box chain and recover local witnesses by signed projection; many missing local trajectories need simultaneous rotation and translation. Keep every fixed endpoint, allowed speed, acceleration, clearance, and total window time.",
++ "budget":"offline only; none of the resulting rows enter any planning or repair rate",
++ "rates":[1.25,2.1,1.55,4.5],
++ "guard":1.001, "seed":121340,
++ "sample":"Both refinement levels, all .132 open windows and routes. Preserve unsolved cases for analysis. Test both levels even if the first one is successful."
++}
+--- /dev/null
++++ b/spliceproof11.py
+@@ -0,0 +1,154 @@
++"""Reconstruct positive splices, retaining all failed seeds and numerical checks."""
++from pathlib import Path
++import json,sys,os,time,io
++from collections import Counter
++import numpy as np
++from tether11 import root,inventory,name
++from extension11 import inputs,bundle
++from protocol import read,write,sha,group,OUT,atomic,parallel
++from strand11 import improve,verified
++from weave11 import correct
++from lift11 import lift,restrict
++from closure11 import check
++from front11 import profile
++from flow11 import limits
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++folder=OUT/'spliceproof'
++def minimum(p):
++    v,w,a,alpha=S['rates']
++    delta=np.abs(np.diff(p,axis=0))
++    d=np.linalg.norm(delta[:,:2],axis=1);t=delta[:,2]
++    q=np.maximum.reduce([1.875*d/v,1.875*t/w,np.sqrt(10*d/(a*3**.5)),
++                         np.sqrt(10*t/(alpha*3**.5)),np.full(len(t),.03)])
++    return q*S['guard']
++
++def retime(p,t0):
++    h=minimum(p)
++    if h.sum()>t0.sum():return None
++    h=h*t0.sum()/h.sum()
++    c=np.zeros((len(h),6,3))
++    c[:,0]=p[:-1]
++    c[:,3:]=(np.array([10.,-15.,6.])/h[:,None]**np.arange(3,6))[:,:,None]*np.diff(p,axis=0)[:,None,:]
++    return restrict(c,h,t0)
++
++def test():
++    rng=np.random.default_rng(S['seed'])
++    rows=[]
++    from block import joints
++    for n in range(2,122):
++        p=rng.normal(size=(n,3))
++        m=minimum(p)
++        assert np.all(m>0)
++        t=rng.uniform(.1,1.,8)
++        t=t*m.sum()*1.1/t.sum()
++        assert retime(p,.5*t)is None
++        c,u=retime(p,t)
++        j=joints(c,u)
++        error=max(abs(j[1,0,0]-p[0]).max(),abs(j[0,-1,0]-p[-1]).max(),abs(j[0,:-1]-j[1,1:]).max())
++        assert abs(t.sum()-u.sum())<1e-9 and error<1e-8 and min(limits(c,u)[0])==1
++        rows.append(dict(n=n,h=m.sum(),duration=t.sum(),error=error))
++    write(folder/'test.csv',rows)
++    print('retiming',len(rows),max(r['error']for r in rows),flush=True)
++
++def one(g,b,sc,ep,source,j):
++    part=folder/str(j);label=name(source)
++    cell=part/(label+'.csv')
++    if cell.exists():return read(cell)[0]
++    q=ep if source['part']=='route' else sc[1][[0,-1]]
++    trial=dict(uid=source['uid'],map=source['map'],name=source['name'],part=source['part'],
++                level=j,outer=source['outer'],outcome=source['outer'],chain=source.get('chain'))
++    if source['proposal']:
++        path=root/str(j)/source['proposal']
++        assert source['hash']==sha(path)
++        with np.load(path,allow_pickle=False)as z:
++            p=z['seed'];assert np.array_equal(z['endpoints'],q)
++        if source['part']=='window':assert np.array_equal(p[[0,-1]],q)
++        tick=time.perf_counter()
++        meta,log,arr=improve(g,b,q,p)
++        write(part/(label+'.steps.csv'),log)
++        trial.update(d0=log[0]['min'],d1=log[-1]['min'],stage=meta['status'])
++        mode='projection'
++        if 'c'not in arr:
++            meta,follow,arr=correct(g,b,q,arr['failed'],False)
++            write(part/(label+'.corrections.csv'),follow)
++            mode='exchange'
++        reason=meta.get('status','')
++        if 'c'in arr and source['part']=='window':
++            p=arr['path']
++            assert np.array_equal(p[[0,-1]],q)
++            t0=sc[2]
++            trial.update(allocated=t0.sum(),duration0=arr['t'].sum(),minimum=minimum(p).sum())
++            pair=lift(p,t0)
++            if pair is None:
++                pair=retime(p,t0)
++                mode+='_retimed'
++            if pair is None:
++                reason='duration'
++            else:
++                c,t=pair
++                ok,review=check(g,sc,c,t)
++                if ok:arr=dict(c=c,t=t,path=p)
++                else:reason='verification'
++        trial.update(seconds=time.perf_counter()-tick,reason=reason)
++        if reason=='ok':
++            # Different subdirectories avoid a collision between a local and a global certificate.
++            trial.update(bundle(g,b,sc,ep,trial,'lift'+str(j),mode,part/source['part'],arr))
++        else:
++            buf=io.BytesIO();np.savez_compressed(buf,**arr)
++            dest=part/(label+'.failed.npz')
++            atomic(dest,buf.getvalue())
++            trial.update(failed=dest.name,failed_sha=sha(dest))
++    write(cell,[trial])
++    print(label,j,trial['outcome'],trial.get('reason',''),trial.get('minimum',''),flush=True)
++    return read(cell)[0]
++
++def run(job):
++    key,body,group0,j=job
++    g,b,items=inputs(key,body)
++    index={m['uid']:(sc,ep)for m,sc,t,ep in items}
++    return [one(g,b,*index[x['uid']],x,j) for x in group0]
++
++def assess(j):
++    records={name(x):x for x in read(OUT/('tether_'+str(j)+'.csv'))}
++    relevant=[records[name(x)]for x in inventory()if x['outcome']=='undetermined']
++    jobs=[(k,b,v,j)for (k,b),v in group(relevant,'map','name').items()]
++    rows=[x for p in parallel(run,jobs,min(4,int(os.getenv('WORKERS',2))))for x in p]
++    assert len(rows)==len(relevant)
++    write(OUT/('spliceproof_'+str(j)+'.csv'),rows)
++    print(j,Counter((x['part'],x['outcome'])for x in rows))
++
++def combine():
++    allrows=inventory()
++    chart={name(x):x for x in allrows}
++    for j in [0,1]:
++        v=read(OUT/('spliceproof_'+str(j)+'.csv'))
++        for x in v:
++            prev=chart[name(x)]
++            z=x['outcome']
++            prev['lift'+str(j)]=z
++            if z=='undetermined':continue
++            if prev['outcome']=='undetermined':
++                hold={k:prev[k]for k in ['front','first','last','original']}
++                prev.update(x);prev.update(hold)
++            if prev['outcome']!=z:raise AssertionError(('conflicting proof',prev,x))
++    assert all(int(x['agreed'])for x in allrows if x['outcome']=='constructed')
++    write(OUT/'spliceproof.csv',allrows)
++    summary=[]
++    for k in ('window','route'):
++        v=[x for x in allrows if x['part']==k and x['front']!='endpoint']
++        for field in ('all','map','name'):
++            for (z,),batch in (group(v,field).items() if field!='all'else [(('all',),v)]):
++                counts=Counter(x['outcome']for x in batch)
++                row=dict(part=k,field=field,key=z,n=len(batch),
++                    **{label:counts[label]for label in ['constructed','fixed','separated','undetermined']})
++                summary.append(row)
++                if field=='all':print(row)
++    write(OUT/'tables'/'laserhold'/'refined.csv',summary)
++
++if __name__=='__main__':
++    for job in sys.argv[1:]:
++        if job=='test':test()
++        elif job=='book':combine()
++        elif job.isdigit():assess(int(job))
++        else:raise ValueError(job)
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,11 +99,15 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
+             require(geos_ok and integer(row,'integer_code')==1 and row.get('replay_code')=='ok',tag,key,'release gate')
++        if tag.startswith(('angular_','guard_','laserhold_route')):
++            require(row['guard_code']=='ok' and float(row['guard_lower'])>=SAFE and
++                    integer(row,'guard_checks')>=1 and integer(row,'integer_code')==1,
++                    tag,key,'in-clock full-route geometry')
+         require(cert['tag']==tag and cert['status']=='ok' and int(cert['code'])==1 and
+                 cert['checker']==checker and int(cert['join_units'])<=1.e-7*2**40,tag,key,'interval checker')
+         unique.add((cert['grid_sha'],cert['body_sha'],cert['coef_sha']))

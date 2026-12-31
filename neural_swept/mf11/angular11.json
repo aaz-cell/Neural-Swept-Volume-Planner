@@ -1,0 +1,11 @@
+{
+ "version":"11.125",
+ "seed":121250,
+ "test_seed":121251,
+ "hypothesis":"Time alone did not close the fine-grid search gap. Test extra headings and translations separately, only when the base native graph cannot connect the two endpoints. Every action has exactly the same first two native passes and uses one final path. Rerun on every valid endpoint task, without selecting examples by failure labels.",
+ "control":["x3a16","x3a32","x5a16","x5a32"],
+ "hypotheses":[["x3a32","x3a16"],["x5a16","x3a16"],["x5a32","x3a32"],["x5a32","x5a16"]],
+ "case_counts":{"bonn":469,"ros2":339},
+ "wall_ms":60000,
+ "scope":"Offline resolution diagnostic. Same per-query occupancy snapshot, no paid preprocessing reused. 60 s watchdog to catch bugs. Scores are not 500 ms outcomes. Failure under this finite graph is not a negative path certificate. World boundaries and all occupied areas remain closed."
+}

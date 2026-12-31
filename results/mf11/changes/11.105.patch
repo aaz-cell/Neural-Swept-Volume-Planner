@@ -1,0 +1,316 @@
+--- /dev/null
++++ b/corner_proof11.json
+@@ -0,0 +1,39 @@
++{
++  "alternative_rect_sha": "639c1d03ac643ff75780242e1e9cd489d59af3e71227b50b24fdca9d5eacc2f6",
++  "alternative_rect_success": 1,
++  "cell_rc": [
++    23,
++    7
++  ],
++  "contour": "rect",
++  "corner": [
++    7,
++    24
++  ],
++  "corner_projection_error_m": 1.874147333585518e-40,
++  "denominator": 64,
++  "elapsed_s": 20.76640625,
++  "full_lower_m": 0.09000938916854731,
++  "hull_replay": "witness",
++  "lateral_pm": [
++    -38038860016,
++    -38038860015
++  ],
++  "local_time_s": 0.81640625,
++  "numerator": 55,
++  "pose": [
++    6.522167779298206,
++    24.08512207369697,
++    6.185346206960135
++  ],
++  "recess_pass": 1,
++  "segment": 12,
++  "source_le_hex": "0000000000002b40000000000080394000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005cabb033deb6b73fc9c1a0b5ea0cb23f022a5e664293c23f40f299d9c84aaabf37567389b5e794bf5ee171de69c592bfb40209062f1c7d3fd8e5a15209605a3fade6a76c159760bfda2c0b57c5482b40fc1f3b2ae7c13940c740f6b3459ae63faa11eb5fb267ad3fc0e81514e8bcd33f1852ebabccf9ed3ff2272897dec7b8bfb0fe054b01f4b13f436ed92d52a3d23f64315b763f08a5bf83d945350a2b9bbfcf0ee31e023bb1bfe98121fb5d8d903ffdd68c01c0fa74bfa5a1bca7693ca3bf8975dbb6facc5fbfcdbad5d5950c583f6f6218871d1b813fee052c3bb6902a400c1ad6175a623a40dbe9af1307580640b0551389c30cdcbfb1edc0903310cf3fee23dc904a7eea3f33e4912a792cbdbf1025f0a37363b7bfc623dd69da54d5bf4b089fb6d1f6873f3b3c1bb5568989bf5d0b8a880946aabffe5e860bb7a262bf556227ed9111823f22481d79fc63a53f2558977d7a89503f0d6e1cd1fabd51bfc5892af7a4df75bf144fd3ee6d3a2840341a76aba2843a40f1ddde68d0c8094084a0e94d49b8e7bf0d962f3cc86ab1bf9eb20a87a31ac9bfd50461f4f9f59bbf107eb360995aa7bf81c70de3a950b6bfc788202204979f3f83fe72524fb98f3ffbab180788cbb23fd941846427f57d3fcd0253593f0058bfe1ed94b15d5682bf05a9106fe05361bf6c24c8666f1bdebea72bb21b9715233f4ac96f0e33b9254022f00fd7a74f3a40607192f4eb6807400248c4ad2daddcbfc3ba32328340bdbf7a160ef4db2ba03f265cc65a4cb8c43fd528c867636b853f4dd94d84c8dcc23ffaafa7a407a3843fd00f2f14d5c8703fcbcff8fbd8c2853f7f708555a12c8abf2770a3fb431e59bfcdf6f08652027fbf0de18005611e563f6fce8d8904a6f4be7535dd59df1a26bfa3a31ee8bc0f2540afac47b7b2233a401b2b2efbf7e70b402082a92bc7a88b3ff7d8499b26d0b2bf351f9eca723adf3f30b478af8df6a13faa8529c9954b48bf523e8e346794a03fdd6b5192919ea3bf0b2f10aa0aed80bff334f90caf22abbfc8bf9a03e171073fcb7c0ea8e82e5cbf5651cf6a26c982bffe1eff534e784a3fb5fa5fdbaccd473f6462281a75f76b3fcbd3f953b1e12440db80af389fef3940d965eff2ef881040b6db29eb6e6ecbbf723ababcc034c5bfcca732a919f77f3f4b537fbf3540c0bf8355359aa610a2bf2d18abc062fbcdbfd8dfa5ad0d0f82bfb76918a44c03743f7f6d00fa3d5d413f4e2ac6c5c09d7f3f835a7e1a8338753f2b4ca8d947d1973f70cd56ff89144dbf296a0e5151284bbf0bbd8e502f2c6ebf50e14ca0d62f23405709bdae0a933940fb69094fef250c40d0b06385fd6ce4bfdb33996c2650c4bf4be62fdb279edebf0b586343a726b2bfdb8d73234c8ba83f2b2a5da1976e943f16a717c03b3c923f7ba07071075f8d3f38e20b726eb3a63f3a4d87cb185547bf198785ebba0e66bfa76802ac600688bfff6947b36db8313fa5ba113ac10731bf2241457743e35b3f6c627d750f7d204069ab96c1b4803940e4e2e351efff06409d868ecef2efe6bfcfff8d6bc885b63f9751968a5411c1bfafd1e4b68644a13f2bddc4fa6f69ab3faf0cf670ae52c13f896647bd73b0963f5ce0f5491bc08fbf20785c286407913f20f50524786b5e3f5f4a3d30f82375bf62a93fe3fe2e723fd3b2bbbc3c7d55bfb4fd48685856473f8ce276a59c125cbf9d23d1425a971c4018d12d020db53940cf093dbdd9ea0940a46cdd673386d8bfd6fe46349d029d3ffb77a6592647e23f07b19c92193bbc3f4274d01a9a07b9bf310f5aa195b8ca3f9cbaad4355b186bf120cfdaafcb69dbffc0364fad18587bfb6259e1b49b785bf9e8b652e434a5a3f5658dd929a3e88bf2fe2afc74730723faab874e381e9513ff36b1fae3c82543f767ef0bf71791b400612718d889f394073a1e0a0119e0f403df4c4c3b668ccbf4c0c1a632aefccbfc48138ccd9d6ec3fd8866cdf6363ae3f9dff1589ebc9c4bf1553ebd32566bf3fa903bd2a272387bf8295f0e412bc8abfded1026dff20a7bf7893a35e617b853f31feb309dbd77b3f7a60f5168d2278bf54b544cffbf274bfaf4617ea6d155c3f1a84ccb9db9d413f096d0bf029d31a40b75a6028ed413940eed22b18f380134056ca0d862ae7bfbf717a8ed81345e1bf685df2825cceef3f5842d6d45188a43f833d1bdb49f5c2bf4839ba0e7e18a1bf5fbc9a53fc0492bf65a130a3b6ec9c3fbc6ae8adec0db0bf329b9fadb4458cbf10d1d7c7a6988e3f17e44741a5596bbf363990a055da813f94b8e1546e466cbf3698ebffc5b65f3f8f3207f2ef6a1a4054c2f25f16a538408e606419b0f01640f48abef52fa0bbbf9b1ed30e50a3e6bf5f57f01d7b3ae83f344a9ed7029c84bff830c67488b190bf7b1901f55a57cbbf46a481f403a6813fca9ef7b97294ab3f5043f1f6fda8adbf49ba8606b1439c3f02d1a1e7e1d757bfb2d2437f38fc773f6734221296e188bf002d44c1dbe1eb3e33133ec48987833f68e781d59e0d1a4053fc0e80cb003840a96f37ad68e51840a6adaced07f6adbfb2e3273abc1ee3bf223a9ff11f37d03f502dde74e89dae3f9dc65edce391c03f3178fad9a2f9d0bf927f3370059f6f3f073804e656cfa83f7d027b1bd2cba93f2b828a6413d49ebf50c9f53f00cf56bf2331f2a87a30aa3fc3b2c113faa8853fb00330570c7a79bfa60bc3b1c1ac94bf4c8e54e99dfe19403aff4c23819637406c2a69efa82d1940435485fc4603763fda6a3b926207d0bf73fffa128c7a95bfb0b8874ecd5459bf8f9e4f82c074ca3feced55bba93192bf0410c2ad9ae88ebf27f0f202e98e8abf82ff0f7ca302b03f6686618a3e9d943ff66088abdead9fbf890a3d5dd1e9a6bf0399508d70ca7ebff02384c938df30bfbc5797a6f98d833f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666fe3f666666666666ee3f666666666666ee3f666666666666ee3f666666666666ee3f666666666666ee3f666666666666ee3f",
++  "source_sha": "b12c466d30232a8ac2fc81d3ca7383afcfdf9b0e28cafe0b92a984ef04bf4621",
++  "trig_degree": 64,
++  "uid": "e4.room-32-32-4.map.0.bay11.100",
++  "witness_dist_pm": [
++    83862008944,
++    83862008945
++  ]
++}
+--- /dev/null
++++ b/corner_proof11.py
+@@ -0,0 +1,110 @@
++"""Pure-Python audit of one *negative* claim in figure 17.
++
++No NumPy, geometry library, compiled code, cached robot object or solver imports.
++Run with an optional path to the upstream zip to check the map assertion too.
++"""
++import argparse
++import hashlib
++import json
++import math
++from fractions import Fraction as Q
++from pathlib import Path
++import struct
++import zipfile
++
++MAP_DIGEST="9da2e4c5ce03aa4e063b3a283ce874590b36cc4f31a297fe7ecb00d105abf288"
++MAP_ID="room-32-32-4.map"
++TRAJECTORY_DIGEST="b12c466d30232a8ac2fc81d3ca7383afcfdf9b0e28cafe0b92a984ef04bf4621"
++
++
++def require(ok, message):
++    if not ok:raise ValueError(message)
++
++
++def map_check(filename):
++    require(hashlib.sha256(filename.read_bytes()).hexdigest()==MAP_DIGEST,"wrong map archive")
++    with zipfile.ZipFile(filename) as z:
++        lines=z.read(MAP_ID).decode("ascii").splitlines()
++    require(lines[:4]==["type octile","height 32","width 32","map"],"format")
++    # 0-based row from bottom: 23. The row in the file increases downwards.
++    char=lines[4+31-23][7]
++    require(char not in ".GS","corner is not occupied under this protocol")
++    return char
++
++
++def de_casteljau(coeff,t,fraction):
++    """Convert power coefficients to Bernstein controls, with exact arithmetic."""
++    n=len(coeff)-1
++    a=[Q(c)*t**i for i,c in enumerate(coeff)]
++    level=[sum(Q(math.comb(j,i),math.comb(n,i))*a[i] for i in range(j+1))for j in range(n+1)]
++    while len(level)>1:
++        level=[(1-fraction)*x+fraction*y for x,y in zip(level,level[1:])]
++    return level[0]
++
++
++def orient(theta):
++    """Enclose the complex unit vector by a rational disk.
++
++    Taylor at one sixteenth angle has a remainder bounded in Euclidean
++    norm by |a|**21/21! since every derivative of exp(i*a) has norm one.
++    Four squarings propagate the radius with outward rounding.
++    """
++    a=theta/16
++    require(abs(a)<1,"unexpected angle")
++    p,q=Q(1),Q(0)
++    real,imag=p,q
++    for j in range(1,21):
++        p,q=-q*a/j,p*a/j
++        real+=p
++        imag+=q
++    eps=abs(a)**21/math.factorial(21)
++    base=10**32
++    for j in range(4):
++        real,imag=real*real-imag*imag,2*real*imag
++        real=Q(math.floor(real*base),base)
++        imag=Q(math.floor(imag*base),base)
++        eps=Q(math.ceil((2*eps+eps*eps)*base)+2,base)
++    return real,imag,eps
++
++
++def check(item):
++    require(item["corner"]==[7,24] and item["cell_rc"]==[23,7],"wrong location")
++    require(item["segment"]==12 and item["numerator"]==55 and item["denominator"]==64,"wrong time")
++    require(item["contour"]=="rect" and item["uid"]=="e4.room-32-32-4.map.0.bay11.100","wrong case")
++    c=bytes.fromhex(item["source_le_hex"])
++    require(hashlib.sha256(c).hexdigest()==TRAJECTORY_DIGEST==item["source_sha"],"source coefficients")
++    require(len(c)==15*19*8,"payload shape")
++    count=15
++    nums=struct.unpack("<"+"d"*(len(c)//8),c)
++    j=12
++    u=Q(55,64)
++    dt=Q(nums[-count+j])
++    row=nums[18*j:18*(j+1)]
++    x,y,theta=[de_casteljau(row[k::3],dt,u)for k in range(3)]
++    cs,sn,err=orient(theta)
++    left=7-x
++    top=24-y
++    gap=left*cs+top*sn-Q(.40)
++    offset=top*cs-left*sn
++    error=(abs(left)+abs(top))*err
++    require(abs(offset)+error<Q(.30),"corner not opposite front edge")
++    require(0<gap-error and gap+error<Q(9,100),"insufficient evidence")
++    for key,d in (("witness_dist_pm",gap),("lateral_pm",offset)):
++        lo,hi=item[key]
++        require(hi-lo==1 and Q(lo,10**12)<=d-error and d+error<=Q(hi,10**12),"inconsistent bound")
++    return float(gap*1000),float(error*1000)
++
++
++if __name__=="__main__":
++    cli=argparse.ArgumentParser(description=__doc__)
++    cli.add_argument("case",type=Path,nargs="?",default=Path(__file__).with_suffix(".json"))
++    cli.add_argument("--map",type=Path)
++    args=cli.parse_args()
++    if args.map:
++        print("Verified",MAP_ID,"occupied cell",repr(map_check(args.map)))
++    else:
++        print("Assuming an occupied corner at (7,24). Pass --map to check its source.")
++    mm,err=check(json.loads(args.case.read_text()))
++    print("A point of the rectangular footprint is %.12f mm from the corner (enclosure radius < %.3g mm)."
++          % (mm,2*err))
++    print("This trajectory violates 90 mm for the rectangle. No global infeasibility follows.")
+--- /dev/null
++++ b/notch11.py
+@@ -0,0 +1,158 @@
++"""Recover the full-polygon vs hull difference on an actual accepted motion.
++
++Use an exact binary64-as-rational calculation at one dyadic fraction of the
++segment for a negative certificate. A positive verdict still requires all
++continuous validators. No solution is proposed by this diagnostic.
++"""
++import math
++import hashlib
++from fractions import Fraction as Q
++
++import numpy as np
++import shapely as sh
++
++from even4 import bodies, jobs, read_map, root
++from protocol import OUT, partition, read, write, dump
++from rescale11 import plan
++from outer_int11 import witness
++
++UID = "e4.room-32-32-4.map.0.bay11.100"
++S = 12
++U = Q(55,64)
++ORIGIN = np.array([7,24])
++LABEL = "17_notch"
++
++
++def proof(c,t,body):
++    """A point in the closed occupied square is closer than 9/100 metre."""
++    # Verify that the vertical segment is material in the actual hull.
++    assert sh.Polygon(body).equals(sh.box(-.4,-.3,.4,.3))
++    assert c.shape[1:]==(6,3) and len(c)==len(t) and len(t)>S
++    at=U*Q(float(t[S]))
++    x,y,h=[sum(Q(float(z))*at**i for i,z in enumerate(column)) for column in c[S].T]
++    # Degree 64 Taylor polynomials at 0. Each next derivative is bounded by 1.
++    deg=64
++    sin=sum((-1)**(i//2)*h**i/math.factorial(i)for i in range(1,deg+1,2))
++    cos=sum((-1)**(i//2)*h**i/math.factorial(i)for i in range(0,deg+1,2))
++    bound=abs(h)**(deg+1)/math.factorial(deg+1)
++    dx,dy=Q(int(ORIGIN[0]))-x,Q(int(ORIGIN[1]))-y
++    err=bound*(abs(dx)+abs(dy))
++    forward=dx*cos+dy*sin-Q(float(body[:,0].max()))
++    lateral=-dx*sin+dy*cos
++    assert abs(lateral)+err<Q(.3)
++    assert 0<forward-err<forward+err<Q(9,100)
++    # Machine-readable decimal bounds in 1e-12 m, rounded out by integers.
++    r=10**12
++    def bounds(a):return [math.floor((a-err)*r),math.ceil((a+err)*r)]
++    return dict(local_time_s=float(at),elapsed_s=float(sum(map(Q,t[:S]))+at),
++                segment=S,numerator=U.numerator,denominator=U.denominator,
++                pose=list(map(float,(x,y,h))),corner=ORIGIN.tolist(),
++                trig_degree=deg,corner_projection_error_m=float(err),
++                witness_dist_pm=bounds(forward),lateral_pm=bounds(lateral),
++                contour="rect",cell_rc=[23,7])
++
++
++def extract():
++    bodies()
++    items=read(root/'tasks.csv')
++    meta=next(r for r in items if r['uid']==UID)
++    assert meta["front"]=="repair" and meta["name"]=="bay11"
++    info=read(OUT/'reference_even4.csv')
++    index={r["uid"]:r for r in info if r["method"]=="gate"}
++    source=index[UID]
++    assert source["success"]=="1" and not int(source["wrong"])
++    i=next(i for i,(m,r,_) in enumerate(jobs())if m['file']==meta["map"]and r==float(meta["resolution"]))
++    job=list(jobs())[i]
++    assert source["archive"]==f"accepted_{i}.npz"
++    g=read_map(job)[0]
++    assert g.r==1 and np.all(np.asarray(g.origin)==0) and g.a[23,7]
++    assert not g.discs and source['record']=="gate_"+meta['id']
++    from even4 import path
++    with np.load(str(path(job))+'.npz',allow_pickle=False)as raw:
++        sc=(meta["name"],*(raw[meta['id']+"_"+k]for k in "qtp"))
++    with np.load(OUT/'reference_even4'/source['archive'],allow_pickle=False)as z:
++        c,t=(z[source['record']+k]for k in ('_c','_t'))
++    assert c.dtype==t.dtype==np.float64
++    assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==source['coef_sha']
++    good=plan(g,sc,source,c,t,g.r)
++    bad=plan(g,('rect',*sc[1:]),source,c,t,g.r)
++    assert good['verified'] and not bad['verified'] and bad['replay']=='witness'
++    assert bad['transport_sha']==good['transport_sha']==source['coef_sha']
++    b=partition("rect")[0]
++    a=proof(c,t,b)
++    assert witness(g,b,np.array(a['pose']))==23*g.a.shape[1]+7
++    rect=index[UID.replace("bay11","rect")]
++    a.update(uid=UID,source_sha=source["coef_sha"],recess_pass=good['verified'],
++             full_lower_m=float(source['lower']),hull_replay=bad['replay'],
++             alternative_rect_success=int(rect['success']),alternative_rect_sha=rect['coef_sha'])
++    assert not a['alternative_rect_success'] or a['alternative_rect_sha']!=a['source_sha']
++    # A compact binary64 payload for a separate standard-library-only check.
++    a['source_le_hex']=(c.astype('<f8').tobytes()+t.astype('<f8').tobytes()).hex()
++    dump(OUT/'figures'/(LABEL+'.json'),a)
++    print({k:v for k,v in a.items() if k!="source_le_hex"},flush=True)
++    return g,c,t,a
++
++
++def traces(g,c,t,a):
++    y=np.arange(257)/256
++    p=(t[S]*y[:,None])**np.arange(6)@c[S]
++    assert np.allclose(p[220],a["pose"],rtol=0,atol=1.e-12)
++    d={n:1000*g.distances(partition(n)[0],p)for n in ("rect","bay11")}
++    time=t[:S].sum()+y*t[S]
++    l,h=np.array(a["witness_dist_pm"])*1.e-9
++    assert d["rect"][220]<=h+1.e-8 and d["bay11"].min()>=90
++    rows=[dict(fraction=f,seconds=time[i],x=x,y=y0,yaw=h0,rect=d['rect'][i],bay11=d['bay11'][i])
++          for i,(f,(x,y0,h0))in enumerate(zip(y,p))]
++    write(OUT/'figures'/(LABEL+'.csv'),rows)
++    return time,d
++
++
++def draw(g,c,t,a):
++    from draw11 import plt,Rectangle,Polygon,RUST,SEA,GOLD,FOG,MUTED,INK,title,finish
++    time,d=traces(g,c,t,a)
++    fig=plt.figure(figsize=(11,5.2))
++    title(fig,"MF11    /    geometry    17","Filling a recess changes the verdict on the same motion",
++          "Room 32–32–4   ·   even-4, task 0   ·   identical quintic coefficients and heading   ·   the marked corner belongs to a closed square")
++    grid=fig.add_gridspec(1,3,left=.056,right=.963,bottom=.22,top=.67,width_ratios=[1,1,1.31],wspace=.29)
++    x,y,h=a['pose']
++    M=np.array([[math.cos(h),-math.sin(h)],[math.sin(h),math.cos(h)]])
++    for j,(name,label,col)in enumerate([('bay11','A   Recess',SEA),('rect','B   Convex hull',RUST)]):
++        ax=fig.add_subplot(grid[j])
++        pts=1000*(partition(name)[0]@M.T+np.array([x,y])-ORIGIN)
++        body=sh.Polygon(pts)
++        obs=sh.box(0,-1000,1000,0)
++        gap=np.asarray(sh.shortest_line(body,obs).coords)
++        assert abs(np.linalg.norm(gap[0]-gap[1])-d[name][220])<1.e-8
++        ax.add_patch(Polygon(pts,closed=True,color=col,alpha=.18,lw=0))
++        ax.plot(*np.vstack([pts,pts[0]]).T,color=col,lw=1.9)
++        ax.add_patch(Rectangle((0,-1000),1000,1000,color=INK,alpha=.77))
++        buf=obs.buffer(90,quad_segs=64)
++        ax.plot(*buf.exterior.xy,'--',c=MUTED,lw=1.1)
++        ax.plot(*gap.T,c=col,lw=2.2,marker='o',markersize=4.5)
++        ax.scatter([0],[0],s=16,color=INK,zorder=4)
++        ax.set_xlim(-340,120);ax.set_ylim(-211,249);ax.set_aspect('equal')
++        ax.set_xticks([-300,-200,-100,0,100]);ax.set_yticks([-200,-100,0,100,200])
++        ax.set_title(label + f"   ·   {d[name][220]:.2f} mm",color=col,loc="left")
++        ax.set_xlabel("Offset from corner (mm)")
++        ax.grid(color=FOG,lw=.6)
++    ax=fig.add_subplot(grid[2])
++    ax.axhspan(78,90,color=RUST,alpha=.07,lw=0.)
++    ax.axhline(90,color=MUTED,linestyle='--')
++    ax.text(20.386,90.7,"90 mm",color=MUTED,fontsize=8)
++    ax.axvline(time[220],color=INK,lw=1,linestyle=':')
++    for key,color,label in [('bay11',SEA,"Recess"),('rect',RUST,"Hull")]:
++        ax.plot(time,d[key],lw=1.9,c=color,label=label)
++        ax.scatter(time[220],d[key][220],color=color,s=21,zorder=4)
++    ax.grid(color=FOG,lw=.6)
++    ax.set_title("C   Clearance near the corner",loc="left")
++    ax.set_xlabel("Time from start of window (s)")
++    ax.set_ylabel("Clearance (mm)")
++    ax.set_xlim(20.38,time.max())
++    ax.set_ylim(80,124)
++    ax.legend(loc="upper center",ncol=2,frameon=False)
++    fig.text(.056,.07,"A–B   The dashed contour lies 90 mm from the occupied square.     C   Markers show the same pose at 20.7664 s.",color=MUTED)
++    fig.text(.056,.025,"The curves are illustrative. An interval cover verifies the recess trajectory. The hull violation follows from a single rational time evaluation.",color=MUTED,fontsize=8)
++    finish(fig,LABEL)
++
++
++if __name__=="__main__":draw(*extract())

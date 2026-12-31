@@ -1,0 +1,513 @@
+--- /dev/null
++++ b/compare_ref11.py
+@@ -0,0 +1,59 @@
++"""Check the separately regenerated study and report clock-sensitive differences."""
++import json,sys,os
++from pathlib import Path
++from compare_release11 import same_design,manifests
++from replica11 import table,verify
++import repeat11 as rep
++from reference_report11 import TAGS
++from protocol import OUT,sha,write,dump,atomic
++
++
++def compare(w):
++    if not w.is_dir()or w.is_relative_to(OUT.resolve()):
++        raise ValueError('supply a separate reproduction folder')
++    root=OUT/'replication'/'references'
++    root.mkdir(parents=True,exist_ok=True)
++    rep.root=root
++    verify(OUT,w,Path(os.getenv('MF11_MODEL','models/mf11')),root/'inputs.csv')
++    tags=sorted(TAGS+['uniform_boxes'])
++    if not set(tags)<=manifests(w):raise ValueError(('missing',set(tags)-manifests(w)))
++    labels=[]
++    for path in ['maps2/maps.csv','maps2/tasks.csv','junction/tasks.csv','junction3/tasks.csv','even4/tasks.csv']:
++        left,right=OUT/path,w/path
++        if table(left)!=table(right):raise ValueError(('inconsistent task manifests',path))
++        labels.append(dict(file=path,size=len(table(left)),primary=sha(left),replica=sha(right)))
++    write(root/'design.csv',labels)
++    agreements=[same_design(OUT,w,k) for k in tags]
++    if not all(agreements):raise ValueError('a missing paired protocol')
++    write(root/'agreements.csv',agreements)
++    rep.check(w,tags)
++    # The nondev rows are a subset of original and must not count twice.
++    rep.check(w,['reference_nondev'],'nondev')
++    rows=table(root/'paired.csv')
++    binary=[]
++    for f in sorted(w.glob('*.so')):
++        if not (OUT/f.name).exists():continue
++        left,right=rep.text_section(OUT/f.name),rep.text_section(f)
++        binary.append(dict(file=f.name,primary=left,replica=right,identical=int(left==right)))
++    write(root/'binary.csv',binary)
++    record=json.loads((w/'execution.json').read_text())
++    times=[p for p in (w/'done').iterdir()if p.is_file()]
++    write(root/'stages.csv',[dict(stage=p.name,done=p.read_text().strip())for p in sorted(times)])
++    for source in (w/'logs'/'commands.txt',w/'execution.json',w/'tables'/'reference_checks.json',
++                   w/'tables'/'reference_checks.csv',w/'dependencies'/'references.sha256'):
++        atomic(root/source.name,source.read_bytes())
++    for k in tags:
++        for label in ['map_signs','summary','scale_shape','by_design']:
++            p=w/'tables'/k/(label+'.csv')
++            if p.exists():atomic(root/k/p.name,p.read_bytes())
++    summary=dict(cpu=record['cpu_pin'],source=record['digest'],base=record['commit'],done=len(times),
++                  procedures=len(agreements),rows=len(rows),native=len(binary),
++                  same_native=sum(x['identical'] for x in binary))
++    for k in ['n','both','gain','loss','timeout','other','comparable','identical']:
++        summary[k]=sum(int(row[k]) for row in rows)
++    assert summary['timeout']+summary['other']==summary['gain']+summary['loss']
++    dump(root/'replica.json',summary)
++    print(summary,flush=True)
++
++
++if __name__=='__main__':compare(Path(sys.argv[1]).resolve(strict=True))
+--- a/compare_release11.py
++++ b/compare_release11.py
+@@ -43,7 +43,7 @@
+ def manifests(base):
+     return {p.stem for p in (base/'dyadic_axial').glob('*.csv')}
+ 
+-def campaign(w):
++def campaign(w, frozen_v5=False):
+     w=w.resolve(strict=True)
+     if OUT.resolve()==w or w.is_relative_to(OUT.resolve()):
+         raise ValueError('refusing to compare within the same results tree')
+@@ -55,9 +55,16 @@
+     write(root/'design.csv',records)
+     if not all(x['same_records'] for x in records):
+         raise RuntimeError('see design.csv for divergent tasks, evidence or labels')
+-    if manifests(OUT)!=manifests(w):
+-        raise RuntimeError(('different coverage of integer audits',manifests(OUT)^manifests(w)))
+-    tags=sorted(manifests(OUT))
++    expected=manifests(OUT)
++    if frozen_v5:
++        # Frozen 11.97 job predates the optional seven-tag reference campaign.
++        from reference_report11 import TAGS
++        if not set(TAGS)<=expected or len(expected)!=119:
++            raise ValueError('wrong original run for the 11.97 check')
++        expected-=set(TAGS)
++    if expected!=manifests(w):
++        raise RuntimeError(('different coverage of integer audits',expected^manifests(w)))
++    tags=sorted(expected)
+     paired=[s for tag in tags if (s:=same_design(OUT,w,tag))]
+     write(root/'agreements.csv',paired)
+     keys=tags+['historic_6100','eval_independent','eval_shapes','eval_test','eval_confirm','extra_confirm',
+@@ -83,4 +90,5 @@
+     print(summary,flush=True)
+ 
+ if __name__=='__main__':
+-    campaign(Path(sys.argv[1]))
++    if sys.argv[2:] not in ([],['--v5']):raise ValueError('optional argument: --v5')
++    campaign(Path(sys.argv[1]),bool(sys.argv[2:]))
+--- /dev/null
++++ b/controlled11.json
+@@ -0,0 +1,10 @@
++{
++ "version":"11.101",
++ "hypothesis":"If local geometric search supplies the improvement, substituting STOMP or L-BFGS for fixed-support exchange but retaining the same screen and reconstruction can preserve most strict coverage. Reuse no previous answer and charge every call on one clock.",
++ "arms":["base","wide","draw","refine_base","refine_wide","refine_draw","gate"],
++ "seed":120101,
++ "budget_ms":35,
++ "contrasts":[["refine_base","base"],["refine_wide","wide"],["refine_draw","draw"],["refine_base","refine_wide"],["refine_base","refine_draw"],["gate","refine_base"],["gate","refine_wide"],["gate","refine_draw"]],
++ "controls":"First three arms use only the same fixed support. Refine variants also apply an optimistic corridor screen and allow identical reconstruction. Gate retains the original bridge rule and posture support changes. All methods use the same integer, GEOS, chord hull, dynamics, outer timer and archival veto.",
++ "scope":"Use the diagnostic split for implementation verification, the original population for regression and the even-4 crossover for endpoint transfer. Do not claim a full route or original STOMP capability."
++}
+--- /dev/null
++++ b/controlled11.py
+@@ -0,0 +1,115 @@
++"""Cross over proposal source and the same fixed-duration fallback machinery."""
++from functools import partial
++import json,sys
++from pathlib import Path
++import numpy as np
++from protocol import OUT,read,write,group
++from reference11 import SPEC,search,startup,execute,reference_backend,recheck,paired11,report
++from fused11 import Fused
++from integer11 import window
++from door11 import screen
++from exchange11 import plan,cfg,now,ms
++
++DESIGN=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def baseline(g,sc,config):
++    return plan(g,sc,cfg('fast_base',cap=config.cap))
++
++class Exchange(Fused):
++    fixed_support_proposal=staticmethod(baseline)
++class Gradient(Fused):
++    fixed_support_proposal=staticmethod(partial(search,method='wide',seed=SPEC['draw_seeds'][0]))
++class Samples(Fused):
++    fixed_support_proposal=staticmethod(partial(search,method='draw',seed=SPEC['draw_seeds'][0]))
++class Default(Fused):
++    pass
++
++PROVIDERS={'refine_base':Exchange,'refine_wide':Gradient,'refine_draw':Samples,'refine_bridge':Default}
++
++def backend(g,sc,name,k,cap):
++    if k not in PROVIDERS:return reference_backend(g,sc,name,k,cap)
++    start=now()
++    bad=screen(g,sc)[0]
++    dt=ms(start)
++    if bad or dt>=cap:
++        r,p=dict(success=0,reason='gate_cut' if bad else 'timeout',wrong=0,queries=0,steps=0,audit_ms=0.),None
++    else:
++        r,p=window(g,sc,name,'axial',cap-dt,review=PROVIDERS[k])
++    elapsed=ms(start)
++    r.update(ms=elapsed,over=max(0.,elapsed-cap),pre_ms=dt)
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def measure(g,sc,name,k,cap):
++    return execute(g,sc,name,k,cap,backend=backend,verification='chords')
++
++def trial(split):
++    tag='controlled_'+split
++    people=DESIGN['arms']
++    startup(people)
++    decl=dict(plan=DESIGN,settings=SPEC)
++    if split=='even4':
++        from even4 import root,design
++        decl['scale_design']=design
++        n=sum(r['front']=='repair'for r in read(root/'tasks.csv'))
++    else:n=None
++    paired11.compare(tag,split,False,people,DESIGN['budget_ms'],DESIGN['seed'],measure,recheck,
++             stamp=decl,population=n)
++    report(tag,DESIGN['contrasts'])
++    checks=[]
++    for (uid,),rows in group(read(OUT/(tag+'.csv')),'uid').items():
++        methods={w['method']:w for w in rows}
++        for k in ('wide','base','draw'):
++            before=methods[k];after=methods['refine_'+k]
++            stage=after['reason'] if not after.get('initial')else after['initial']
++            b,a=int(before['success']),int(after['success'])
++            common=a*b
++            retry=int(after.get('repair_front')or 0)
++            same=int(common and after['coef_sha']==before['coef_sha'])
++            if common and not retry:assert same,(uid,k,after['reason'],stage)
++            checks.append(dict(uid=uid,method=k,dataset=before['dataset'],name=before['name'],map=before['map'],
++                  fixed=b,reconstructed=a,retry=retry,common=common,same=same,improved=int(a>b),
++                  lost=int(b>a),before=before['reason'],first=stage,after=after['reason']))
++    write(OUT/'tables'/tag/'first.csv',checks)
++    for (k,),rows in sorted(group(checks,'method').items()):
++        print(tag,k,len(rows),{key:sum(r[key] for r in rows)for key in
++                  ('fixed','reconstructed','common','same','retry','improved','lost')},flush=True)
++
++def test():
++    from clock11 import dataset
++    startup([])
++    records=[]
++    for i,g,items in dataset('dev'):
++        for meta,sc in items:
++            if sc is None:continue
++            def get(k):
++                r,p=measure(g,sc,meta['name'],k,3000.)
++                assert int(p is not None)==r['success']
++                if p is not None:
++                    recheck(g,sc,meta['name'],k,r,p)
++                    assert r['success'] and r['integer_code']==1 and r['veto_code']=='ok'
++                return r,p
++            a,pa=get('gate')
++            b,pb=get('refine_bridge')
++            assert a['reason']==b['reason']
++            if pa is not None:assert np.array_equal(pa.coefficients,pb.coefficients)
++            record=dict(uid=meta['uid'],reason=b['reason'])
++            for k in ('base','wide','draw'):
++                z,p=get(k)
++                w,t=get('refine_'+k)
++                record[k]=w['reason']
++                record[k+'_refit']=int(w.get('repair_front')or 0)
++                if p is not None:
++                    assert t is not None and np.array_equal(p.coefficients,t.coefficients)
++                r,plan0=measure(g,sc,meta['name'],'refine_'+k,1.e-8)
++                assert plan0 is None and r['reason']=='timeout'
++            records.append(record)
++        if len(records)>=18 and sum(r['wide_refit'] for r in records)>0:break
++    assert any(r['wide_refit']for r in records)
++    write(OUT/'controlled_tests.csv',records)
++    print('provider crossed checks',len(records),flush=True)
++if __name__=='__main__':
++    for split in sys.argv[1:]:
++        if split=='test':test()
++        elif split in ('dev','even4','original'):trial(split)
++        else:raise ValueError(split)
+--- a/late11.sh
++++ b/late11.sh
+@@ -102,3 +102,32 @@
+  pinned verify_book "$F/verify_book11.py"
+  pinned targets "$F/targets11.py"
+ }
++# Isolated study. A compiler, upstream archive and libconsole_bridge are
++# required only for this branch. The full workflow does not download STOMP.
++stage_references(){
++ run_one build_reference bash "$F/build_reference.sh"
++ build_latest
++ run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
++ pinned junction_inputs "$F/junction11.py" freeze
++ pinned third_inputs "$F/transferturn11.py" freeze
++ pinned fourth_inputs "$F/even4.py"
++ pinned uniform_broadphase "$F/boxtiming11.py" run report
++ pinned hull_stalls "$F/stall11.py" measured
++ pinned hull_construction "$F/chord11.py" run report
++ pinned reference_test "$F/reference11.py" test
++ pinned reference_dev "$F/reference11.py" dev
++ pinned provider_checks "$F/controlled11.py" test
++ pinned reference_original "$F/reftrial11.py" original
++ pinned reference_even4 "$F/reftrial11.py" even4
++ pinned controlled "$F/controlled11.py" dev even4 original
++ certify_file_groups axial \
++  'original uniform_boxes uniform_chords reference_original controlled_original' \
++  'dev reference_dev controlled_dev' \
++  'even4 reference_even4 controlled_even4'
++ pinned supplemental_audit "$F/dyadic11.py" summary
++ pinned reference_report "$F/reference_report11.py"
++ if [[ -f "$O/done/verify_book" ]];then
++  pinned extended_book "$F/verify_book11.py"
++  pinned extended_targets "$F/targets11.py"
++ fi
++}
+--- a/lift11.py
++++ b/lift11.py
+@@ -52,7 +52,15 @@
+  name,q,t0,o=sc
+  a=collections.Counter()
+  policy=variant if callable(variant) else None
+- r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy)
++ # Optional controlled comparator. It only replaces the first trajectory
++ # generator. The corridor, time law, fallback attempts and all vetoes stay.
++ fixed=getattr(type(g),'fixed_support_proposal',None)
++ if fixed is None:
++  r,c=plan(g,sc,config,solution=out,correction=model('walls',a),decide=policy)
++ else:
++  if policy is not None:raise ValueError('no scheduling in the fixed-support comparison')
++  r,c=fixed(g,sc,config)
++  if c is not None:out.update(coefficients=c,durations=t0)
+  first=r['reason']
+  r.update(initial=first,repair_front=0,front_ms=0.,found=0,expanded=0,graph_edges=0,stop_count=0)
+  if first in ('endpoint','timeout') or c is not None:
+--- /dev/null
++++ b/noncontradiction11.py
+@@ -0,0 +1,58 @@
++"""Cross-check every physically identified MF10 publication against its certificate.
++Positive paths exclude putative negative certificates only for the same query.
++We never attribute an entire route to a certificate for its first repaired window.
++"""
++from collections import Counter
++import csv,json,sys
++from pathlib import Path
++
++
++def rows(p):
++    with p.open(newline='')as f:
++        yield from csv.DictReader(f)
++
++
++def scope(base,name):
++    config=base/name/'paired.json'
++    if config.exists():
++        c=json.loads(config.read_text())
++        if c['split'] in ('original','dev'):
++            return 'route' if c['route'] else 'window'
++        return
++    if name in {'dual_full','dual_pilot'}:return 'window'
++    prefix,_,suffix=name.rpartition('_')
++    if suffix in ('dev','original'):
++        if prefix in ('joint','allroute'):return 'route'
++        if prefix in ('clock','cert','parity'):return 'window'
++        if name!='raster_dev':raise ValueError(('label unknown',name))
++
++
++def coherence(base,dest):
++    labels={'window':{r['uid']:r['outcome']=='feasible' for r in rows(base/'closure.csv')},
++            'route':{r['uid']:r['certificate']=='verified' for r in rows(base/'bracket_audit.csv')}}
++    if [(len(v),sum(v.values())) for v in labels.values()]!=[(3050,2645),(3295,3123)]:
++        raise ValueError('reference populations')
++    report=[]
++    seen={k:set()for k in labels}
++    for p in sorted((base/'dyadic_axial').glob('*.csv')):
++        key=scope(base,p.stem)
++        if not key:continue
++        unique=set()
++        n=0
++        for r in rows(p):
++            u=r['uid']
++            if not labels[key].get(u):raise ValueError((p.stem,key,u))
++            unique.add(u)
++            n+=1
++        report.append((p.stem,key,n,len(unique)))
++        seen[key].update(unique)
++    if not report:raise ValueError('no claims checked')
++    dest.parent.mkdir(exist_ok=True,parents=True)
++    with dest.open('w',newline='')as f:
++        w=csv.writer(f)
++        w.writerow(['group','scope','rows','distinct_uid'])
++        w.writerows(report)
++    print(Counter(x[1]for x in report),sum(x[2]for x in report),{k:len(v)for k,v in seen.items()})
++
++
++if __name__=='__main__':coherence(Path(sys.argv[1]),Path(sys.argv[2]))
+--- a/pack11.py
++++ b/pack11.py
+@@ -44,6 +44,7 @@
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+     for key in ("oneclock_original","uniform_original","uniform_boxes","uniform_chords","historic_6100","maps2_window_fresh","maps2_route_fresh","wave_original","junction_window","junction_capacity","junction_boxes","junction_fresh",
++                "reference_original","reference_nondev","controlled_original","reference_even4","controlled_even4","reference_dev","controlled_dev",
+                 "parity_original","common_original","eval_independent","eval_shapes",
+                 "cross_original","risk_holdout","risk_transfer","risk_challenge","risk_original",
+                 "resource_k4","resource_k8","resource_k16","resource_q300","resource_q1000","resource_timed"):
+@@ -57,7 +58,7 @@
+     files=list(o.glob("*.csv"))+list(o.glob("*/paired.json"))
+     for folder in ("tables","replication","dyadic_axial","dyadic","profile","logs"):
+         files.extend((o/folder).rglob("*.*"))
+-    for folder in ("maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","sealed","solids","city","transfer","risk_data","late","progress",
++    for folder in ("maps2","maps2_late","junction","junction3","junction_boxes","junction_fresh","even4","sealed","solids","city","transfer","risk_data","late","progress",
+                    "band_data","detours","quality","confirm_inputs","bracket_inputs","cones"):
+         files.extend((o/folder).glob("*.*"))
+     if (o/"models").exists():
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -133,5 +133,6 @@
+  report) stage_report;;
+  math) stage_math;;
+  late) stage_latest;;
++ references) stage_data;stage_train;stage_references;;
+  full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;stage_math;stage_latest;;
+ esac
+--- /dev/null
++++ b/reference_report11.py
+@@ -0,0 +1,103 @@
++"""Reconcile all supplemental trajectories and measure paired shape/scale effects."""
++from collections import Counter
++from pathlib import Path
++import hashlib,json,sys
++import numpy as np
++from protocol import OUT,read,write,dump,sha,group
++from verify_book11 import audit_tag
++from inference11 import exact_sign
++
++TAGS=['uniform_chords']+[f'{a}_{s}' for a in ['reference','controlled'] for s in ('dev','original','even4')]
++def constant(setup):
++    if len(set(setup))!=1:raise ValueError('inconsistent metadata')
++    return setup[0]
++
++def interval(mask,values,seed):
++    # Pairwise differences within each endpoint pair, whole bitmap clusters.
++    keys,idx=np.unique(mask,return_inverse=True)
++    sizes=np.bincount(idx)
++    totals=np.bincount(idx,weights=values)
++    rng=np.random.default_rng(seed)
++    draw=rng.integers(0,len(keys),size=(10000,len(keys)))
++    relative=totals[draw].sum(1)/sizes[draw].sum(1)
++    lo,hi=np.percentile(relative,[2.5,97.5])
++    return dict(clusters=len(keys),gain=values.mean(),gain_lo=lo,gain_hi=hi,cluster_p=exact_sign(totals),
++               win=int(np.sum(values>0)),loss=int(np.sum(values<0)),n=len(values))
++
++def manifest():
++    from even4 import asset,root
++    assert asset()==json.loads((root/'lock.json').read_text())
++    tasks=read(root/'tasks.csv')
++    fields=[]
++    for (size,name),rows in sorted(group(tasks,'resolution','name').items()):
++        part=Counter(x['front']for x in rows)
++        fields.append(dict(resolution=size,name=name,n=len(rows),**part))
++    write(OUT/'tables'/'even4_front.csv',fields)
++    return tasks
++
++def paired(tag,tasks):
++    eligible=[x for x in tasks if x['front']=='repair']
++    states=group(tasks,'map','src','dst')
++    comparisons=[]
++    status=[]
++    bytask=[]
++    for (method,),rows in sorted(group(read(OUT/(tag+'.csv')),'method').items()):
++        index={x['uid']:x for x in rows}
++        assert len(index)==len(rows)==len(eligible)and set(index)=={q['uid']for q in eligible}
++        for (size,name),vals in sorted(group(eligible,'resolution','name').items()):
++            d=[index[v['uid']]for v in vals]
++            x=[float(v['ms'])for v in d]
++            status.append(dict(method=method,resolution=size,name=name,n=len(d),
++                           ok=sum(int(v['success'])for v in d),ms=np.mean(x),p95=np.percentile(x,95),
++                           late=sum(v['reason']=='timeout'for v in d)))
++        effects=group_effects(states,index)
++        for effect,values in effects.items():
++            if not values:continue
++            u=np.array([v['diff']for v in values])
++            fr=interval([v['map']for v in values],u,120100)
++            comparisons.append(dict(method=method,effect=effect,**fr))
++            bytask.extend(dict(method=method,effect=effect,**v)for v in values)
++    prior=0.
++    for i,v in enumerate(sorted(comparisons,key=lambda r:r['cluster_p'])):
++        prior=max(prior,v['cluster_p']*(len(comparisons)-i))
++        v['cluster_holm']=min(1.,prior)
++    root=OUT/'tables'/tag
++    write(root/'by_design.csv',status)
++    write(root/'matched_inputs.csv',bytask)
++    write(root/'scale_shape.csv',comparisons)
++
++def group_effects(states,index):
++    from collections import defaultdict
++    effects=defaultdict(list)
++    for (map_name,src,dst),cases in states.items():
++        pack={(v['resolution'],v['name']):v for v in cases}
++        assert len(cases)==len(pack)==4
++        def row(k,a,b):
++            if a['uid']not in index or b['uid']not in index:return
++            x,y=index[a['uid']],index[b['uid']]
++            diff=int(x['success'])-int(y['success'])
++            same_block=all(a[key]==b[key]for key in ('block','changed','segments'))
++            w=dict(map=map_name,candidate=a['uid'],ref=b['uid'],diff=diff,same_block=int(same_block))
++            effects[k].append(w)
++            if same_block:effects[k+'_block'].append(w)
++        for scale in ('1.0','0.8'):row('bay_minus_rect_'+scale,pack[scale,'bay11'],pack[scale,'rect'])
++        for name in ('rect','bay11'):row('small_minus_large_'+name,pack['0.8',name],pack['1.0',name])
++    return effects
++
++def verify():
++    tasks=manifest()
++    for tag in ('reference_even4','controlled_even4'):paired(tag,tasks)
++    keys=set()
++    values=[]
++    for tag in TAGS:
++        value=audit_tag(tag,keys,sha(OUT/'axial11.so'))
++        print(tag,value['rows'],value['archived'],value['rejections_flagged'],flush=True)
++        values.append(value)
++    summary=dict(rows=sum(x['rows']for x in values),accepted=sum(x['archived']for x in values),
++          flagged_rejections=sum(x['rejections_flagged']for x in values),distinct=len(keys),
++          commands=sha(OUT/'logs'/'commands.txt') if (OUT/'logs'/'commands.txt').is_file()else None)
++    write(OUT/'tables'/'reference_checks.csv',values)
++    dump(OUT/'tables'/'reference_checks.json',summary)
++    print(summary)
++
++if __name__=='__main__':verify()
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full) ;;
+-  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|math|late|api|full|references) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report math late api full references" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')
+@@ -157,6 +157,8 @@
+                 rejected_flags=sum(s['rejections_flagged']for s in rows),
+                 distinct_grid_body_trajectory=len(unique),axial11=sig,classification=labels)
+     if complete:
++        from noncontradiction11 import coherence
++        coherence(OUT,OUT/'tables'/'no_contradiction.csv')
+         write(OUT/'tables'/'book.csv',rows)
+         dump(OUT/'tables'/'book.json',report)
+     print(report,flush=True)

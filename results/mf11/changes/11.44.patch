@@ -1,0 +1,376 @@
+--- a/atlas11.py
++++ b/atlas11.py
+@@ -33,11 +33,13 @@
+  return result
+ 
+ class Atlas:
+- def __init__(self,name,f,k,r=1.):
++ def __init__(self,name,f,k,r=1.,*,origin_marker=False):
+   self.name=name;self.f=f;self.k=k;self.r=r
+   body=partition(name)[0]
+   marker=np.array({'U':[0.,-.12],'hook':[0.,-.10]}.get(name,[0.,0.]))
+-  if not sh.Polygon(body).contains(sh.Point(marker)):raise ValueError('need interior point')
++  if origin_marker:
++   marker=np.zeros(2)
++  elif not sh.Polygon(body).contains(sh.Point(marker)):raise ValueError('need interior point')
+   self.marker=marker
+   R=np.linalg.norm(body-marker,axis=1).max()
+   self.pad=np.sqrt(.5)*r/f+2*R*np.sin(np.pi/(2*k))+1.e-7
+@@ -48,7 +50,12 @@
+   g=Grid(p,r).setup()
+   s=Solid(body-marker,g,gate=1)
+   rng=np.random.default_rng(112900)
+-  for bit,(i,j) in enumerate(NEAR):
++  # A reference point need not belong to the body if we can separately
++  # exclude *every* marker pose inside a closed occupied tile. Re-evaluate
++  # all possible intra-tile locations, including the full orientation range.
++  work=NEAR+([(0,0)] if origin_marker else [])
++  self.self_upper=0.
++  for bit,(i,j) in enumerate(work):
+    for z in range(0,k,32):
+     zz=min(k-z,32)
+     y,x,a=np.indices((f,f,zz))
+@@ -57,6 +64,10 @@
+     chk=rng.integers(len(D),size=12)
+     err=abs(g.distances(body-marker,q[chk]).clip(max=.2)-D[chk]).max()
+     assert err<1.e-9,err
++    if (i,j)==(0,0):
++     self.self_upper=max(self.self_upper,D.max()+self.pad)
++     if self.self_upper>=SAFE:raise ValueError('reference body may enter the central tile')
++     continue
+     self.masks[:,:,z:z+zz]|=((D.reshape(f,f,zz)+self.pad)<SAFE).astype(np.uint8)<<bit
+  def pattern(self,i):
+   i=int(i)
+--- /dev/null
++++ b/center11.py
+@@ -0,0 +1,27 @@
++"""Use an interior-excluded reference point to tighten translation bounds for U."""
++from kin_bound11 import *
++def study(f=48,k=256,degree=12):
++    pin()
++    selected={r['uid']for r in read(OUT/'within_summary.csv')if r['original']=='0' and r['name']=='U'}
++    a=Atlas('U',f,k,origin_marker=True)
++    print(f,k,a.self_upper,flush=True)
++    candidates=[];bank={}
++    for j in old.spec():
++        if not any(u.startswith(f'{j[0]}.{j[1]}.')for u in selected):continue
++        g,t=load(j)
++        for m,sc in t:
++            uid=key(m)
++            if uid not in selected:continue
++            ep=sc[1][[0,-1]]
++            T=sc[2].sum()
++            tic=time.perf_counter()
++            v,n,e=relaxed(a,g,ep,T,degree,bank)
++            high=T*1.250003
++            d=dict(uid=uid,f=f,k=k,parts=degree,lower=v,upper=high,incompatible=int(v>high+.001),central=a.self_upper,nodes=n,arcs=e,elapsed=time.perf_counter()-tic)
++            print(d,flush=True)
++            candidates.append(d)
++    assert len(candidates)==len(selected)
++    ok={r['uid']for r in read(OUT/'overlap.csv') if r['status']=='proved'}
++    assert not {r['uid'] for r in candidates if r['incompatible']}&ok
++    write(OUT/f'origin_{f}_{k}_{degree}.csv',candidates)
++if __name__=='__main__':study(*map(int,sys.argv[1:]))
+--- a/kin_bound11.py
++++ b/kin_bound11.py
+@@ -62,7 +62,7 @@
+     np.minimum.at(b,out,lo);np.maximum.at(c,out,hi)
+     return [(a,z,p) for (a,z,_),p in zip(groups,np.column_stack([b,c]))]
+ 
+-def relaxed(A,g,ep,T,degree,cache,directed=True):
++def relaxed(A,g,ep,T,degree,cache,directed=True,trace=None):
+     assert g.r==1. and not g.discs and np.all(g.origin==0)
+     # The allowance includes the numerical gate for the 65-node speed test.
+     vmax=1.25*(1+1e-6)+1.e-6
+@@ -91,7 +91,7 @@
+     # handling: duplicate directed edges must be minimized, never summed.
+     z=np.array(boxes)
+     if directed:
+-        return directed_length(z,components)
++        return directed_length(z,components,trace)
+     starts=[];ends=[];weights=[]
+     for q in components.values():
+         if len(q)<2:continue
+@@ -109,7 +109,7 @@
+     length=dijkstra(graph,indices=0,directed=False)[1]
+     return float(length),len(z),len(w)
+ 
+-def directed_length(z,components):
++def directed_length(z,components,trace=None):
+     # A real route induces a walk through the cell components. Erase
+     # loops between visits to the same component. Each remaining pair
+     # of crossings costs at least the Euclidean distance between its
+@@ -140,7 +140,14 @@
+     x,y,v=map(np.concatenate,(a,b,w))
+     graph=csr_matrix((v,(x,y)),shape=(2*count,2*count))
+     assert graph.nnz==len(v)
+-    return dijkstra(graph,indices=0,directed=True)[1+count],2*count,len(v)
++    dist,pred=dijkstra(graph,indices=0,directed=True,return_predecessors=True)
++    if trace is not None and np.isfinite(dist[1+count]):
++        i=1+count
++        while i>=0:
++            trace.append(z[i%count])
++            i=pred[i]
++        trace.reverse()
++    return dist[1+count],2*count,len(v)
+ 
+ def main(f=24,k=128,directed=1):
+     q=quadrature()
+--- /dev/null
++++ b/overlap11.py
+@@ -0,0 +1,138 @@
++"""Which duration failures actually require stops? Offline experiment only.
++
++Overlap adjacent rest-to-rest ramps. In each interval combine at most two
++cubic polynomials. Each corner has separate slack. Overlapping can leave the
++old swept area, so certify anew before counting *any* success.
++"""
++from ramp11 import *
++from lift11 import BINOM
++
++def rise(t):
++    # Seven phases with cruise, six without (beta strictly inside (0,1)).
++    assert len(t) in (6,7)
++    return t[:3].sum()
++
++def sum_profiles(p,arcs,offsets):
++    # Origin of each time law is the preceding position, not the global origin.
++    stamps=[0.]
++    boundaries=[]
++    for i,(_,t) in enumerate(arcs):
++        end=stamps[-1]+np.cumsum(t)
++        boundaries.append(np.r_[stamps[-1],end])
++        if i<len(arcs)-1:
++            stamps.append(end[-1]-offsets[i])
++    vec=np.sort(np.concatenate(boundaries))
++    v=vec[np.r_[True,np.diff(vec)>1e-9]]
++    if abs(v[-1]-vec[-1])>0:v[-1]=vec[-1]
++    w=v[:-1];t=np.diff(v)
++    C=np.zeros((len(t),6,3))
++    C[:,0]=p[0]
++    for i,((c,dt),a) in enumerate(zip(arcs,boundaries)):
++        z=np.searchsorted(a,w+t/2.,side='right')-1
++        C[z>=len(dt),0]+=p[i+1]-p[i]
++        keep=(z>=0)&(z<len(dt))
++        j=z[keep];d=w[keep]-a[j]
++        shift=d[:,None,None]**np.maximum(0,np.arange(6)[None,:]-np.arange(6)[:,None])
++        C[keep]+=(BINOM*shift)@c[j]
++        C[keep,0]-=p[i]
++    return C,t
++
++def adjust(p,beta,g,name):
++    arcs=[ramps(p[i:i+2],beta)for i in range(len(p)-1)]
++    offsets=[]
++    s=Solid(partition(name)[0],g,gate=1)
++    attempts=0
++    for i,(a,b) in enumerate(zip(arcs,arcs[1:])):
++        hi=min(rise(a[1]),rise(b[1]))
++        best=0.
++        for j in reversed(range(1,9)):
++            x=hi*(j/8)
++            c,t=sum_profiles(p[i:i+3],[a,b],[x])
++            attempts+=1
++            if (limits(c,t)[0]==1).all() and s.check(c,t,depth=14)[0]==1:
++                best=x;break
++        offsets.append(best)
++    return (*sum_profiles(p,arcs,offsets),offsets,s.counts()['pairs'],attempts)
++
++def evaluate(g,sc,p,beta):
++    name,q,t0,o=sc
++    tic=now()
++    c1,t1,offsets,n,z=adjust(p,beta,g,name)
++    b=ramps(p,beta)[1].sum()
++    y=stretch(c1,t1,t0)
++    r=dict(beta=beta,required_s=t1.sum(),initial_s=b,window_s=t0.sum(),
++           no_stops=np.count_nonzero(offsets),corners=len(offsets),queries=n,tries=z,profile_ms=ms(tic))
++    assert abs(b-t1.sum()-sum(offsets))<1e-7
++    if y is None:return dict(r,status='duration'),None
++    c,t=y
++    body=partition(name)[0]
++    s=Solid(body,g,gate=1)
++    status,w,bounds,_=s.check(c,t)
++    if status!=1:return dict(r,status='unresolved' if status<0 else 'witness'),None
++    z,u=limits(c,t)
++    if not (z==1).all():return dict(r,status='limits'),None
++    why,lo,*_=threshold(g,body,c,t)
++    if why!='ok':return dict(r,status='interval_'+why),None
++    elapsed=ms(tic)
++    now2=now()
++    why,info=audit(g,(name,q,t,o),c)
++    if why!='ok':return dict(r,status='independent_'+why),None
++    assert min(lo,info['lower'],bounds[0])>=.09 and abs(t.sum()-t0.sum())<1.e-8
++    return dict(r,status='proved',audit_ms=ms(now2),post_ms=elapsed,peak=u[:,1].max(),length=info['length'],jerk=info['jerk'],lower=info['lower']),y
++
++def check_overlap():
++    rng=np.random.default_rng(114501)
++    rows=[]
++    for j in range(120):
++        p=np.cumsum(rng.normal(0,1.,(3+j%9,3)),axis=0)
++        arcs=[ramps(p[i:i+2],.025)for i in range(len(p)-1)]
++        offsets=[min(rise(a[1]),rise(b[1]))*rng.uniform(.01,.99)for a,b in zip(arcs,arcs[1:])]
++        c,t=sum_profiles(p,arcs,offsets);b=joints(c,t)
++        err=max(np.max(abs(b[0,-1]-bc0(p)[3:])),np.max(abs(b[1,0]-bc0(p)[:3])),np.max(abs(b[0,:-1]-b[1,1:])))
++        assert err<1.e-7
++        assert abs(t.sum()+sum(offsets)-sum(w[1].sum()for w in arcs))<1.e-8
++        # Independent evaluation at interior times.
++        y=np.r_[0,t.cumsum()];moments=rng.uniform(0,t.sum(),100)
++        ix=np.searchsorted(y,moments)-1
++        pred=(basis(moments-y[ix])[:,None,:]@c[ix])[:,0]
++        ref=np.zeros_like(pred)+p[0]
++        start=0.
++        for i,((C,T),O)in enumerate(zip(arcs,offsets+[0])):
++            limits_=np.r_[0,T.cumsum()]
++            w=np.clip(moments-start,0,T.sum())
++            ids=np.clip(np.searchsorted(limits_,w)-1,0,len(T)-1)
++            ref+=(basis(w-limits_[ids])[:,None,:]@C[ids])[:,0]-p[i]
++            start+=T.sum()-O
++        E=abs(pred-ref).max()
++        assert E<1.e-8
++        rows.append(dict(test=j,join=err,error=E))
++    write(OUT/'overlap_tests.csv',rows)
++    print('overlap unit test',max(v['error']for v in rows),flush=True)
++
++def study():
++    groups=group([v for v in read(OUT/'span.csv')if int(v['code'])>1],'uid')
++    rows=[]
++    for job in old.spec():
++        if not any(u.startswith(f'{job[0]}.{job[1]}.')for u, in groups):continue
++        g,tasks=load(job)
++        for m,sc in tasks:
++            uid=key(m)
++            if (uid,)not in groups:continue
++            for v in groups[uid,]:
++                a=f"{uid}_{v['f']}"
++                with np.load(OUT/'span'/(a+'.npz'),allow_pickle=False) as data:p=data['path']
++                for beta in [.25,.025]:
++                    r,y=evaluate(g,sc,p,beta)
++                    if y is not None:
++                        buf=io.BytesIO();np.savez_compressed(buf,c=y[0],t=y[1])
++                        atomic(OUT/'overlap'/f'{a}_{beta}.npz',buf.getvalue())
++                        r['archive']=f'{a}_{beta}.npz'
++                    rows.append(dict(uid=uid,name=job[2],search_ms=v['ms'],level=v['f'],**r))
++                    print(uid,v['f'],beta,r['status'],round(r['required_s'],3),flush=True)
++    write(OUT/'overlap.csv',rows)
++    proven={r['uid']for r in rows if r['status']=='proved'}
++    assert not proven&{r['uid']for r in read(OUT/'kin_bound_48_256.csv')if r['incompatible']=='1'}
++    print('proved within original time',len(proven))
++if __name__=='__main__':
++    check_overlap()
++    if '--study'in sys.argv:study()
+--- /dev/null
++++ b/ramp11.py
+@@ -0,0 +1,114 @@
++"""Diagnostic time law for straight SE(2) edges. Integral of piecewise linear
++acceleration. Same physical end poses, unwrapped angles and original time window.
++No derivative or area test is bypassed. Jerk has jumps at the subphase joins.
++"""
++from within11 import *
++from lift11 import restrict
++from block import joints
++
++def ramps(p,beta=.025):
++    if not (0 < beta <= 1.):raise ValueError('ramp fraction')
++    if len(p)<2 or not np.isfinite(p).all():raise ValueError('bad path')
++    parts=[];timeline=[]
++    for a,d in zip(p,np.diff(p,axis=0)):
++        xy=np.linalg.norm(d[:2]);yaw=abs(d[2])
++        if xy==0 and yaw==0:continue
++        hi=.999/max(xy/1.25,yaw/2.1)
++        slope=.999/max(xy/1.55,yaw/4.5)
++        v=min(hi,np.sqrt(slope/(1+beta)))
++        tj=beta*v/slope
++        flat=(1-beta)*v/slope
++        tc=max(0.,1/v-2*tj-flat)
++        x=u=w=0.
++        jerk=slope/tj
++        for e,h in [(1,tj),(0,flat),(-1,tj),(0,tc),(-1,tj),(0,flat),(1,tj)]:
++            if h<1e-12:continue
++            j=jerk*e
++            coeff=np.zeros((6,3))
++            coeff[0]=a+x*d;coeff[1]=u*d;coeff[2]=w*d/2.;coeff[3]=j*d/6.
++            x+=h*(u+h*(w/2+h*j/6))
++            u+=h*(w+h*j/2);w+=h*j
++            assert -2e-10<=x<=1+2e-10 and u>=-2e-10
++            timeline.append(h);parts.append(coeff)
++        if max(abs(x-1.),abs(u),abs(w))>1e-8:raise ArithmeticError('short segment')
++    if not parts:raise ValueError('constant trajectory')
++    return np.stack(parts),np.asarray(timeline)
++
++def stretch(c,t,t0):
++    if t.sum()>t0.sum()+1.e-10:return None
++    ratio=t.sum()/t0.sum()
++    return restrict(c*ratio**np.arange(6)[None,:,None],t/ratio,t0)
++
++def check():
++    rng=np.random.default_rng(114401)
++    rows=[]
++    for j in range(180):
++        p=np.cumsum(rng.normal(0,1.6,(1+int(rng.integers(1,14)),3)),axis=0)
++        if j%3==1:p[:,2]=p[0,2]
++        elif j%3==2:p[:,:2]=p[0,:2]
++        if len(p)>3:p[2]=p[1]
++        coeff,time_=ramps(p,[.025,.1,.5,1.][j%4])
++        extra=rng.random(size=10)+.2
++        for pair in [(coeff,time_),stretch(coeff,time_,extra*(time_.sum()*1.1)/extra.sum())]:
++            c,t=pair
++            b=joints(c,t)
++            err=max(np.max(abs(b[0,-1]-bc0(p)[3:])),np.max(abs(b[1,0]-bc0(p)[:3])),
++                    np.max(abs(b[0,:-1]-b[1,1:]),initial=0.))
++            code,limits0=limits(c,t)
++            v=metrics(c,t)
++            assert np.all(code==1) and dynamic_ok(v) and err<1.e-7,(j,err,v)
++            rows.append(dict(test=j,error=err,v=v['dynamic'],length=v['length'],jerk=v['jerk']))
++    print('tests',len(rows),'error',max(r['error']for r in rows),flush=True)
++    write(OUT/'ramp_tests.csv',rows)
++
++def evaluate(g,sc,p,beta):
++    name,q,t0,o=sc
++    tic=now()
++    c1,t1=ramps(p,beta)
++    y=stretch(c1,t1,t0)
++    r=dict(beta=beta,required_s=t1.sum(),window_s=t0.sum(),profile_ms=ms(tic))
++    if y is None:return dict(r,status='duration'),None
++    c,t=y
++    body=partition(name)[0]
++    s=Solid(body,g,gate=1)
++    status,w,bounds,_=s.check(c,t)
++    if status!=1:return dict(r,status='unresolved' if status<0 else 'witness'),None
++    z,u=limits(c,t)
++    if not (z==1).all():return dict(r,status='limits'),None
++    why,lo,*_=threshold(g,body,c,t)
++    if why!='ok':return dict(r,status='interval_'+why),None
++    elapsed=ms(tic)
++    now2=now()
++    why,info=audit(g,(name,q,t,o),c)
++    if why!='ok':return dict(r,status='independent_'+why),None
++    assert min(lo,info['lower'],bounds[0])>=.09 and abs(t.sum()-t0.sum())<1.e-8
++    return dict(r,status='proved',audit_ms=ms(now2),post_ms=elapsed,peak=u[:,1].max(),length=info['length'],jerk=info['jerk'],lower=info['lower']),y
++
++def run():
++    groups=group([v for v in read(OUT/'span.csv') if int(v['code'])>1],'uid')
++    rows=[]
++    for job in old.spec():
++        if not any(u.startswith(f'{job[0]}.{job[1]}.')for u, in groups):continue
++        g,tasks=load(job)
++        for m,sc in tasks:
++            uid=key(m)
++            if (uid,)not in groups:continue
++            for z in groups[uid,]:
++                a=f"{uid}_{z['f']}"
++                with np.load(OUT/'span'/(a+'.npz'),allow_pickle=False) as x:p=x['path']
++                assert np.max(abs(p[[0,-1]]-sc[1][[0,-1]]))<1e-9
++                for beta in [.25,.025]:
++                    r,y=evaluate(g,sc,p,beta)
++                    if y is not None:
++                        buf=io.BytesIO();np.savez_compressed(buf,c=y[0],t=y[1])
++                        atomic(OUT/'ramp'/f'{a}_{beta}.npz',buf.getvalue())
++                        r['archive']=f'{a}_{beta}.npz'
++                    rows.append(dict(uid=uid,name=job[2],search_ms=z['ms'],level=z['f'],**r))
++                    print(uid,z['f'],beta,r['status'],round(r['required_s'],3),flush=True)
++    write(OUT/'ramp.csv',rows)
++    proven={r['uid']for r in rows if r['status']=='proved'}
++    assert not proven&{r['uid']for r in read(OUT/'kin_bound_48_256.csv')if r['incompatible']=='1'}
++    print('proved within original time',len(proven))
++if __name__=='__main__':
++    check()
++    if '--study' in sys.argv:run()

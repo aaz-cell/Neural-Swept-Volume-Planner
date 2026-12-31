@@ -1,0 +1,437 @@
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,43 @@
++# MF11　把连续扫掠的违反见证送回局部优化器
++
++离线研究模块。使用完整多边形轮廓、整格障碍或内切圆柱，严格净空 90 mm。输入已加载的静态二维地图和一条分段五次的自由 SE(2) 初始轨迹。返回带时长的系数，或带原因的拒绝。**放行同时需要连续几何证明、运动学上界和独立复核。** 神经网络、搜索节点、离散采样与单个投影方向均没有安全放行权。
++
++- [中文结论](../../docs/mf11_report.md) · [数学模型与边界](../../docs/mf11_paper_contributions.md) · [实验](../../docs/mf11_experiments.md)
++- [地图协议](../../docs/mf11_public_benchmarks.md) · [失败案例](../../docs/mf11_failure_analysis.md) · [研究日志](../../docs/mf11_research_log.md) · [环境与命令](../../docs/mf11_reproduction.md)
++
++## 先验证一个例子
++
++从仓库根目录执行。需要仓库的 MF10 历史发布索引、辅助模型、Noetic 开发头文件、Eigen、G++ 和 [Python 依赖](requirements.txt)。这个命令不下载地图，不启动 ROS。
++
++```bash
++export P="$(command -v python3)"
++export MF11_CPU="$("$P" -c 'import os; print(min(os.sched_getaffinity(0)))')"
++export MF11_OUT="$PWD/results/mf11-example"
++bash neural_swept/mf11/reproduce11.sh api
++cat "$MF11_OUT/logs/example.log"
++```
++
++[example11.py](example11.py) 的初始轨迹有一个内点位于实心障碍内部，修复和独立复核之外还测试了固定端点被堵时必须拒绝。演示冷启动预算为 500 ms。正式单窗口为 35 ms。另有全路线 500 ms 对照，重新规划全部路径时可以改变中间朝向和时间分配。
++
++## 从哪读起
++
++| 问题 | 文件 | 复核要点 |
++|---|---|---|
++| 如何接入离线问题 | [entry11.py](entry11.py)、[test_entry11.py](test_entry11.py)、[test_oneclock11.py](test_oneclock11.py) | 首尾零速度、零加速度，失败返回 `plan=None` |
++| 什么是一次实体接触 | [solid11.cpp](solid11.cpp)、[solid11.py](solid11.py)、[test_solid.py](test_solid.py) | 点对、法向、分离方向、时间与支撑导数 |
++| 如何校正和反馈 | [exchange11.py](exchange11.py)、[test_solver.py](test_solver.py)、[subproblem11.py](subproblem11.py) | 信赖盒和松弛只参与求解 |
++| 何时增加自由度 | [knot11.py](knot11.py)、[lift11.py](lift11.py)、[fused11.py](fused11.py) | 固定段数和固定窗内可重构是两个基准 |
++| 如何验证 | [dyadic11.cpp](dyadic11.cpp)、[integer11.py](integer11.py)、[veto11.py](veto11.py)、[oneclock11.py](oneclock11.py) | 数值包围、整时域、未决拒绝和总时钟 |
++| 多块和整路 | [routes.py](routes.py)、[front11.py](front11.py)、[wave11.py](wave11.py)、[traverse11.py](traverse11.py) | 改前端的收益独立报告 |
++| 学习是否有帮助 | [watch11.py](watch11.py)、[train11.py](train11.py)、[decision11.py](decision11.py)、[terminal11.py](terminal11.py) | 先估计后验上限，固定验证阈值，再跑新图 |
++| 能否证明失败 | [closure11.py](closure11.py)、[outer_length11.py](outer_length11.py)、[scan_book11.py](scan_book11.py) | 区分无解的必要条件证书和搜索未果 |
++| 如何复核统计 | [stats11.py](stats11.py)、[inference11.py](inference11.py)、[verify_book11.py](verify_book11.py) | 逐任务配对、按地图重采样、系数归档和验收一致性 |
++
++完整命令为 `bash neural_swept/mf11/reproduce11.sh full`。继续运行时保留同一目录和源码，完成的阶段会跳过。开始新实验应换输出目录，主脚本拒绝覆盖历史研究目录。原始外部数据的获取与版本见[公开地图说明](../../docs/mf11_public_benchmarks.md)。所有对照都保留失败与超时。
++
++## 解读注意事项
++
++1. 原数据有 3,850 条任务、3,295 个合法全局起终点、245 个直接安全任务、3,050 个需修复的首块。首块修好不等于整条路线成功。
++2. 同一局部 PVA 和总时长下，允许增加内部结点的求解器有更大的可行集合。更换全局路径时限制进一步改变。
++3. 时间表区分在线验证、额外否决性重放和离线数学核查。只有**完整组内的配对**可以用来比较运行时间。协作式截止没有硬实时抢占保证。
++4. 这是自由 SE(2) 计算研究。侧向速度、平移与航向独立，模拟结果不构成差速底盘控制指令。
+--- /dev/null
++++ b/bounds_last11.py
+@@ -0,0 +1,124 @@
++"""Post-trial diagnostics only. Costs and witnesses never enter online selection."""
++from collections import Counter
++from pathlib import Path
++from protocol import OUT, SAFE, sha, write, read, dump, group, atomic, partition
++import sys,hashlib,numpy as np
++from stats11 import TABLES,arr,load
++from headroom11 import bounds
++
++def map2_cover():
++    import maps2
++    from outer_int11 import IntegerCover,witness,interior
++    maps2.shapes()
++    covers={}
++    for name in maps2.spec['names']:
++        marker=(0.,-.12) if name=='hook11' else None
++        covers[name]=IntegerCover(name,48,256,marker)
++        c=covers[name]
++        assert interior(partition(name)[0],c.marker)
++        dump(OUT/'maps2'/('outer_'+name+'.json'),dict(f=c.f,k=c.k,marker=c.marker.tolist(),
++            details=c.meta.tolist(),sha=hashlib.sha256(c.masks.tobytes()).hexdigest()))
++        atomic(OUT/'maps2'/('outer_'+name+'.bin'),c.masks.tobytes())
++    book=[]
++    for (i,g,cases),(_,gm,paths) in zip(maps2.stream(),maps2.stream(True),strict=True):
++        dest=OUT/'maps2'/'bounds'/f'{i}.csv'
++        if dest.exists():
++            trial=read(dest)
++            assert set(r['uid']for r in trial)==set(r['uid']for r,t in cases)
++            book+=trial
++            continue
++        assert np.array_equal(g.a,gm.a) and g.r==1 and not g.discs
++        trial=[]
++        for name,c in covers.items():
++            body=partition(name)[0]
++            component,info=c.solve(g)
++            for (m,sc),(p,t) in zip(cases,paths,strict=True):
++                assert m==p
++                if p['name']!=name:continue
++                meta=dict(uid=m['uid'],map=m['map'],front=m['front'],name=name,dataset=m['dataset'],
++                         fresh=int(not m['repeated']),components=info[0],nodes=info[1],links=info[2])
++                endpoints={'route':np.c_[g.world(np.asarray(t[1:3])),np.zeros(2)]}
++                if sc is not None:endpoints['window']=sc[1][[0,-1]]
++                for part,q in endpoints.items():
++                    labels=[witness(g,body,a) for a in q]
++                    state='unknown'
++                    if labels!=[None,None]:state='fixed'
++                    else:
++                        for a in q:c.validate_index(a)
++                        u,v=component(q)
++                        meta[part+'_a']=u
++                        meta[part+'_b']=v
++                        if u!=v:state='separated'
++                    meta[part]=state
++                    meta[part+'_first']=labels[0]
++                    meta[part+'_last']=labels[1]
++                trial.append(meta)
++        write(dest,trial)
++        print(i,len(trial),flush=True)
++        book+=trial
++    write(OUT/'exclusions_maps2.csv',book)
++
++def map2_report():
++    v=read(OUT/'exclusions_maps2.csv')
++    assert len(v)==len({r['uid']for r in v})==len(read(OUT/'maps2'/'tasks.csv'))
++    out=[]
++    for part,main in [('route','bucket'),('window','gate')]:
++        data=load(['maps2_'+part])
++        lookup={r['uid']:r for r in v if r.get(part) and r['front']!='endpoint'}
++        for (uid,),obs in group(data,'uid').items():
++            r=lookup.pop(uid)
++            approved=[t for t in obs if int(t['success'])]
++            winner=next(t for t in obs if t['method']==main)
++            state=r[part]
++            if approved:
++                assert state=='unknown' and all(t['coef_sha']for t in approved)
++                state='constructed'
++            out.append(dict(uid=uid,kind=part,name=r['name'],map=r['map'],dataset=r['dataset'],
++                fresh=r['fresh'],front=r['front'],result=winner['reason'],success=winner['success'],state=state,
++                holder=approved[0]['method'] if approved else '',example_sha=approved[0]['coef_sha'] if approved else ''))
++        assert not lookup
++    write(TABLES/'maps2_book.csv',out)
++    rows=[]
++    for (fresh,kind),data in group(out,'fresh','kind').items():
++        for ds,obs in [('all',data)]+[(k[0],v) for k,v in group(data,'dataset').items()]:
++            r=dict(fresh=fresh,kind=kind,dataset=ds,n=len(obs),primary=sum(int(x['success'])for x in obs),**Counter(x['state']for x in obs))
++            rows.append(r)
++            if ds=='all':print(r)
++    write(TABLES/'maps2_bounds.csv',rows)
++
++def decompose():
++    raw={'window':{r['uid']:r['outcome']for r in read(OUT/'closure.csv')},
++         'route':{r['uid']:r['certificate']for r in read(OUT/'bracket_audit.csv')}}
++    scans={tag:{r['uid']:r['outcome'] for r in read(OUT/'scan_book.csv')if r['kind']==key and r['front']!='endpoint'}
++            for tag,key in [('window','local'),('route','route')]}
++    rates=[]
++    missing=[]
++    protocols=[('parity_original','window'),('common_original','window'),('oneclock_original','window'),
++           ('together_original','window'),('wave_original','route'),('boundroute_original','route'),
++           ('allroute_original','route'),('flat_ros2','window'),('oneclock_ros2','window'),('together_ros2','window')]
++    for tag,unit in protocols:
++        truth=(raw if tag.endswith('_original')else scans)[unit]
++        for (method,),rows in group(load([tag]),'method').items():
++            assert len(rows)==len(truth) and set(r['uid']for r in rows)==truth.keys()
++            counts=Counter()
++            for r in rows:
++                possible=truth[r['uid']] in ('constructed','feasible','verified')
++                yes=int(r['success'])
++                assert not yes or possible,(tag,method,r['uid'])
++                counts[('ok' if yes else 'unreached')if possible else truth[r['uid']]]+=1
++                if possible and not yes:
++                    counts['time_losses']+=int(r['reason']=='timeout')
++                    missing.append(dict(tag=tag,method=method,uid=r['uid'],cause=r['reason'],ms=r['ms']))
++            rates.append(dict(tag=tag,unit=unit,method=method,n=len(rows),
++                         max_gain=counts['unreached']/len(rows),**counts))
++    write(TABLES/'residual_limits.csv',rates)
++    write(TABLES/'residual_cases.csv',missing)
++    costs=[]
++    for prefix in ('oneclock','together'):
++        for split in ('original','sealed','city','ros2'):
++            costs.extend(bounds(prefix+'_'+split,'gate'if prefix=='oneclock' else 'shared'))
++    write(TABLES/'cost_limits.csv',costs)
++
++if __name__=='__main__':
++    for cmd in sys.argv[1:]:
++        {'cover':map2_cover,'maps2':map2_report,'decompose':decompose}[cmd]()
+--- /dev/null
++++ b/example11.py
+@@ -0,0 +1,49 @@
++"""Minimal local, real-area, offline repair and independent replay."""
++import io,json,sys
++import numpy as np
++from protocol import OUT,atomic
++from entry11 import World,footprint
++from block import joints
++from data7 import coeff
++import dyadic11
++
++def demo():
++    # A closed occupied 1 m x 1 m square [8,9] x [7,8].
++    bitmap=np.zeros((14,18),dtype=bool)
++    bitmap[7,8]=True
++    vertices=np.asarray([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    world=World(bitmap,1.)
++    name=footprint(vertices)
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    # The fourth interior knot lies inside the obstacle.
++    assert world._grid.distances(vertices,q[[4]])[0]==0.
++    # Use 500 ms to allow for a cold Python import in a fresh interpreter.
++    # No smoke-test timings are included in the 35 ms experiments.
++    a=world.repair(name,q,t,cap_ms=500.,strategy='gate',review='nested')
++    if a.plan is None:
++        print('No trajectory:',a.stats['reason'],file=sys.stderr)
++        return 1
++    c=a.plan.coefficients
++    times=a.plan.durations
++    b=dyadic11.verify(world._grid,vertices,c,times)
++    if b['status']!='ok':raise RuntimeError('veto on replay')
++    x=joints(c,times)
++    assert abs(times.sum()-t.sum())<=1.e-7
++    assert np.max(abs(x[1,0,0]-q[0]))<=1.e-7
++    assert np.max(abs(x[0,-1,0]-q[-1]))<=1.e-7
++    # Keep the refusal test independent. No cached a.plan may escape here.
++    qbad=q.copy();qbad[0,:2]=[8.5,7.5]
++    failed=world.repair(name,qbad,t,cap_ms=500.,review='nested')
++    if failed.plan is not None:raise RuntimeError('fixed collision released')
++    data=io.BytesIO()
++    np.savez_compressed(data,occupancy=bitmap,resolution=1.,polygon=vertices,initial_q=q,
++                initial_c=coeff(q,t),initial_t=t,coefficients=c,durations=times)
++    dest=OUT/'example'/'repair.npz'
++    atomic(dest,data.getvalue())
++    summary=dict(free_SE2=True,result=a.stats['reason'],trajectory=str(dest),
++                 duration_s=float(times.sum()),certified_lower_m=float(a.stats['lower']),
++                 independent=b['status'],blocked_start=failed.stats['reason'])
++    print(json.dumps(summary,ensure_ascii=False))
++    return 0
++if __name__=='__main__':sys.exit(demo())
+--- /dev/null
++++ b/isometry11.json
+@@ -0,0 +1,9 @@
++{
++ "version": "11.85",
++ "scope": "Diagnostic only. Existing development group, no performance tuning, no changes to the frozen measurements.",
++ "seed": 118501, "split": "pilot", "raw": 300, "cap_ms": 1000,
++ "action": "gate", "review": "archive", "measures": ["identity", "shift", "rotate", "yaw_lift", "cycle", "subdivide"],
++ "translation": [-20.0,20.0], "samples": 129,
++ "hypothesis": "Transporting a verified solution to an equivalent physical representation preserves its safety and dynamics certificate. Solving again may alter a path because the step metric, ties and discrete decisions need not commute with that representation.",
++ "control": "No search or rounding when transporting. Compare independent GEOS and integer recertification. Report changed outcomes in either direction. Point evaluations cannot establish safety."
++}
+--- /dev/null
++++ b/isometry11.py
+@@ -0,0 +1,179 @@
++"""11.85. Separate transporting a certificate from reoptimizing a path."""
++from __future__ import annotations
++
++from collections import Counter
++import hashlib
++import json
++from pathlib import Path
++
++import numpy as np
++
++from entry11 import World, footprint, exact
++from protocol import OUT, pin, write, read, dump, partition, sha, SAFE
++from repair11 import audit
++from solid_data11 import samples
++from threshold11 import threshold
++
++
++SPEC = json.loads(Path(__file__).with_suffix(".json").read_text())
++DEST = OUT / "isometry"
++
++
++def rigid(xytheta, angle, dx, extra=0.):
++    c, s = np.cos(angle), np.sin(angle)
++    rot = np.array([[c, -s], [s, c]])
++    x = np.array(xytheta, dtype=float, copy=True)
++    x[..., :2] = x[..., :2] @ rot.T + dx
++    x[..., 2] += angle + extra
++    return x, rot
++
++
++def lift(c, angle, dx, extra):
++    y = np.array(c, dtype=float, copy=True, order="C")
++    y[:, 0], rot = rigid(y[:, 0], angle, dx, extra)
++    y[:, 1:, :2] = y[:, 1:, :2] @ rot.T
++    return y
++
++
++def positions(c, t, sample):
++    # Coefficients use physical time in the current polynomial segment.
++    u = np.r_[0., np.cumsum(t)]
++    j = np.clip(np.searchsorted(u, sample, side="right") - 1, 0, len(t) - 1)
++    tau = sample - u[j]
++    return np.einsum("ij,ijk->ik", tau[:, None] ** np.arange(6), c[j])
++
++
++def cases(g, b, q, i):
++    rnd = np.random.default_rng([SPEC["seed"], i])
++    phi = rnd.uniform(-np.pi, np.pi)
++    shift = rnd.uniform(*SPEC["translation"], size=2)
++    for kind in SPEC["measures"]:
++        body = b
++        angle = phi if kind == "rotate" else 0.
++        dx = shift if kind == "shift" else np.zeros(2)
++        extra = 2. * np.pi if kind == "yaw_lift" else 0.
++        if kind == "cycle":
++            body = np.roll(b, rnd.integers(1, len(b)), axis=0)
++        elif kind == "subdivide":
++            body = np.repeat(b, 2, axis=0)
++            body[1::2] = .5 * (b + np.roll(b, -1, axis=0))
++        p, _ = rigid(q, angle, dx, extra)
++        origin, _ = rigid(g.origin, angle, dx)
++        h = World(g.a, g.r, origin, cylinders=g.discs)
++        yield kind, h, body, p, (angle, dx, extra)
++
++
++def checked(world, name, q, plan, change):
++    grid = world._grid
++    body = partition(name)[0]
++    c = lift(plan.coefficients, *change)
++    t = plan.durations
++    exact_proof = exact.verify(grid, body, c, t)
++    step, values = audit(grid, (name, q, t, None), c)
++    why, lo, _, calls, _ = threshold(grid, body, c, t)
++    passed = (exact_proof["status"] == "ok" and step == why == "ok"
++              and min(lo, values.get("lower", -1.)) >= SAFE)
++    fields = dict(transport_exact=exact_proof["status"], transport_legacy=step,
++                  transport_geos=why, transport_success=int(passed),
++                  transport_bound=lo, transport_checks=calls)
++    return c, fields
++
++
++def check_case(g, m, sc):
++    shape, q, t, _ = sc
++    b = partition(shape)[0]
++    initial = g.distances(b, q)
++    rows = []
++    original = None
++    for kind, h, body, p, change in cases(g, b, q, int(m["map"])):
++        a, d, e = change
++        name = footprint(body)
++        err = float(np.max(np.abs(h._grid.distances(body, p) - initial)))
++        if not np.isfinite(err) or err > 1.e-7:
++            raise ValueError("inconsistent initial geometry", m["uid"], kind, err)
++        result = h.repair(name, p, t, strategy=SPEC["action"], cap_ms=SPEC["cap_ms"],
++                          review=SPEC["review"])
++        r, answer = result.stats, result.plan
++        if kind == "identity":
++            original = answer
++        prior = int(original is not None)
++        later = int(answer is not None)
++        fields = dict(uid=m["uid"], family=m["dataset"], label=shape,
++                      source_sha=m["sha"], variant=kind, dx=d[0], dy=d[1],
++                      angle=a, offset=e, origin_yaw=g.origin[2], vertices=len(body),
++                      knot_error=err, success=later, original=prior,
++                      change=later-prior, reason=r["reason"],
++                      iterations=r.get("steps"), queries=r.get("queries"),
++                      ms=r["backend_with_adapter_ms"], replay=r.get("replay_code"))
++        if answer is not None:
++            fields["output_sha"] = hashlib.sha256(answer.coefficients.tobytes()
++                                                    + answer.durations.tobytes()).hexdigest()
++            assert r["success"] and not r["wrong"] and r["lower"] >= SAFE
++        if original is not None:
++            reference, transport = checked(h, name, p, original, change)
++            fields.update(transport)
++            if answer is not None:
++                points = np.linspace(0., t.sum(), SPEC["samples"])
++                baseline = positions(reference, original.durations, points)
++                output = positions(answer.coefficients, answer.durations, points)
++                error = baseline - output
++                fields["resampled_xy"] = np.linalg.norm(error[:, :2], axis=1).max()
++                fields["resampled_yaw"] = np.abs(error[:, 2]).max()
++                fields["segments_changed"] = int(len(answer.durations) != len(original.durations))
++        rows.append(fields)
++    return rows
++
++
++def summary(rows):
++    res = []
++    for k in SPEC["measures"]:
++        a = [r for r in rows if r["variant"] == k]
++        joint = [r for r in a if r.get("resampled_xy")]
++        base = [r for r in a if int(r["original"])]
++        stat = dict(variant=k, n=len(a), ok=sum(int(r["success"]) for r in a),
++                    gained=sum(int(r["change"]) > 0 for r in a),
++                    lost=sum(int(r["change"]) < 0 for r in a),
++                    initial_error=max(float(r["knot_error"]) for r in a),
++                    late=sum(r["reason"] == "timeout" for r in a),
++                    source=len(base), transport=sum(int(r["transport_success"]) for r in base),
++                    joint=len(joint))
++        if joint:
++            for key in ("resampled_xy", "resampled_yaw"):
++                x = np.array([float(r[key]) for r in joint])
++                stat[key+"_q50"] = float(np.median(x))
++                stat[key+"_q95"] = float(np.quantile(x, .95))
++                stat[key+"_max"] = float(x.max())
++                stat[key+"_worst"] = joint[int(x.argmax())]["uid"]
++        res.append(stat)
++        print(k, stat["n"], stat["ok"], stat["gained"], stat["lost"],
++              stat["source"], stat["transport"], stat.get("resampled_xy_max"), flush=True)
++    return res
++
++
++def main():
++    cpu = pin()
++    protocol = DEST / "protocol.json"
++    inputs = OUT / "solids" / (SPEC["split"] + ".csv")
++    fixed = dict(spec=SPEC, cpu=cpu, manifest=sha(inputs))
++    if protocol.exists():
++        assert json.loads(protocol.read_text()) == fixed
++    else:
++        dump(protocol, fixed)
++    rows = []
++    for g, m, sc in samples(SPEC["split"], SPEC["raw"]):
++        f = DEST / (m["uid"] + ".csv")
++        if not f.exists():
++            write(f, check_case(g, m, sc))
++        a = read(f)
++        assert [r["variant"] for r in a] == SPEC["measures"]
++        assert all(r["uid"] == m["uid"] and r["source_sha"] == m["sha"] for r in a)
++        rows += a
++    count = Counter(r["front"] for r in read(inputs))
++    assert len(rows) == len(SPEC["measures"]) * count["repair"]
++    print(count)
++    write(OUT / "isometry.csv", rows)
++    write(OUT / "tables" / "isometry.csv", summary(rows))
++
++
++if __name__ == "__main__":
++    main()
+--- a/late11.sh
++++ b/late11.sh
+@@ -7,6 +7,7 @@
+  export MF11_TUBE=axial
+  pinned entry "$F/test_entry11.py"
+  pinned entry_gate "$F/test_oneclock11.py"
++ pinned example "$F/example11.py"
+ }
+ stage_measure(){
+  [[ -f "$O/dual_full.csv" && -f "$O/boundwindow_ros2.csv" && -f "$O/boundwindow_original.csv" ]] || {
+@@ -47,6 +48,7 @@
+  pinned oneclock "$F/oneclock11.py" dev original sealed city ros2 rosplus
+  run_one maps2_freeze "$P" -u "$F/maps2.py" freeze
+  pinned maps2_final "$F/maps2.py" window route report
++ pinned opportunity "$F/bounds_last11.py" cover maps2 decompose
+  certify_file_groups axial \
+   'maps2 maps2_window maps2_route' \
+   'dev clock_dev joint_dev allroute_dev cert_dev dual_dev parity_dev' \

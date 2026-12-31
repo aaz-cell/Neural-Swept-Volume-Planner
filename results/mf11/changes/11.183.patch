@@ -1,0 +1,434 @@
+--- /dev/null
++++ b/bins11.json
+@@ -0,0 +1,113 @@
++{
++ "version": "11.183",
++ "seed": 121830,
++ "cap": 35,
++ "pairs": 32,
++ "distance_m": [
++  1.2,
++  20
++ ],
++ "fields": [
++  "plain",
++  "bins"
++ ],
++ "variants": {
++  "plain": "",
++  "bins": "_trashbins"
++ },
++ "bodies": [
++  "rect",
++  "lip183"
++ ],
++ "new": [
++  [
++   -0.43,
++   -0.25
++  ],
++  [
++   0.405,
++   -0.25
++  ],
++  [
++   0.405,
++   -0.11
++  ],
++  [
++   0.14,
++   -0.11
++  ],
++  [
++   0.14,
++   0.08
++  ],
++  [
++   0.37,
++   0.08
++  ],
++  [
++   0.37,
++   0.23
++  ],
++  [
++   -0.19,
++   0.29
++  ],
++  [
++   -0.43,
++   0.18
++  ]
++ ],
++ "origin": "integer pixel centres at half-cell offsets in the same frame as IPA, 5 cm pitch",
++ "prior": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
++ "question": "Does an endpoint probe and a connectivity crop still reduce cost in held-out static views, including windows without an immediate fixed-end violation? Secondary measured cost of skipping connectivity on a solver that already screens endpoints.",
++ "protocol": "All 20 layouts and fixed clusters of ipa11.json, both the plain and _trashbins views. No earlier input endpoint in either view on the same layout is reused. Both bodies and views share endpoints, +x heading, MF10 prep and 35 ms. Static raster transfer only. Do not interpret variants as new buildings. No training or retuning.",
++ "primary": "crop_joint vs detour_joint on all windows of _trashbins. Noninferiority threshold -1 pp; target 15% mean time saving including failures. Resample whole floor clusters 10000 times. Secondary plain view, arm vs pin, paired failure and fixed endpoint decomposition, exposure to clutter and body. Report views separately even if masks match.",
++ "methods": [
++  "B2_joint",
++  "B5_joint",
++  "C6_joint",
++  "gate_joint",
++  "detour_joint",
++  "pin_joint",
++  "defer_joint",
++  "crop_joint"
++ ],
++ "contrasts": [
++  [
++   "crop_joint",
++   "detour_joint"
++  ],
++  [
++   "defer_joint",
++   "detour_joint"
++  ],
++  [
++   "pin_joint",
++   "detour_joint"
++  ],
++  [
++   "crop_joint",
++   "pin_joint"
++  ],
++  [
++   "crop_joint",
++   "defer_joint"
++  ],
++  [
++   "crop_joint",
++   "gate_joint"
++  ],
++  [
++   "crop_joint",
++   "B2_joint"
++  ],
++  [
++   "crop_joint",
++   "B5_joint"
++  ],
++  [
++   "crop_joint",
++   "C6_joint"
++  ]
++ ]
++}
+--- /dev/null
++++ b/bins11.py
+@@ -0,0 +1,146 @@
++"""Paired transfer on extra IPA trash-bin layers with unseen endpoint cells.
++
++These are new views and queries of known layouts. Keep both views and all
++front-end outcomes. Do not use the holdout to tune any optimizer.
++"""
++from collections import Counter
++from pathlib import Path
++import hashlib,json,os,pickle,sys
++import numpy as np
++import shapely as sh
++import ipa11 as ipa
++from protocol import OUT,write,dump,read,atomic,sha,partition,parallel,legacy,old,group
++from bonn11 import manifest,grid_hash,uid
++
++ROOT=OUT/'bins'
++SPEC=Path(__file__).with_suffix('.json')
++S=json.loads(SPEC.read_text())
++TAG='bins_window'
++LAYOUTS=ipa.S['maps']
++
++def register():
++    oldstate=ipa.frozen()
++    if oldstate['tasks']!=S['prior']:raise ValueError('different source floor layouts')
++    vertices=np.array(S['new'],dtype=float)
++    b=sh.Polygon(vertices)
++    assert b.is_valid and b.exterior.is_ccw and b.contains(sh.Point(0.,0.))
++    assert .5*b.convex_hull.area<b.area<.96*b.convex_hull.area
++    legacy.register('lip183',vertices)
++    assert np.array_equal(partition('lip183')[0],vertices)
++    return {name:hashlib.sha256(partition(name)[0].tobytes()).hexdigest() for name in S['bodies']}
++
++def draw(key):
++    source=ipa.white(key)
++    earlier={tuple(cell)for t in ipa.draw(key,source)for cell in t[1:3]}
++    layers=ipa.white(key,S['variants'])
++    assert np.array_equal(layers['plain'],source['plain'])
++    common=layers['plain']&layers['bins']
++    for a,b in earlier:common[a,b]=False
++    cells=np.argwhere(common)
++    rng=np.random.default_rng(S['seed']+LAYOUTS.index(key))
++    low,high=S['distance_m']
++    used=set()
++    tasks=[]
++    for _ in range(100000):
++        i,j=rng.integers(len(cells),size=2)
++        if i in used or j in used:continue
++        a,b=cells[[i,j]]
++        d=np.linalg.norm(a-b)*ipa.S['pitch']
++        if low<=d<=high:
++            tasks.append((len(tasks),a,b,d))
++            used.update((i,j))
++            if len(tasks)==S['pairs']:
++                assert not any(tuple(cell)in earlier for t in tasks for cell in t[1:3])
++                return layers,tasks
++    raise ValueError(key)
++
++def path(layout,view,name):
++    return ROOT/(layout+'_'+view+'_'+name+'.pkl')
++
++def prepare(layout):
++    register()
++    layers,tasks=draw(layout)
++    grids=[]
++    for view,a in layers.items():
++        grid=ipa.grid(a)
++        cluster=ipa.S['clusters'].get(layout,layout)
++        grids.append(dict(layout=layout,view=view,map=cluster,grid=grid_hash(grid),occupied=int((~a).sum()),
++            added=int((layers['plain']&~a).sum()),removed=int((~layers['plain']&a).sum())))
++        for name in S['bodies']:
++            dest=path(layout,view,name)
++            if dest.exists():continue
++            data=[]
++            for t in tasks:
++                r,sc=old.prep(grid,t,name)
++                domain='ipa_office' if layout in ipa.S['primary']else 'ipa_other'
++                r.update(layout=layout,view=view,uid=uid(('bins',layout+'_'+view,name,grid.r),r),
++                         map=cluster,dataset=domain,resolution=grid.r)
++                data.append((r,sc))
++            atomic(dest,pickle.dumps(data,protocol=5))
++    return grids
++
++def frozen(build=False):
++    names=register()
++    lock=ROOT/'lock.json'
++    grids=ROOT/'grids.csv'
++    inputs=ROOT/'tasks.csv'
++    design=dict(prior=S['prior'],design=sha(SPEC),archive=ipa.S['sha256'],profiles=names)
++    if build:
++        groups=parallel(prepare,LAYOUTS,min(6,int(os.environ.get('WORKERS',3))))
++        rows=[]
++        for layout in LAYOUTS:
++            for view in S['fields']:
++                for name in S['bodies']:
++                    rows.extend(manifest(m,sc)for m,sc in pickle.loads(path(layout,view,name).read_bytes()))
++        assert len(rows)==len(group(rows,'uid'))==len(LAYOUTS)*S['pairs']*4
++        for r in group(rows,'layout','id').values():
++            assert len(r)==4 and len(group(r,'src','dst'))==1 and len(group(r,'name','view'))==4
++        temp=ROOT/'building'
++        write(temp/'grids.csv',[r for part in groups for r in part])
++        write(temp/'tasks.csv',rows)
++        state=dict(design,n=len(rows),cases=Counter(r['front']for r in rows),
++                   grids=sha(temp/'grids.csv'),tasks=sha(temp/'tasks.csv'))
++        if lock.exists()and json.loads(lock.read_text())!=state:raise ValueError('different cohort')
++        for p in (inputs,grids):(temp/p.name).replace(p)
++        dump(lock,state)
++    record=json.loads(lock.read_text())
++    if any(record[k]!=v for k,v in design.items()) or sha(inputs)!=record['tasks']or sha(grids)!=record['grids']:
++        raise ValueError('corrupted bins manifest')
++    return record
++
++def stream(route=False):
++    frozen()
++    masks={(r['layout'],r['view']):r['grid']for r in read(ROOT/'grids.csv')}
++    check={m['uid']:m for m in read(ROOT/'tasks.csv')}
++    i=0
++    for layout in LAYOUTS:
++        layers,tasks=draw(layout)
++        for view in S['fields']:
++            g=ipa.grid(layers[view])
++            assert grid_hash(g)==masks.pop((layout,view))
++            for name in S['bodies']:
++                data=pickle.loads(path(layout,view,name).read_bytes())
++                for t,(m,sc)in zip(tasks,data,strict=True):
++                    assert (layout,view,name,t[0])==(m['layout'],m['view'],m['name'],m['id'])
++                    assert (str(t[1]),str(t[2]))==(m['src'],m['dst'])
++                    assert (m['front']=='repair')==(sc is not None)
++                    assert {k:str(v)for k,v in manifest(m,sc).items()}=={k:v for k,v in check.pop(m['uid']).items()if v}
++                yield i,g,[(m,t)for(m,_),t in zip(data,tasks,strict=True)]if route else data
++                i+=1
++    assert not masks and not check
++
++def run():
++    from joint_trial11 import compare,attempt
++    from subset_screen11 import run_one
++    state=frozen()
++    def repair(g,sc,name,arm,cap):
++        handler=run_one if arm in ('crop_joint','pin_joint','defer_joint')else attempt
++        return handler(g,sc,name,arm,cap)
++    compare(TAG,'bins',{**S,'inputs':state},state['cases']['repair'],run=repair)
++
++if __name__=='__main__':
++    for method in sys.argv[1:]:
++        if method=='freeze':print(frozen(True),flush=True)
++        elif method=='test':ipa.check_geometry(frozen(),stream(True),S['seed'],ROOT)
++        elif method=='run':run()
++        else:raise ValueError(method)
+--- a/clock11.py
++++ b/clock11.py
+@@ -61,6 +61,10 @@
+     if split=='stress':
+         from ordering11 import stress
+         yield from stress()
++        return
++    if split=='bins':
++        from bins11 import stream
++        yield from stream()
+         return
+     if split=='ipa':
+         from ipa11 import stream
+--- a/ipa11.py
++++ b/ipa11.py
+@@ -29,12 +29,12 @@
+     if not np.array_equal(partition('arm141')[0],b):raise ValueError('unexpected shape registration')
+     return {n:hashlib.sha256(partition(n)[0].tobytes()).hexdigest()for n in S['bodies']}
+ 
+-def white(key):
++def white(key,views=None):
+     if sha(RAW)!=S['sha256']:raise ValueError('IPA sha256')
+     result={}
+     prefix='ipa_coverage_planning-'+S['ref']+'/ipa_room_segmentation/common/files/test_maps/'
+     with tarfile.open(RAW,'r:gz') as z:
+-        for name,suffix in S['views'].items():
++        for name,suffix in (S['views'] if views is None else views).items():
+             f=z.getmember(prefix+key+suffix+'.png')
+             if not f.isfile()or not 0<f.size<10485760:raise ValueError(f.name)
+             png=z.extractfile(f).read()
+@@ -42,7 +42,7 @@
+                 rgba=np.asarray(image.convert('RGBA'))
+                 a=(rgba[:,:,:3].min(axis=-1)>=250)&(rgba[:,:,3]==255)
+                 result[name]=np.ascontiguousarray(a[::-1])
+-    if result['plain'].shape!=result['furnished'].shape:raise ValueError('unaligned raster size')
++    if len({a.shape for a in result.values()})!=1:raise ValueError('unaligned raster size')
+     return result
+ 
+ def grid(a):
+@@ -150,9 +150,11 @@
+     assert not grids and not expected
+ 
+ def tests():
+-    state=frozen()
+-    n=0;profile=[];gen=np.random.default_rng(S['seed'])
+-    for j,g,rows in stream(True):
++    check_geometry(frozen(),stream(True),S['seed'],ROOT)
++
++def check_geometry(state,source,seed,folder):
++    n=0;profile=[];gen=np.random.default_rng(seed)
++    for j,g,rows in source:
+         n+=len(rows)
+         label=rows[0][0]
+         ij=np.vstack([t[1:3]for m,t in rows])
+@@ -181,7 +183,7 @@
+         assert diffs and max(diffs)<1.e-8
+         profile.append(dict(layout=label['layout'],view=label['view'],name=label['name'],cases=len(diffs),worst=max(diffs)))
+     assert n==state['n']
+-    write(ROOT/'geometry_tests.csv',profile)
++    write(folder/'geometry_tests.csv',profile)
+     print('matched raw endpoints',n,'cases',sum(r['cases']for r in profile),'worst',max(r['worst']for r in profile))
+ 
+ def run(mode):
+--- /dev/null
++++ b/tradeoff11.py
+@@ -0,0 +1,92 @@
++"""Recreate supplementary proposal-margin and reachability timing panels."""
++from indoor_plot11 import (plt, np, OUT, page, panel, finish, read, teal, navy,
++                           ink, light, orange, gray, Line2D)
++import sys
++
++def extra():
++    arms=['gate_joint','allow_joint','high_joint','refine_wide_joint']
++    labels=['Original target','Shared allowance','Fixed 138 mm','L-BFGS 138 mm']
++    colors=[ink,navy,teal,orange]
++    marks=['o','s','^','D']
++    f=page('How much clearance remains on the accepted trajectories?',
++           'All attempts in the denominator   /   35 ms backend   /   each stored trajectory is rechecked at stricter thresholds, without reoptimizing',
++           'The 90 mm gate is unchanged. Separate runs on historical windows and new queries. Unresolved checks receive no credit.')
++    allrows=[]
++    for i,(split,title) in enumerate([('original','Original windows'),('even5','New endpoints on 30 layouts')]):
++        root=OUT/'tables'/('reserve_'+split)
++        rows=[r for r in read(root/'margin_counts.csv')if r['split']=='all']
++        ax=f.add_axes([.083+i*.48,.205,.378,.495])
++        ax2=None
++        for j,arm in enumerate(arms):
++            count=sorted([r for r in rows if r['method']==arm],key=lambda r:int(r['extra_um']))
++            x=90+np.array([float(r['extra_um'])/1000 for r in count])
++            y=100*np.array([float(r['fraction']) for r in count])
++            assert x[0]==90 and x[-1]==140 and np.all(np.diff(y)<=1.e-9)
++            n=int(count[0]['n'])
++            for v,s in zip(x,count):allrows.append(dict(s,experiment=split,check_mm=v))
++            ax.plot(x,y,color=colors[j],marker=marks[j],markersize=5.5,lw=2,
++                    markeredgewidth=.65,markeredgecolor='white')
++            val=float(y[x==110][0])
++            off= (4,6) if j!=3 or i==0 else (4,-13)
++            ax.annotate(f"{val:.1f}%",(110,val),xytext=off,textcoords='offset points',fontsize=9.2,
++                        weight='bold',color=colors[j],bbox=dict(fc='white',ec='none',alpha=.84,pad=.4))
++        ax.axvline(110,color=light,lw=.9,alpha=.7,ls=':',zorder=-1)
++        panel(ax,f"{'AB'[i]}   {title}  ·  n = {n:,}")
++        ax.grid(axis='y',color=gray,alpha=.52,lw=.6)
++        ax.set(xlim=(89,141),ylim=(-3,93),xticks=[90,100,110,120,130,140],yticks=[0,20,40,60,80])
++        ax.set_xlabel('Clearance tested on the same path (mm)',labelpad=6)
++        if i==0:ax.set_ylabel('Share certified (%)',labelpad=8)
++    f.legend([Line2D([],[],lw=2,marker=m,color=c)for c,m in zip(colors,marks)],labels,
++             loc='center',bbox_to_anchor=(.493,.795),frameon=False,ncol=4,columnspacing=1.9)
++    finish(f,'26_reserve',allrows)
++
++def order():
++    arms=['detour_joint','pin_joint','defer_joint','no_cut_joint','crop_joint']
++    labels=['Full check first','Endpoint first','Defer full check','No graph cut','Crop first']
++    xlabels=['ROS 2','Laser','New pairs','IPA']
++    groups=['ros2','bonn','laserhold','ipa']
++    colors=[ink,navy,'#986713',orange,teal]
++    rows=[]
++    for split in groups:
++        d=OUT/'tables'/('order2_'+split)
++        vs=read(d/'map_signs.csv')
++        summ=[r for r in read(d/'summary.csv') if r['dataset']=='all']
++        t={r['method']:r for r in summ}
++        for method in arms:
++            a=t[method]
++            r=dict(source=split,method=method)
++            r.update({k:float(a[k])for k in ['n','ok','timeout','ms','p95','queries','area_checks']})
++            if method=='crop_joint':
++                diff,=[z for z in vs if z['method']==method and z['ref']==arms[0]]
++                r.update({k:100*float(diff[k])for k in ('time_reduction','time_reduction_lo','time_reduction_hi')})
++            rows.append(r)
++    f=page('Where to check connectivity on fine maps',
++          'Five dispatch rules   /   the same solver and 90 mm release checks   /   all times include late and rejected attempts',
++          'Bars show the mean over all windows. Intervals resample maps. The two laser groups reuse three maps. ROS 2 has just two maps.')
++    ax=f.add_axes([.073,.224,.49,.48])
++    panel(ax,'A   Time spent per attempt')
++    for i,arm in enumerate(arms):
++        y=[r['ms']for r in rows if r['method']==arm]
++        ax.bar(np.arange(4)+(i-2)*.158,y,width=.142,color=colors[i],label=labels[i])
++    ax.set_xticks(np.arange(4),xlabels)
++    ax.set_ylabel('Backend time (ms)',labelpad=6)
++    ax.grid(axis='y',lw=.6,color=gray,alpha=.55)
++    ax.set_axisbelow(True)
++    h,l=ax.get_legend_handles_labels()
++    f.legend(h,l,loc='center',bbox_to_anchor=(.483,.797),frameon=False,ncol=5,columnspacing=1.6,handlelength=1.3)
++    a=f.add_axes([.678,.224,.265,.48])
++    panel(a,'B   Crop vs full check first')
++    a.axvline(0,ls=':',color=light,zorder=0)
++    for i,r in enumerate(t for t in rows if t['method']=='crop_joint'):
++        x,lo,hi=[r[k]for k in ('time_reduction','time_reduction_lo','time_reduction_hi')]
++        a.plot([lo,hi],[i,i],color=teal,lw=2.1)
++        a.scatter(x,i,s=46,marker='o',color=teal,edgecolors='white',lw=.8,zorder=3)
++        a.annotate(f'{x:.1f}%',(x,i),xytext=(0,10),textcoords='offset points',ha='center',color=ink,weight='bold',fontsize=9)
++    a.set(ylim=(3.39,-.58),yticks=np.arange(4),yticklabels=xlabels)
++    a.set_xlabel('Mean time reduction  ·  95% CI (%)',labelpad=6)
++    a.margins(x=.07)
++    finish(f,'27_order',rows)
++
++if __name__=='__main__':
++    for op in sys.argv[1:] or ['extra','order']:
++        {'extra':extra,'order':order}[op]()
+--- a/verify_book11.py
++++ b/verify_book11.py
+@@ -99,7 +99,7 @@
+             require(row['method']=='gate' or integer(row,'steps')<=limit,tag,key,'step cap')
+             require(not integer(row,'quota_excess') and (quota is None or integer(row,'queries')<=quota),
+                     tag,key,'query cap')
+-        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','referral_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window','ipa_window')):
++        if tag.startswith(('oneclock_','veto_','together_','maps2_window','resource_','junction_','uniform_','reference_','controlled_','capacity_','subcover_','jointcover_','referral_','factor_','bonn_window','bonn_extra_window','laserhold_window','laserextra_window','ipa_window','reserve_','ordering_','order2_','bins_window')):
+             # nearest uses the original GEOS replay as the timed check, then
+             # repeats it outside the clock. The other arms call veto11.finish.
+             geos_ok=(float(row.get('veto_ms') or 0)>0 if row['method']=='nearest' else row.get('veto_code')=='ok')

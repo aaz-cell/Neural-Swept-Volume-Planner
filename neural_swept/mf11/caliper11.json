@@ -1,0 +1,13 @@
+{
+ "version":"11.131",
+ "hypothesis":"A positive clearance path cannot cross a winding separator built from convex-body difference sets. Can it exclude the remaining six routes without extrapolating from nonconvergence?",
+ "seed":121310,
+ "map":"fr079",
+ "footprint":"chisel11",
+ "tasks":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
+ "protocol":"Test every valid path query in this full map and footprint, not just the six failures. Grid vertices are exact coordinates on closed solids. Check the actual source again using only Python's standard library.",
+ "reach":0.487,
+ "inner":0.305,
+ "diameter":0.639999,
+ "clearance":0.09
+}

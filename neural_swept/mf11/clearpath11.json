@@ -1,0 +1,15 @@
+{
+  "version": "11.153",
+  "purpose": "Can an increase in exclusion distance in the proposal only avoid a short invalid bridge in the outer graph? No safety or separation inference is ever made in the auxiliary frame. Geometry and certification are always at the original physical units.",
+  "manifest": "30602a7922dc69f7f63dff20bfdb48ab4531d0c8188f78c4bc2e4d7cc66c6271",
+  "seed": 121530,
+  "level": [
+    4,
+    256
+  ],
+  "buffer": 0.0005,
+  "pitch": 0.035,
+  "horizon": 32,
+  "cap": 60000,
+  "selection": "Posterior. All residual windows after 11.152. The last remaining example motivated an exploratory 90.5 and 87.5 mm proposal check. All saved counts are separate from online results. Only the larger margin is used here. Compare both coordinate directions and both traversal directions."
+}

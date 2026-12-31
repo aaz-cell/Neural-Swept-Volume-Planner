@@ -1,0 +1,13 @@
+{
+  "cap": 35.0,
+  "cpu": 8,
+  "split": "original",
+  "steps": 8,
+  "styles": [
+    "proxy",
+    "proxy_cut",
+    "solid",
+    "solid_cut",
+    "escalate"
+  ]
+}

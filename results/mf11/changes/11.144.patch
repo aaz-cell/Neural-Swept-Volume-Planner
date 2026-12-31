@@ -1,0 +1,193 @@
+--- /dev/null
++++ b/build_shell.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/shell11.cpp" -o "$O/shell11.so.tmp"
++mv "$O/shell11.so.tmp" "$O/shell11.so"
+--- a/ring11.cpp
++++ b/ring11.cpp
+@@ -1,6 +1,14 @@
+ #define MF11_RING
++#define MF11_CAP_TRACE
++#ifdef MF11_CLIP_TURN
++#define rowrequest11 shell11
++#define Demand ShellDemand
++#define RingDemand ShellDemand
++#define match_masks11 match_shell11
++#else
+ #define rowrequest11 ring11
+ #define Demand RingDemand
++#endif
+ #include "rowrequest11.cpp"
+ #undef Demand
+ #undef rowrequest11
+--- a/ring11.py
++++ b/ring11.py
+@@ -37,4 +37,4 @@
+ if __name__=='__main__':
+     for phase in sys.argv[1:]:
+         if phase=='test':test()
+-        else:experiment('ring',S,dict(eager=selected,ring=ring),phase)
++        else:experiment('ring',S,dict(eager=selected,ring=ring),phase,retain_limits=True)
+--- a/rowrequest11.cpp
++++ b/rowrequest11.cpp
+@@ -21,6 +21,9 @@
+  }
+ };
+ 
++#ifdef MF11_CAP_TRACE
++struct RunLimit { size_t n; };
++#endif
+ struct Demand:Plane{
+  using Table=std::vector<std::vector<Link>>;
+  // Deque references into the discovered state set survive lazy insertion.
+@@ -62,6 +65,23 @@
+    }
+    auto& cur=result.r;
+    result.offset=int(labels.size());
++#ifdef MF11_CLIP_TURN
++   // Residual cells give fragmented free sets on their own. Retain the
++   // intersection with two endpoint layers before applying the remainder.
++   // memo is never resized. Recursive calls below create only pose rows.
++   if(turn) {
++     auto &l=get(y,a).r;
++     auto &r=get(y,(a+1)%k).r;
++     size_t i=0,j=0;
++     while(i<l.size()&&j<r.size()){
++       ++intersections;
++       int lo=std::max(l[i].lo,r[j].lo),hi=std::min(l[i].hi,r[j].hi);
++       if(lo<hi)cur.push_back({lo,hi});
++       bool il=l[i].hi<=r[j].hi,ir=r[j].hi<=l[i].hi;
++       i+=il;j+=ir;
++     }
++   } else
++#endif
+    cur.push_back({0,w});
+    for(const auto& e:table[y%factor]){
+      if(cur.empty())break;
+@@ -80,7 +100,13 @@
+      cur.swap(tmp);
+    }
+    nruns+=cur.size();
+-   if(nruns>max_runs)throw std::bad_alloc();
++   if(nruns>max_runs){
++#ifdef MF11_CAP_TRACE
++      throw RunLimit{nruns};
++#else
++      throw std::bad_alloc();
++#endif
++   }
+    if(!turn)for(size_t j=0;j<cur.size();++j)labels.push_back(Node{y,a});
+    return result;
+  }
+@@ -180,5 +206,9 @@
+    counts[0]=double(g.nruns);counts[1]=double(g.intersections);
+    counts[2]=double(g.parts);counts[3]=double(g.turns);
+    return n;
+- }catch(const Late&){return -1;}catch(...){return -2;}
++ }
++#ifdef MF11_CAP_TRACE
++ catch(const RunLimit&c){counts[0]=double(c.n);return -2;}
++#endif
++ catch(const Late&){return -1;}catch(...){return -2;}
+ }
+--- a/rowrequest11.py
++++ b/rowrequest11.py
+@@ -11,7 +11,7 @@
+ selected.argtypes=fast.argtypes
+ selected.restype=fast.restype
+ S=json.loads(Path(__file__).with_suffix('.json').read_text())
+-def audit(g,b,ep,m,k,f,j,rng,*,strict=True):
++def audit(g,b,ep,m,k,f,j,rng,*,strict=True,retain_limits=False):
+     rows={}
+     jobs=list(m.items())
+     rng.shuffle(jobs)
+@@ -29,6 +29,7 @@
+     control,p=rows['eager']
+     ok=control['code']>=0
+     for name,(a,q)in rows.items():
++        if retain_limits and a['code']==-2:continue
+         if ok and (not np.array_equal(q,p)or
+                  any(a[l]!=control[l]for l in ['code','visited','edges','band_turns'])):
+             raise AssertionError((j,a,control))
+@@ -66,7 +67,7 @@
+             v=[r for r in block if r['method']==name]
+             assert len(v)==len(sizes)
+             selected={r['j']for r in sizes if r['code']>=0}
+-            part=[r for r in v if r['j']in selected]
++            part=[r for r in v if r['j']in selected and r['code']>=0]
+             rec=dict(arm=name,f=f,k=k,n=n,inputs=len(v),accepted=sum(r['code']>0 for r in v),
+                      controls=len(part),limit=sum(r['code']<0 for r in v),
+                      ms_all=np.mean([r['elapsed']for r in v]))
+@@ -78,7 +79,7 @@
+     if records:write(OUT/'tables'/(tag+'_dev.csv'),records)
+     print(tag,phase,len(rows),[(i,sum(r['method']==i and r['code']>0 for r in rows)) for i in methods],flush=True)
+ 
+-def experiment(tag,cfg,methods,phase):
++def experiment(tag,cfg,methods,phase,*,retain_limits=False):
+     pin()
+     st=cfg['test_seed']
+     rng=np.random.default_rng(cfg['repeat_seed'])
+@@ -95,7 +96,7 @@
+                     for d in v:
+                         for key in set(d)-{'method'}:d[key]=float(d[key])
+                 else:
+-                    v=audit(g,b,ep,methods,k,f,j,rng,strict=False)
++                    v=audit(g,b,ep,methods,k,f,j,rng,strict=False,retain_limits=retain_limits)
+                     write(x,v)
+                 rows+=v
+             print('elapsed',j,[(v['method'],int(v['elapsed']),v['code'])for v in rows[-len(methods):]],flush=True)
+--- /dev/null
++++ b/shell11.cpp
+@@ -0,0 +1,2 @@
++#define MF11_CLIP_TURN
++#include "ring11.cpp"
+--- /dev/null
++++ b/shell11.json
+@@ -0,0 +1,6 @@
++{
++ "version":"11.144","test_seed":121434,"repeat_seed":121435,
++ "hypothesis":"Avoid the larger number of residual-mask free intervals by intersecting the two endpoint layers before subtracting the rotation-only footprint.",
++ "control":"Same raw tasks and memory limit as 11.143. The eager label refers to 11.139 using complete turn masks.",
++ "advance":"No extra cap failures or path divergence, both large-map median improvements retained. Confirm event counters on all connected small cases."
++}
+--- /dev/null
++++ b/shell11.py
+@@ -0,0 +1,35 @@
++"""Verify the turn intersection before reconsidering a budgeted experiment."""
++from pathlib import Path
++import ctypes as ct
++import sys,json
++from rowrequest11 import selected,experiment,audit,plans
++from ring11 import ring
++from protocol import write,read,pin,OUT
++import numpy as np
++
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++lib=ct.CDLL(str(OUT/'shell11.so'))
++shell=lib.shell11
++shell.argtypes=selected.argtypes
++shell.restype=selected.restype
++
++def tracing():
++    pin()
++    rng=np.random.default_rng(S['test_seed'])
++    lost=[x for x in read(OUT/'ring_dev.csv') if x['method']=='ring' and float(x['code'])==-2]
++    rows=[]
++    for j,name,g,b,ep in plans():
++        for r in lost:
++            if int(float(r['j']))==j:
++                v=audit(g,b,ep,{'eager':selected,'ring':ring,'shell':shell},int(float(r['k'])),int(float(r['f'])),j,rng,strict=False,retain_limits=True)
++                record={row['method']:row for row in v}
++                assert record['ring']['band_runs']>6000000 and record['shell']['code']==record['eager']['code']
++                rows+=v
++                print(j,'runs',[(p['method'],p['band_runs'])for p in v],flush=True)
++    assert len(lost)*3==len(rows)
++    write(OUT/'shell_limits.csv',rows)
++
++if __name__=='__main__':
++    for phase in sys.argv[1:]:
++        if phase=='limit':tracing()
++        else:experiment('shell',S,dict(eager=selected,shell=shell),phase)

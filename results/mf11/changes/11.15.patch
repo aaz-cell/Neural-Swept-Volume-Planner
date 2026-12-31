@@ -1,0 +1,118 @@
+--- a/front11.hpp
++++ b/front11.hpp
+@@ -62,7 +62,7 @@
+   }
+   return check(s,pose(r,c,a),pose(r+dy[j],c+dx[j],a+(j==8)-(j==9)));
+  }
+- int search(int sy,int sx,int gy,int gx,Pose*out,int limit,double sec){
++ int search(int sy,int sx,int gy,int gx,Pose*out,int limit,double sec,double weight){
+   auto tic=std::chrono::steady_clock::now();
+   int start=(sy*nc+sx)*scale,goal=(gy*nc+gx)*scale;
+   if(start<0||goal<0||start>=area||goal>=area||start==goal)return 0;
+@@ -98,17 +98,17 @@
+     if(!allows(r,c,a,j))continue;
+     dist[k]=g;prev[k]=i;
+     double estimate=h*std::hypot(double(gy*scale-y),double(gx*scale-x))+turn*std::min(b,angles-b);
+-    queue.emplace(-(g+estimate),k);
++    queue.emplace(-(g+weight*estimate),k);
+    }
+   }
+   return 0;
+  }
+ };
+ }
+-extern "C" int graph11(Scene*s,int sy,int sx,int gy,int gx,int scale,int angles,double yaw,Pose*out,int limit,double sec,double*info){
++extern "C" int graph11(Scene*s,int sy,int sx,int gy,int gx,int scale,int angles,double yaw,Pose*out,int limit,double sec,double weight,double*info){
+  if(s->rows<=0||s->cols<=0||scale<1||angles<1||double(s->rows)*s->cols*scale*scale*angles>5e7)return -2;
+  Lattice g(*s,scale,angles,yaw);
+- int n=g.search(sy,sx,gy,gx,out,limit,sec);
++ int n=g.search(sy,sx,gy,gx,out,limit,sec,weight);
+  info[0]=g.expanded;info[1]=g.tested;info[2]=g.prepriced;
+  return n;
+ }
+--- a/front11.py
++++ b/front11.py
+@@ -1,6 +1,6 @@
+ """Alternate protocol only: change the front-end path, rest knots and times."""
+ from route11 import *
+-graph=define('graph11',I,P,I,I,I,I,I,I,D,P,I,D,P)
++graph=define('graph11',I,P,I,I,I,I,I,I,D,P,I,D,D,P)
+ 
+ def compact(p):
+  # Only merge identical consecutive lattice increments. Do not take shortcuts.
+@@ -19,11 +19,11 @@
+  c[:,3:]=(np.array([10.,-15.,6.])/t[:,None]**np.arange(3,6))[:,:,None]*d[:,None,:]
+  return c,t
+ 
+-def search_front(s,task,yaw,scale,k,remaining):
++def search_front(s,task,yaw,scale,k,remaining,weight=1.):
+  a,b=task[1:3]
+  if remaining<=0:return -1,None,np.zeros(3)
+  z=np.empty((65536,3));info=np.zeros(3)
+- code=graph(s.handle,*a,*b,scale,k,yaw,ptr(z),len(z),remaining*.001,ptr(info))
++ code=graph(s.handle,*a,*b,scale,k,yaw,ptr(z),len(z),remaining*.001,weight,ptr(info))
+  if code<=0:return code,None,info
+  p=z[:code][::-1].copy()
+  p[:,2]=np.unwrap(p[:,2])
+@@ -41,11 +41,14 @@
+   points,_=path10(g,task)
+   if points is None:return finish(s,g,None,None,ep,v,'front',start,cap)
+   p=np.c_[points,np.full(len(points),yaw)]
+- elif method in ('lattice','still','fine'):
++ elif method in ('lattice','still','fine','cascade','biased','turn'):
+   k=1 if method=='still' else 8
+   scales=[1,2] if method=='fine' and g.r<.3 else [1]
+-  for scale in scales:
+-   code,p,info=search_front(s,task,yaw,scale,k,cap-ms(start))
++  weight=2. if method in ('biased','cascade') else 1.
++  stages=[(1,1),(1,8)] if method in ('cascade','turn') else [(scale,k) for scale in scales]
++  for scale,heading in stages:
++   if heading>1:v['turn_search']=1
++   code,p,info=search_front(s,task,yaw,scale,heading,cap-ms(start),weight)
+    v['expanded']+=int(info[0]);v['graph_edges']+=int(info[1]);v['stencils']+=int(info[2])
+    v['refined']=int(scale>1)
+    if code!=0:break
+--- /dev/null
++++ b/knot11.py
+@@ -0,0 +1,41 @@
++"""Insert supports without changing time, geometry or end PVA at insertion."""
++from solid11 import *
++
++def insert(q,t,c,ids):
++ ids=np.unique(np.array(ids,dtype=int))
++ assert len(ids) and min(ids)>=0 and max(ids)<len(t)
++ mid=t[ids]*.5
++ # The constant term of the shifted right polynomial is the new knot.
++ # Recover all support positions from the *current*, updated polynomial.
++ knots=np.vstack((c[:,0],basis(t[-1])@c[-1]))
++ vals=(basis(mid)[:,None,:]@c[ids])[:,0]
++ new=np.insert(knots,ids+1,vals,axis=0)
++ new[[0,-1]]=q[[0,-1]]
++ dt=t.copy();dt[ids]=mid
++ dt=np.insert(dt,ids,mid)
++ # Current curve is the clamped minimum-jerk solution on this grid too:
++ # it was optimal over the larger set without the new interpolation rows.
++ f=coeff(new,dt)
++ return new,dt,f
++
++def test():
++ rng=np.random.default_rng(12005)
++ from repair11 import dynamic_ok,metrics
++ worst=np.zeros(4)
++ for j in range(80):
++  n=int(rng.integers(3,19))
++  t=rng.uniform(1.2,4.1,size=n)
++  q=rng.normal(size=(n+1,3)).cumsum(0)
++  c=coeff(q,t)
++  ids=np.unique(rng.integers(0,n,n))
++  p,w,g=insert(q,t,c,ids)
++  assert abs(t.sum()-w.sum())<1e-10
++  x=np.linspace(0,t.sum(),137)
++  def at(d,v,k):
++   a=np.r_[0,v.cumsum()];ix=np.searchsorted(a[1:],x).clip(0,len(v)-1)
++   return (basis(x-a[ix],k)[:,None]@d[ix])[:,0]
++  worst[:3]=np.maximum(worst[:3],[np.max(abs(at(c,t,k)-at(g,w,k))) for k in range(3)])
++  worst[3]=max(worst[3],abs(metrics(c,t)['jerk']-metrics(g,w)['jerk']))
++ assert worst.max()<1e-6,worst
++ print('80 knot insertion identities, maximum PVA and jerk errors',worst)
++if __name__=='__main__':test()

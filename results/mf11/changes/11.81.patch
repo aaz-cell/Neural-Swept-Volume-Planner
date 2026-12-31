@@ -1,0 +1,293 @@
+--- a/entry11.py
++++ b/entry11.py
+@@ -84,9 +84,11 @@
+         r.update(through_return_ms=(time.perf_counter()-start)*1000)
+         return Result(r,p)
+ 
+-    def repair(self,name,poses,durations,*,cap_ms=35.,strategy='gate'):
++    def repair(self,name,poses,durations,*,cap_ms=35.,strategy='gate',review='archive'):
+         """Free SE(2), continuous lifted yaw, zero endpoint velocity/acceleration.
+         The time sum is fixed. Use the returned breakpoints, which can differ.
++        archive repeats the full unaccelerated GEOS loop outside the cap.
++        deadline includes GEOS predicates for the same schedules inside the cap.
+         """
+         start=time.perf_counter()
+         cap=_cap(cap_ms)
+@@ -98,6 +100,22 @@
+             raise ValueError('bad time intervals or unwrapped SE(2) poses')
+         g=self._grid
+         sc=(name,q,t,np.empty((0,2)))
++        if review=='deadline':
++            from oneclock11 import execute
++            if strategy not in ('gate','base','batch','detour'):
++                raise ValueError('unknown local strategy')
++            row,plan=execute(g,sc,name,strategy,cap)
++            elapsed=1000*(time.perf_counter()-start)
++            row.update(backend_with_adapter_ms=elapsed,through_return_ms=elapsed,
++                       adapter_overrun_ms=max(0.,elapsed-cap),review=review)
++            if elapsed>cap:
++                row.update(success=0,reason='timeout')
++                plan=None
++            if plan is not None and (not row['success'] or row['integer_code']!=1 or
++                    row['veto_code']!='ok' or row['wrong'] or not np.isfinite(row['lower']) or row['lower']<SAFE):
++                raise RuntimeError("unchecked trajectory")
++            return Result(row,plan)
++        if review!='archive':raise ValueError('unknown review protocol')
+         if strategy in ('gate','base','batch'):
+             r,p=common(g,sc,name,strategy,cap)
+         elif strategy=='detour':
+--- /dev/null
++++ b/frontier11.py
+@@ -0,0 +1,136 @@
++"""Outcome and cost figures. Sources are kept next to the vector versions."""
++from figures11 import *
++from collections import Counter
++from protocol import load as scene_data
++
++def feasibility():
++    book=read(OUT/'closure.csv')
++    outcomes={r['uid']:r['outcome']for r in book}
++    rows=[]
++    for ds in DATASETS+['all']:
++        a=[x for x in read(OUT/'parity_original.csv')if x['method']=='memo' and (ds=='all'or x['dataset']==ds)]
++        assert all(outcomes[x['uid']]=='feasible'for x in a if int(x['success']))
++        d=Counter(outcomes[x['uid']] for x in a)
++        on=sum(int(x['success'])for x in a)
++        counts=dict(online=on,offline=d['feasible']-on,endpoint=d['fixed_endpoint'],
++                    disconnected=d['geometry_path']+d['nav_ball'],horizon=d['duration'])
++        assert sum(counts.values())==len(a)
++        rows.append(dict(dataset=ds,n=len(a),**counts))
++    write(FIG/'10_bounds.csv',rows)
++    fig=plt.figure(figsize=(10.5,5.6))
++    title(fig,'10   /   Attainability','Which windows have a feasible repair at fixed duration?',
++          'Original 3,050 first windows. The same geometric endpoints, PVA conditions and total duration are required.')
++    a=fig.add_axes([.117,.211,.523,.48]);b=fig.add_axes([.681,.211,.3,.48])
++    x=np.arange(len(rows));base=np.zeros(len(rows))
++    fields=('online','offline','endpoint','disconnected','horizon')
++    colors=(SEA,CYAN,GOLD,RUST,PURPLE)
++    labels=('35 ms','Offline only','Endpoints','No path','Too short')
++    for k,col,label in zip(fields,colors,labels):
++        y=np.array([100*r[k]/r['n'] for r in rows])
++        a.barh(x,y,left=base,height=.61,color=col,label=label)
++        base+=y
++    a.set_yticks(x,[DS[r['dataset']]for r in rows])
++    a.set_xlim(0,100);a.invert_yaxis();a.set_xlabel('Share of repair tasks (%)')
++    a.set_ylim(len(rows)-.5,-.5);a.grid(axis='x',color=FOG,linewidth=.75)
++    b.axis('off');b.set_xlim(-.6,4.6);b.set_ylim(len(rows)-.5,-.5)
++    for j,label in enumerate(('35 ms','Later','Fixed','Path','Time')):
++        b.text(j,-.72,label,ha='center',va='bottom',color=colors[j],weight='bold')
++        for i,row in enumerate(rows):
++            b.text(j,i,f"{row[fields[j]]:,}",ha='center',va='center',color=INK if row[fields[j]] else GREY,
++                   weight='bold'if i==len(rows)-1 else 'normal')
++    for ax in [a,b]:ax.axhline(len(rows)-1.5,c=INK,lw=.6)
++    a.legend(loc='lower left',bbox_to_anchor=(-.04,1.08),ncol=5,columnspacing=1.2,handlelength=1.4)
++    note(fig,'Memo, parity protocol. Offline positives allow extra interior knots. Negative tests are necessary conditions for this fixed problem.')
++    finish(fig,'10_bounds')
++
++def trajectory(g,body,c,t,m):
++    u=(np.arange(m)/m*t[:,None]).reshape(-1)
++    p=sample(c,t,m)
++    flat=np.r_[u,0.]
++    z=np.power(np.r_[u,t[-1]][:,None],np.arange(5))
++    deriv=c[:,1:]*np.arange(1,6)[None,:,None]
++    d=np.einsum('ij,ijk->ik',z,np.concatenate([np.repeat(deriv,m,axis=0),deriv[-1:]]))
++    t0=np.r_[np.cumsum(t)-t,t.sum()]
++    times=flat+np.r_[np.repeat(t0[:-1],m),t0[-1]]
++    return p,times,g.distances(body,p),np.linalg.norm(d[:,:2],axis=1)
++
++def horizons():
++    uid='random.random512-25-0.map.1712'
++    job=next(k for k in old.spec() if k[1]=='random512-25-0.map')
++    g,all_items=scene_data(job)
++    sc=next(s for r,s in all_items if key(r)==uid)
++    body=partition(sc[0])[0]
++    with np.load(OUT/'cones'/'certified.npz',allow_pickle=False)as z:
++        c,t=z['c'],z['t']
++    assert abs(sum(t)-sum(sc[2]))<1.e-7
++    init=sample(coeff(sc[1],sc[2]),sc[2],40)
++    p,times,clear,v=trajectory(g,body,c,t,6)
++    assert clear.min()>=.09 and v.max()<1.25001
++    fig=plt.figure(figsize=(11.3,6.15))
++    title(fig,'11   /   Fixed duration','A 45.6 s window in a dense Random map',
++          'The final offline witness used 480 pieces. A conservative full-trajectory lower bound of 90.000091 mm leaves almost no margin.')
++    a=fig.add_axes([.07,.16,.425,.535]);b=fig.add_axes([.595,.435,.365,.248]);d=fig.add_axes([.595,.166,.365,.176])
++    xy=g.local(p[:,:2]);original=g.local(init[:,:2])
++    scene(a,g,np.concatenate((xy,original)),1.)
++    a.plot(*original.T,color=RUST,ls='--',lw=1.2,label='Input')
++    a.plot(*xy.T,color=SEA,lw=1.8,label='Verified')
++    for pose in p[::160]:
++        a.add_patch(Polygon(footprint(g,body,pose),facecolor=mpl.colors.to_rgba(SEA,.14),edgecolor=SEA,linewidth=.6))
++    a.scatter(*xy[[0,-1]].T,c=[CYAN,INK],s=20,zorder=5)
++    a.legend(loc='upper left',ncol=2,bbox_to_anchor=(0,1.16))
++    b.plot(times,clear*1000,lw=1,color=SEA)
++    b.axhline(90,color=RUST,ls='--',linewidth=1)
++    b.set_ylim(bottom=0);b.set_xticklabels([])
++    panel(b,'Clearance along the verified trajectory','mm')
++    d.plot(times,v,color=CYAN,lw=1.2)
++    d.axhline(1.25,color=RUST,ls='--',linewidth=1)
++    d.set_ylim(-.03,1.37);d.set_ylabel('Speed (m/s)');d.set_xlabel('Time (s)')
++    for ax in [d,b]:ax.set_xlim(0,t.sum());ax.grid(axis='y',color=FOG)
++    note(fig,'Task 1712. Lines show sampled GEOS distances and velocities. Independent continuous checks decide acceptance. Offline diagnosis only.')
++    write(FIG/'11_duration.csv', [dict(time=s,x=y[0],y=y[1],yaw=y[2],sample=d,speed=w)for s,y,d,w in zip(times,p,clear,v,strict=True)])
++    finish(fig,'11_duration')
++
++def scan():
++    from slam11 import real_map,real_jobs,prepare_real
++    from trial11 import shapes
++    shapes()
++    uid='ros2.glass.27.rect.0.05'
++    r=next(r for r in read(OUT/'scan_book.csv')if r['uid']==uid and r['kind']=='local')
++    assert r['outcome']=='constructed'
++    job=next(k for k in real_jobs()if k[1]=='glass' and k[2]=='rect')
++    g,_=real_map('glass')
++    sc=next(s for m,s in prepare_real(job)if m['uid']==uid)
++    with np.load(OUT/r['archive'],allow_pickle=False)as z:
++        c,t=z[r['key']+'_c'],z[r['key']+'_t']
++        assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++    body=partition(sc[0])[0]
++    fig=plt.figure(figsize=(10.5,5.75))
++    title(fig,'12   /   Recorded map','A wider spatial search can reveal a detour',
++          'Glass map · local task 27 · 26 s. The map is recorded. All trajectories and tests are offline simulation.')
++    a=fig.add_axes([.07,.17,.45,.52]);b=fig.add_axes([.604,.2,.36,.445])
++    data=[]
++    # Display only coordinates, poses and measured distances, not the source raster.
++    for label,C,T,color,ls in [('Input',coeff(sc[1],sc[2]),sc[2],RUST,'--'),('Detour',c,t,SEA,'-')]:
++        p,times,d,v=trajectory(g,body,C,T,64)
++        origin=sc[1][0,:2]
++        xy=p[:,:2]-origin
++        a.plot(*xy.T,ls=ls,color=color,lw=1.8,label=label)
++        if label=='Detour':assert d.min()>=.09
++        for pose in p[::max(len(p)//7,1)]:
++            a.add_patch(Polygon(body@old.rot(pose[2]).T+pose[:2]-origin,edgecolor=color,facecolor=mpl.colors.to_rgba(color,.07),linewidth=.67))
++        a.scatter(*xy[[0,-1]].T,color=INK,s=14,zorder=5)
++        b.plot(times,d*1000,color=color,ls=ls,lw=1.5,label=label)
++        data.extend(dict(plan=label,s=s,x=u[0],y=u[1],yaw=u[2],sample=v)for u,s,v in zip(p,times,d,strict=True))
++    a.set_aspect('equal');a.set_xlabel('Relative x (m)');a.set_ylabel('Relative y (m)')
++    b.axhline(90,ls=':',c=INK,lw=.9)
++    b.text(t.sum()*.994,99,'90 mm',ha='right',va='bottom',fontsize=8)
++    b.set_xlabel('Time (s)');b.set_xlim(0,t.sum());b.set_ylim(bottom=-10)
++    panel(b,'Unsigned footprint clearance','mm')
++    a.grid(c=FOG);a.legend(ncol=2,loc='upper center',bbox_to_anchor=(.5,1.155))
++    note(fig,'Relative poses use the original map axes. Unsigned distance is zero on overlap. Full occupied cells were verified.')
++    write(FIG/'12_glass.csv',data)
++    finish(fig,'12_glass')
++if __name__=='__main__':
++    pin()
++    for cmd in (sys.argv[1:] or ('bounds','duration','glass')):
++        {'bounds':feasibility,'duration':horizons,'glass':scan}[cmd]()
+--- /dev/null
++++ b/oneclock11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.81",
++ "cap_ms":35,
++ "seed":118101,
++ "clock":"cold per-trajectory state, resident static map and robot. Inputs copied into local arrays. Geometry, all optimizer attempts, historical interval + dense schedules, continuous limits, separate dyadic proof, GEOS independent threshold and adaptive + dense predicates, refusal and read-only output preparation included. Original unaccelerated GEOS archival reproduction additionally vetoes all accepted plans after timing. No preemption.",
++ "methods":["B2","B3","B5","C0","C5","C6","base","gate"],
++ "contrasts":[["gate","B2"],["gate","B3"],["gate","B5"],["gate","C0"],["gate","C5"],["gate","C6"],["gate","base"],["base","B2"],["base","C6"]],
++ "design":"One reserved timing run of all 3050 original cached windows and 2098 formerly sealed repair tasks. Previously inspected. Use all-new-task batches separately. Apply the same checks on both arms. Do not change algorithms or choose best clock.",
++ "additional":{"ros2":["B2","B5","C6","base","gate","detour"],"rosplus":["B2","B5","C6","base","gate","detour"],"city":["B2","B5","C6","base","gate"]},
++ "counts":{"rosplus":218,"ros2":169,"city":451}
++}
+--- /dev/null
++++ b/oneclock11.py
+@@ -0,0 +1,48 @@
++"""End-to-end cap including three independent representations. No fallback clocks."""
++from common11 import common
++from veto11 import finish, control
++from trial11 import startup
++from flat11 import trial_flat
++from integer11 import paired11, now, ms, BASES, OUT
++import json
++from pathlib import Path
++import numpy as np
++import sys
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def execute(g,sc,name,method,cap):
++    """Every method receives exactly one call of the same geometry pipeline."""
++    start=now()
++    shape,poses,seconds,points=sc
++    q=np.array(poses,order='C',dtype=np.float64,copy=True)
++    t=np.array(seconds,order='C',dtype=np.float64,copy=True)
++    if (shape!=name or t.ndim!=1 or q.shape!=(len(t)+1,3) or
++        not np.isfinite(t).all() or t.min()<=0 or not np.isfinite(q).all() or
++        cap<=0 or not np.isfinite(cap)):
++        raise ValueError('bad input to timed repair')
++    task=(shape,q,t,points)
++    if method=='detour':
++        if g.discs or g.r>=.1:raise ValueError('fine occupancy cells required')
++        r,p=trial_flat(g,task,name,method,cap)
++    else:
++        r,p=common(g,task,name,method,cap)
++    r.update(before_veto_ms=ms(start),provisional=int(p is not None))
++    if p is not None:
++        p=finish(g,task,name,r,p,'checked')
++        if p is not None:
++            p.coefficients.setflags(write=False)
++            p.durations.setflags(write=False)
++    dt=ms(start)
++    r.update(ms=dt,over=max(0.,dt-cap),before_deadline=r['reason'])
++    if dt>cap:r.update(success=0,reason='timeout');p=None
++    if (p is not None)!=bool(r['success']):raise RuntimeError('invalid final state')
++    return r,p
++
++def run(split):
++    names=SPEC['additional'].get(split,SPEC['methods'])
++    startup(names)
++    ext={'population':SPEC['counts'][split]} if split in SPEC['counts']else {}
++    paired11.compare('oneclock_'+split,split,False,names,SPEC['cap_ms'],SPEC['seed'],
++                     execute,control,stamp=SPEC,**ext)
++if __name__=='__main__':
++    for s in sys.argv[1:]:run(s)
+--- /dev/null
++++ b/test_oneclock11.py
+@@ -0,0 +1,48 @@
++"""No probability, time budget or veto can mask an unsafe result."""
++from entry11 import World,footprint
++from protocol import OUT,write
++from unittest.mock import patch
++import numpy as np
++from block import joints
++from test_entry11 import refused
++from oneclock11 import execute
++
++def test():
++    rows=[]
++    name=footprint([[-.28,-.22],[.28,-.22],[.28,.22],[-.28,.22]])
++    occ=np.zeros((14,18),bool)
++    occ[7,8]=True
++    world=World(occ,1.)
++    q=np.linspace([4.5,7.24,0.],[12.5,7.24,0.],9)
++    t=np.full(8,2.6)
++    refused(world.repair,name,q,t,review='skip')
++    refused(world.repair,name,q,t,strategy='B2',review='deadline')
++    def test_case(case,success,cap=500.):
++        result=world.repair(name,q,t,cap_ms=cap,review='deadline')
++        p=result.plan
++        z=result.stats
++        assert bool(z['success'])==success==(p is not None)
++        if p is not None:
++            assert z['through_return_ms']<=cap and z['ms']<=cap
++            assert z['veto_code']=='ok' and z['veto_scheduled']>0 and z['integer_code']==1
++            assert not p.coefficients.flags.writeable and not p.durations.flags.writeable
++            j=joints(p.coefficients,p.durations)
++            assert np.max(abs(j[0,:-1]-j[1,1:]))<1.e-7
++            assert abs(t.sum()-p.durations.sum())<1.e-7
++        rows.append(dict(case=case,**z))
++    test_case('unmodified',True)
++    with patch('veto11.geos',return_value=('unresolved',{})):
++        test_case('predicate_uncertain',False)
++        assert rows[-1]['reason']=='veto_unresolved'
++    with patch('veto11.threshold',return_value=('witness',0.,0.,1,1)):
++        test_case('hull_refusal',False)
++        assert rows[-1]['reason']=='veto_threshold_witness'
++    with patch('oneclock11.ms',return_value=501.):
++        test_case('late_safe',False)
++        assert rows[-1]['reason']=='timeout' and rows[-1]['veto_code']=='ok'
++    test_case('expired',False,1.e-9)
++    test_case('fresh',True)
++    write(OUT/'oneclock_tests.csv',rows)
++    print({z['case']:z['reason'] for z in rows})
++
++if __name__=='__main__':test()

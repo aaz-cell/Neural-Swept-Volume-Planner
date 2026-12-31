@@ -1,0 +1,11 @@
+{
+ "version":"11.176",
+ "population":"Same 30 bitmaps and body pair as the even-4 crossover, all new unordered endpoint pairs. Selection by index only. No scores have been observed when defining the reserve policies.",
+ "scenario":"even-5",
+ "rows":20,
+ "selection":"Evenly spaced indices after removing all earlier endpoint pairs in both directions. Same MF10 prep, same footprints and resolution design, no dropping hard failures. Count all direct, endpoint and first-repair outcomes.",
+ "cell_m":[1.0,0.8],
+ "bodies":["rect","bay11"],
+ "bay11":[[-0.40,-0.30],[0.40,-0.30],[0.40,-0.14],[0.06,-0.14],[0.06,0.12],[0.40,0.12],[0.40,0.30],[-0.40,0.30]],
+ "nfiles":30
+}

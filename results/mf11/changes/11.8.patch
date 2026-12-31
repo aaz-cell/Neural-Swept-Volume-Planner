@@ -1,0 +1,161 @@
+--- /dev/null
++++ b/experiments.json
+@@ -0,0 +1,65 @@
++{
++  "baseline_commit": "63ebcda36228725306bb231262240eb5c8279f5e",
++  "clearance_m": 0.09,
++  "frozen_cases": 3850,
++  "local_denominator": 3050,
++  "route_denominator": 3295,
++  "backend_ms": 35,
++  "route_ms": 500,
++  "methods": {
++    "11.1": "solid",
++    "11.2": [
++      "exchange",
++      "cut"
++    ],
++    "11.3": [
++      "pending",
++      "regular",
++      "balanced",
++      "paired"
++    ],
++    "11.4": [
++      "ribbon",
++      "side",
++      "escape",
++      "soft"
++    ],
++    "11.5": [
++      "locked",
++      "patch",
++      "expand"
++    ],
++    "11.6": [
++      "prune",
++      "planes",
++      "active_*"
++    ],
++    "11.7": [
++      "strip_full",
++      "strip_*",
++      "strip_hindsight"
++    ],
++    "11.8": [
++      "strip_band*"
++    ]
++  },
++  "slots": {
++    "timed_cpu": 8,
++    "pilot_cpu": 10,
++    "OMP_NUM_THREADS": 1,
++    "OPENBLAS_NUM_THREADS": 1,
++    "MKL_NUM_THREADS": 1
++  },
++  "nn_tests": {
++    "joint_metric": "success gain >= 0.03 or lower confidence limit >= -0.01 and either runtime reduction >= 0.15 or queries reduction >= 0.25 and time non-increasing",
++    "seeds": [
++      1101,
++      1102,
++      1103
++    ],
++    "bootstrap": 10000,
++    "seed": 112027,
++    "reference": "strongest validation-only geometric method, no public labels used",
++    "validation": "synthetic held-out only"
++  }
++}
+--- a/lazy11.hpp
++++ b/lazy11.hpp
+@@ -3,21 +3,22 @@
+ // every chain cost. If the minimizer visits no dropped positive penalty,
+ // it also minimizes the fully evaluated finite problem.
+ extern "C" int lazy11(Scene*s,const Pose*q,const V*dir,int n,int radius,double h,double target,
+-                      double beta,int mode,unsigned char*keep,Pose*out,double*stats){
++                      double beta,int mode,unsigned char*keep,Pose*out,double*stats,const int*center){
+  int m=2*radius+1,cols=2*m-1;
+  using Vec=std::vector<double>;
+  const double infinity=1e30;
+  Vec dp(m*m),next(m*m);
+  std::vector<int> parent((n+1)*m*m,-1),idx(n+1,radius);
+  std::vector<V> relative((n+1)*m);
+- for(int j=0;j<=n;++j)for(int a=0;a<m;++a)relative[j*m+a]=dir[j]*(h*(a-radius));
++ auto seed=[&](int k){return center?center[k]:0;};
++ for(int j=0;j<=n;++j)for(int a=0;a<m;++a)relative[j*m+a]=dir[j]*(h*(a-radius+seed(j)));
+  auto off=[&](int j,int a){return relative[j*m+a];};
+  Vec costs((n*2)*cols,0.);
+  auto state=[&](int row,int j){
+   int k=1+row/2;
+   if(row%2==1)return Pose{q[k].p+off(k,j),q[k].a};
+   Pose p=(q[k]+q[k-1])*.5;
+-  p.p=p.p+(dir[k]+dir[k-1])*((j-2*radius)*h*.25);
++  p.p=p.p+(dir[k]+dir[k-1])*((j-2*radius+seed(k)+seed(k-1))*h*.25);
+   return p;
+  };
+  auto risk=[&](Pose p,double cap){
+@@ -50,6 +51,7 @@
+    for(int a=0;a<m;++a){
+     if(k==1&&a!=radius)continue;
+     for(int b=l;b<=r;++b){
++     if(center && std::abs(b-radius+seed(k))>9)continue;
+      int key=a*m+b;
+      V change=off(k,b)-off(k-1,a);
+      double inertia=(k==1||k==n?5.:2.5)*change.sq();
+--- a/strip11.py
++++ b/strip11.py
+@@ -1,5 +1,5 @@
+ from solid11 import *
+-native_strip=define('lazy11',I,P,P,P,I,I,D,D,D,I,P,P,P)
++native_strip=define('lazy11',I,P,P,P,I,I,D,D,D,I,P,P,P,P)
+ def normals(q,style='axis'):
+  x=q[:,:2]
+  if style=='axis':
+@@ -11,12 +11,15 @@
+  v[r<1e-6]=np.c_[np.cos(q[r<1e-6,2]),np.sin(q[r<1e-6,2])]
+  v=v/np.maximum(1e-6,np.linalg.norm(v,axis=1))[:,None]
+  return arr(np.c_[-v[:,1],v[:,0]])
+-def project(s,q,dir_,mask,mode=0,rad=9,target=.133,bend=3.):
++def project(s,q,dir_,mask,mode=0,rad=9,target=.133,bend=3.,center=None):
+  q=arr(q);dir_=arr(dir_);n=len(q)-1
+  assert dir_.shape==(n+1,2) and q.shape==(n+1,3) and n>1 and mask.dtype==np.uint8 and mask.shape==(2*n,) and mask.flags.c_contiguous and 0<rad<=40
+  z=np.empty_like(q)
+  info=np.zeros(3)
+- rc=native_strip(s.handle,ptr(q),ptr(dir_),n,rad,(2*s.radius+.52)/rad,target,bend,mode,ptr(mask),ptr(z),ptr(info))
++ if center is not None:
++  center=np.ascontiguousarray(center,np.int32)
++  assert center.shape==(n+1,) and np.max(abs(center))<=9 and center[0]==center[-1]==0
++ rc=native_strip(s.handle,ptr(q),ptr(dir_),n,rad,(2*s.radius+.52)/(rad if center is None else 9),target,bend,mode,ptr(mask),ptr(z),ptr(info),None if center is None else ptr(center))
+  if rc<0:raise ArithmeticError('chain')
+  return z,info
+ def oracle(s,q,dir_,rad=9):
+@@ -27,6 +30,29 @@
+  n=len(q)-1
+  v=normals(q)
+  mask=np.zeros(2*n,np.uint8)
++ if k.startswith('band'):
++  label,width=k.split('-')
++  w=int(width);h=(2*s.radius+.52)/9
++  center=np.zeros(len(q),dtype=np.int32)
++  if label=='bandoracle':
++   tic=time.perf_counter();a=s.counts()
++   seed,info=project(s,q,v,np.ones(2*n,np.uint8))
++   center=np.rint(((seed[:,:2]-q[:,:2])*v).sum(1)/h).astype(np.int32)
++   stats['oracle_ms']+=(time.perf_counter()-tic)*1000
++   stats['oracle_pairs']+=s.counts()['pairs']-a['pairs']
++  elif label=='bandrand':
++   center[1:-1]=np.random.default_rng(2103+n).integers(-2,3,n-1)
++  elif label=='bandhand':
++   rows=s.query(q,.135)
++   vanish=(rows[:,2:4]*v).sum(1)
++   center=np.rint(((.135-rows[:,0])*np.sign(vanish)/np.maximum(.5,abs(vanish)))/h).clip(-9,9).astype(np.int32)
++   center[[0,-1]]=0
++  elif label=='bandcoarse':center=None
++  elif label!='bandzero':raise ValueError(label)
++  mask[:]=1
++  z,info=project(s,q,v,mask,0,w,center=center)
++  stats['passes']+=info[1];stats['touched']+=info[2]
++  return z,info[0]
+  mode=dict(risk=1,near=2,wide=3,lazy=4,full=0,sparse=0,random=0,hindsight=0)[k]
+  if k=='full':mask[:]=1
+  if k=='sparse':mask[::2]=1

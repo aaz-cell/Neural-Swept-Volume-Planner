@@ -1,0 +1,582 @@
+--- /dev/null
++++ b/integer11.json
+@@ -0,0 +1,11 @@
++{
++ "version":"11.55",
++ "seeds":{"window":115501,"route":115502},
++ "budgets":{"window":35,"route":500},
++ "window":{"dev":["memo","axial","extra"], "original":["memo","axial","extra"], "sealed":["memo","axial","extra"], "unseen":["memo","axial"], "ros2":["memo","axial"]},
++ "route":{"dev":["bracket","axial","multi"], "original":["bracket","axial","multi"], "sealed":["bracket","axial"], "unseen":["bracket","axial"]},
++ "anchors":{"window":"memo","route":"bracket"},
++ "primary":{"window":[["axial","memo"],["extra","memo"]],"route":[["axial","bracket"]]},
++ "online":"One clock. Keep whole-entity native gate, continuous dynamics, closure and all search costs. Window uses full MF10 interval and dense batch checks on every accepted result. Axial independently covers the entire curve with an outward interval proof inside the clock. Extra additionally includes the GEOS threshold test inside that clock.",
++ "offline":"No new proposals. Also compare every acceptance to original geometry and independent temporal coverage; any unresolved result vetoes. No inclusion of resubstituted historical tests in the untouched cohort."
++}
+--- /dev/null
++++ b/integer11.py
+@@ -0,0 +1,100 @@
++"""11.55. An independent, timed interval gate. The extra replay is a veto only."""
++import os
++os.environ.setdefault('MF11_TUBE','axial')
++import dyadic11 as exact
++from route11 import AxialMap, full_audit
++from route_clock11 import solve as route_engine, supplement
++from clock11 import *
++import paired11
++from certified11 import stacked,threshold,joints,limits
++SPEC=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def check_map(g):
++    if not isinstance(g,Grid) or not hasattr(g,'tree') or g.a.dtype!=np.bool_ or type(g.discs)not in (bool,np.bool_):
++        raise ValueError('initialized static whole-cell grid required')
++    if exact.tube!='axial':raise RuntimeError('choose MF11_TUBE=axial')
++
++def window(g,sc,name,kind,cap):
++    if kind=='memo':return timed(g,sc,'memo',cap)
++    start=now()
++    check_map(g)
++    if kind not in ('axial','extra') or not np.isfinite(cap)or cap<=0:raise ValueError('bad method or budget')
++    key,q,t,o=sc
++    body=partition(name)[0]
++    q=arr(q);t=arr(t)
++    if (key!=name or t.ndim!=1 or len(t)<2 or q.shape!=(len(t)+1,3) or not np.isfinite(q).all() or
++            not np.isfinite(t).all() or t.min()<=0 or not sh.Polygon(body).is_valid):raise ValueError('bad trajectory')
++    if kind=='extra':
++        r,p=dispatch(g,(key,q,t,o),'memo',cap)
++    else:
++        result={}
++        gate=Review(g)
++        r,c=stacked(gate,(key,q,t,o),'memo',cap,record=result)
++        r.update(review_poses=gate.n,review_pairs=gate.pairs,review_cells=gate.cells,
++                third_inside=r['audit_ms'],inner_ms=r['ms'],audit_ms=0.,raw_reason=r['reason'])
++        p=None
++        if c is not None:
++            d=result['durations']
++            status,info=limits(c,d)
++            ep=joints(c,d)
++            if (abs(d.sum()-t.sum())>1.e-7 or np.max(abs(ep[0,-1]-bc0(q)[3:]))>1.e-7 or
++                np.max(abs(ep[1,0]-bc0(q)[:3]))>1.e-7):r.update(success=0,reason='endpoints')
++            elif not (status==1).all():r.update(success=0,reason='continuous_limits')
++            else:
++                r.update(derivative_upper=info[:,1].max())
++                p=Plan(c,d)
++    if p is not None:
++        tic=now()
++        proof=exact.verify(g,body,p.coefficients,p.durations)
++        r.update(integer_ms=ms(tic),**{'integer_'+k:v for k,v in proof.items()})
++        if proof['code']!=1:r.update(success=0,reason='integer_'+proof['status']);p=None
++        elif not r['success'] or r['wrong'] or min(r['lower'],r['area_lower'])<SAFE:
++            raise AssertionError('proof chain disagreement')
++    elapsed=ms(start)
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def audit_window(g,sc,name,kind,r,p):
++    tic=now()
++    replay_candidate(g,sc,r,p)
++    if kind=='axial' and r['success']:
++        why,lo,_,calls,_=threshold(g,partition(name)[0],p.coefficients,p.durations)
++        r.update(extra_why=why,extra_calls=calls)
++        if why!='ok' or lo<SAFE:r.update(success=0,reason='geos_'+why,wrong=int(why=='witness'))
++    r.update(audit_ms=ms(tic))
++
++def route(g,task,name,kind,cap):
++    if kind=='bracket':return route_engine(g,task,name,kind,cap)
++    start=now()
++    check_map(g)
++    if kind not in ('axial','multi'):raise ValueError(kind)
++    r,p=route_engine(AxialMap(g),task,name,'bracket' if kind=='axial' else 'expand',cap)
++    if p is not None:
++        if r['integer_code']!=1:raise AssertionError('missing sweep enclosure')
++        r['integer_ms']=r['independent_inside']
++    elapsed=ms(start)
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def audit_route(g,task,name,k,r,p):
++    tic=now()
++    if k!='bracket':
++        ep=np.c_[g.world(np.array(task[1:3])),np.repeat(np.pi/2 if g.discs else g.origin[2],2)]
++        status,measure=full_audit(g,partition(name)[0],p.coefficients,p.durations,ep)
++        if status!='ok':
++            r.update(reason='geos_'+status,success=0,wrong=int(status=='witness'),audit_ms=ms(tic))
++            return
++        r.update(measure)
++        r['hulls_ms']=ms(tic)
++    supplement(g,name,r,p)
++    r.update(audit_ms=ms(tic))
++
++def run(kind,split):
++    assert kind in ('window','route')
++    local=kind=='window'
++    paired11.compare('bound'+kind+'_'+split,split,not local,SPEC[kind][split],SPEC['budgets'][kind],
++                     SPEC['seeds'][kind],window if local else route,audit_window if local else audit_route,stamp=SPEC)
++if __name__=='__main__':
++    for key in sys.argv[1:]:run(*key.split(':'))
+--- /dev/null
++++ b/navcut11.py
+@@ -0,0 +1,158 @@
++"""Independent Nav2 obstruction proof. Exact fraction comparisons, no SciPy/GEOS
++distance or floating point raster transform. The raster is an *outer* set.
++"""
++from protocol import *
++from fractions import Fraction as Rat
++from math import isqrt
++
++def radial_cert(vertices,r):
++    # A convex polygon contains the disk iff the center is in every
++    # inward half space offset by r. Check orientation and convexity first.
++    v=[tuple(Rat(float(x)) for x in a) for a in vertices]
++    area=sum(x*b-y*a for (x,y),(a,b) in zip(v,v[1:]+v[:1]))
++    if area<0:v=v[::-1]
++    for (x,y),(a,b) in zip(v,v[1:]+v[:1]):
++        u=a-x;w=b-y
++        for i,j in v:
++            assert u*(j-y)-w*(i-x)>=0
++        c=x*b-y*a
++        assert c>0 and c*c>=r*r*(u*u+w*w)
++
++def upper(a,f):
++    # In units 1/(2*f) cells. For each subcell choose one obstacle whose
++    # *worst* squared distance on the full closed subcell is smallest.
++    # Rectangles are Cartesian products so the maximum separates in x,y.
++    # Only the axis-wise differences of small indices enter arithmetic.
++    h,w=a.shape
++    assert 1<=f<=64 and 2*max(h,w)*f<30000
++    def axis(n):
++        t=(2*np.arange(n*f,dtype=np.int32)+1)[:,None]
++        centers=(2*np.arange(n,dtype=np.int32)+1)*f
++        return np.maximum(abs(t-centers)+1-f,0)**2
++    x=axis(w);y=axis(h)
++    costs=np.zeros((h,w*f),np.int32)
++    for i,row in enumerate(a):
++        costs[i]=x[:,row].min(1) if row.any() else 10**9
++    bound=np.full((h*f,w*f),10**9,np.int32)
++    for j in range(h):
++        np.minimum(bound,y[:,j,None]+costs[j],out=bound)
++    return bound
++
++def components(mask):
++    # Run-length union of successive rows, retaining even corner adjacency.
++    parent=[0];spans=[];prev=[]
++    def root(i):
++        while i!=parent[i]:
++            parent[i]=parent[parent[i]];i=parent[i]
++        return i
++    for row in mask:
++        line=np.flatnonzero(np.diff(np.r_[False,row,False])).reshape(-1,2)
++        j=0;cur=[]
++        for a,b in line:
++            k=len(parent);parent.append(k)
++            cur.append((a,b,k))
++            while j<len(prev) and prev[j][1]<a:j+=1
++            m=j
++            while m<len(prev) and prev[m][0]<=b:
++                parent[root(prev[m][2])]=root(k)
++                m+=1
++        spans.append(cur);prev=cur
++    labels=np.zeros_like(mask,dtype=np.int32)
++    for i,line in enumerate(spans):
++        for a,b,k in line:labels[i,a:b]=root(k)
++    return labels
++
++def test():
++    from scipy.ndimage import label
++    rng=np.random.default_rng(115701)
++    for i in range(60):
++        a=rng.random((11,13))<.35
++        l,n=label(a,np.ones((3,3)))
++        labels=components(a)
++        assert np.array_equal(l>0,labels>0)
++        v=a.nonzero()
++        assert np.array_equal(l[v][:,None]==l[v],labels[v][:,None]==labels[v])
++        f=1+i%4
++        upper2=upper(a,f)
++        for _ in range(50):
++            y,x=rng.integers(0,upper2.shape)
++            # Independent brute-force four-corner calculation.
++            corners=2*np.array([[y,x],[y+1,x],[y,x+1],[y+1,x+1]])
++            v=2*f*np.argwhere(a)[:,None]
++            e=corners-v
++            q=(np.maximum(np.maximum(e-2*f,-e),0)**2).sum(2).max(1).min()
++            assert q==upper2[y,x]
++    print('60 masks and 3000 exact corner checks passed',flush=True)
++
++def run():
++    grid,items=load(('nav',0,'circle'))
++    assert grid.origin[2]==0 and not grid.discs
++    R=Rat(2942,10000)
++    safe=Rat(9,100);pitch=Rat(grid.r)
++    radial_cert(partition('circle')[0],R)
++    # Drop obstacles outside the bounding rectangle. All omitted cells
++    # themselves are occupied, hence cannot host a feasible center.
++    ij=np.argwhere(~grid.a)
++    start=ij.min(0)-1
++    end=ij.max(0)+2
++    assert np.all(start>=0) and np.all(end<=grid.a.shape)
++    mask=grid.a[start[0]:end[0],start[1]:end[1]]
++    assert np.sum(~mask)==np.sum(~grid.a) and mask[[0,-1]].all() and mask[:,[0,-1]].all()
++    out=[]
++    for f in [1,2,4,8,16,32]:
++        d=upper(mask,f)
++        unit=pitch/(2*f)
++        # A box is excluded only for a strict rational violation.
++        threshold=((safe+R)/unit)**2
++        k=-(-threshold.numerator//threshold.denominator)
++        candidates=d>=k
++        clusters=components(candidates)
++        def positions(x):
++            result=[]
++            for j in [1,0]:
++                u=(Rat(float(x[j]))-Rat(float(grid.origin[j])))/pitch*f-int(start[1-j])*f
++                # Enclose either adjacent closed cell even if x is on a boundary.
++                l=u- Rat(1,10**7)/pitch*f
++                h=u+ Rat(1,10**7)/pitch*f
++                result.append(slice(l.numerator//l.denominator,1+h.numerator//h.denominator))
++            return tuple(result)
++        pairs=[]
++        for m,sc in items:
++            assert sc is not None
++            a=grid.world(np.array([json.loads(m['src']),json.loads(m['dst'])]))
++            for domain,q in [('route',a),('window',sc[1][[0,-1],:2])]:
++                pairs.append((m,domain,positions(q[0]),positions(q[1])))
++        def connected(c,one):
++            a,b=one[-2:]
++            A=set(c[a].ravel())-{0};B=set(c[b].ravel())-{0}
++            return bool(A&B)
++        # Retain a common cut, including cells in every orientation. Lower
++        # the bottleneck in the *diagnostic inequality* via an integer search.
++        # No candidate trajectory is generated, evaluated or released here.
++        needed=1
++        if not any(connected(clusters,p) for p in pairs):
++            lo,hi=1,k
++            while lo+1<hi:
++                middle=(lo+hi)//2
++                if any(connected(components(d>=middle),p) for p in pairs):lo=middle
++                else:hi=middle
++            needed=hi
++        else:needed=None
++        upper_mm=None
++        if needed is not None:
++            # round the upper estimate toward +infinity at 1 micrometre precision
++            top=(unit*1000000)**2*(needed-1)
++            raw=isqrt(top.numerator//top.denominator)+1
++            upper_mm=(raw-int(R*1000000))/1000.
++        for p in pairs:
++            m,which,one,two=p
++            out.append(dict(uid=key(m),domain=which,f=f,clearance_upper_mm=upper_mm,disconnected=int(not connected(clusters,p)),
++                            radius=float(R),keep=int(candidates.sum()),limit=k,cut=needed))
++        print(f,len(pairs),sum(not connected(clusters,p)for p in pairs),upper_mm,flush=True)
++        if f in (8,32):
++            data=io.BytesIO()
++            np.savez_compressed(data,clusters=clusters,upper2=d,start=start,cell_m=grid.r,source=mask,limit=k)
++            atomic(OUT/f'navcut_{f}.npz',data.getvalue())
++    assert len(out)==600
++    write(OUT/'navcut.csv',out)
++if __name__=='__main__':test();run()
+--- /dev/null
++++ b/paired11.py
+@@ -0,0 +1,56 @@
++"""Single-process counterbalanced tests. Keep all failures; archive all verified plans."""
++from clock11 import dataset,check_lock
++from ledger11 import replay
++from protocol import *
++from route_clock11 import cases
++
++def compare(tag,split,route,methods,cap,seed,measure,audit,*,stamp=None):
++    cpu=pin();check_lock()
++    root=OUT/tag
++    settings=dict(split=split,route=route,methods=list(methods),cap=cap,seed=seed,cpu=cpu,spec=stamp)
++    config=root/'paired.json'
++    if config.exists():assert json.loads(config.read_text())==settings
++    else:dump(config,settings)
++    warmed=False
++    out=[]
++    for i,g,items in (cases(split) if route else dataset(split)):
++        f=root/f'trial_{i}.csv';z=root/f'accepted_{i}.npz'
++        if not f.is_file() or not z.is_file():
++            part=[];data={}
++            for m,task in items:
++                if task is None:continue
++                reject=route and m['front']=='endpoint'
++                if not reject and not warmed:
++                    for k in methods:
++                        measure(g,task,m['name'],k,cap)
++                    warmed=True
++                for k in np.random.default_rng(seed+i*100000+int(m['id'])).permutation(methods):
++                    k=str(k)
++                    if reject:r,p=dict(reason='endpoint',success=0),None
++                    else:r,p=measure(g,task,m['name'],k,cap)
++                    assert bool(r['success'])==(p is not None)
++                    if p is not None:
++                        assert r['ms']<=cap and r['lower']>=SAFE and r.get('wrong',0)==0
++                        audit(g,task,m['name'],k,r,p)
++                        if r['success']:
++                            c,t=p.coefficients,p.durations
++                            assert r['audit_ms']>0 and r['lower']>=SAFE
++                            label=f"{k}_{m['id']}"
++                            assert label+'_c' not in data
++                            data[label+'_c']=c;data[label+'_t']=t
++                            r.update(record=label,archive=z.name,coef_sha=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest())
++                    r.update(method=k,**{key:m[key]for key in ('uid','map','name','dataset','front')})
++                    part.append(r)
++            buf=io.BytesIO()
++            np.savez_compressed(buf,**data)
++            atomic(z,buf.getvalue());write(f,part)
++        out+=read(f)
++        if i%20==0 or i>=300:print(tag,i,len(out),flush=True)
++    use=[r for r in out if not route or r['front']!='endpoint']
++    totals=dict(dev=361,original=3295,unseen=975,sealed=2129)if route else dict(dev=327,original=3050,unseen=833,sealed=2098,ros2=169)
++    assert len(use)==len(methods)*totals[split]==len({(r['method'],r['uid'])for r in use})
++    write(OUT/(tag+'.csv'),out)
++    for (k,),rows in group(use,'method').items():
++        x=[float(r['ms'])for r in rows]
++        print(tag,k,len(x),sum(int(r['success'])for r in rows),np.mean(x),np.percentile(x,95),collections.Counter(r['reason']for r in rows),flush=True)
++    replay(tag)
+--- /dev/null
++++ b/postmath11.py
+@@ -0,0 +1,65 @@
++"""Report the add-on numerical studies separately from the frozen primary tests."""
++from evidence11 import evidence
++from stats11 import *
++DEFAULT=Path(__file__).resolve().parent
++GATES=json.loads((DEFAULT/'integer11.json').read_text())
++BACKENDS=json.loads((DEFAULT/'subproblem11.json').read_text())
++K.extend(k for k in ('integer_ms','integer_pairs','integer_intervals','integer_dynamic','integer_depth',
++                     'independent_inside','hulls_ms','status_truncated','invalid_step','review_poses','review_pairs') if k not in K)
++
++def publish(tag):
++    if tag.startswith('boundwindow_'):pairs=GATES['primary']['window']
++    elif tag.startswith('boundroute_'):pairs=GATES['primary']['route']
++    elif tag.startswith('qp_'):pairs=BACKENDS['primary']
++    else:raise KeyError(tag)
++    evidence(tag,[tag],pairs)
++    v=load([tag])
++    labels=[]
++    for (m,),a in group(v,'method').items():
++        ok=[r for r in a if int(r['success'])]
++        no=[r for r in a if not int(r['success'])]
++        counts=collections.Counter(u['reason']for u in no)
++        wrong=sum(int(r.get('wrong')or 0)for r in a)
++        assert not any(int(r.get('wrong')or 0)for r in ok)
++        if tag.startswith('boundroute_')and m=='axial':
++            assert all(r['integer_status']=='ok' for r in ok)
++        label=dict(tag=tag,method=m,n=len(a),ok=len(ok),rate=len(ok)/len(a),incorrect=wrong,
++                   clock=measure(a,'ms'),audit_extra=measure(a,'audit_ms'),p95=measure(a,'ms',lambda v:np.percentile(v,95)),
++                   timeout=counts['timeout'],unresolved=sum(z for k,z in counts.items() if 'unresolved' in k))
++        print(label,flush=True);labels.append(label)
++    return labels
++
++def overview():
++    rows=[]
++    for kind in ('window','route'):
++        for split in GATES[kind]:
++            rows+=publish('bound'+kind+'_'+split)
++    for split in ('dev','original'):
++        for budget in BACKENDS['budgets']:
++            rows+=publish('qp_'+split+'_'+budget)
++    write(TABLES/'postmath.csv',rows)
++    raw=read(OUT/'subproblems.csv')
++    check=[]
++    for (k,),a in group(raw,'method').items():
++        for nominal in (True,False):
++            values=[r for r in a if r['uid'].startswith('sim')==nominal]
++            gap=arr(values,'gap')
++            check.append(dict(method=k,domain='random' if nominal else 'dev',n=len(gap),
++                         median=np.median(gap),p95=np.quantile(gap,.95),maximum=max(gap),min_gap=min(gap),
++                         solver_ms=measure(values,'ms'),truncated=sum(r['state']in('finite_limit','no_step') for r in values)))
++    write(TABLES/'qp_accuracy.csv',check)
++    for tag in ['qp_original_timed','qp_original_diagnostic','boundwindow_original','boundroute_original','boundwindow_sealed','boundroute_sealed']:
++        hist=load([tag]);refname={'qp':'cycle24','boundroute':'bracket','boundwindow':'memo'}[tag.split('_')[0]]
++        ref={i['uid']:i for i in hist if i['method']==refname}
++        comparison=[]
++        for (m,),a in group(hist,'method').items():
++            matched=[r for r in a if int(r['success']) and int(ref[r['uid']]['success'])]
++            exact=sum(r['coef_sha']==ref[r['uid']]['coef_sha']for r in matched)
++            comparison.append(dict(method=m,reference=refname,n=len(a),joint=len(matched),identical_polynomials=exact,
++            different_polynomials=len(matched)-exact,from_timeout=sum(ref[q['uid']]['reason']=='timeout' and int(q['success']) for q in a)))
++        write(TABLES/tag/'identity.csv',comparison)
++
++if __name__=='__main__':
++    if sys.argv[1:]:
++        for k in sys.argv[1:]:publish(k)
++    else:overview()
+--- a/route11.py
++++ b/route11.py
+@@ -86,6 +86,12 @@
+   stat['steps']+=1;stat['active']+=m['active'];stat['constraints']+=len(h)
+   if trace is not None:trace.append(z.copy())
+  return None,'witness'
++class AxialMap:
++ # Explicit opt-in. Historical plain Grid jobs keep their original GEOS path.
++ def __init__(self, grid):
++  self.grid=grid
++ def __getattr__(self,k):
++  return getattr(self.grid,k)
+ def full_audit(g,body,c,t,ep):
+  # A Shapely/GEOS complete replay on each union of a few piecewise domains.
+  # A per-segment certificate is sufficient for the entire finite union.
+@@ -95,6 +101,13 @@
+   if np.max(abs(pv[1:]))>=1e-7 or np.max(abs(pv[0,:2]-pt[:2]))>=1e-7 or abs(np.exp(1j*(pv[0,2]-pt[2]))-1)>=1e-7:return 'endpoint',None
+  metric=metrics(c,t)
+  if not dynamic_ok(metric):return 'dynamics',None
++ if isinstance(g,AxialMap):
++  from dyadic11 import verify,tube
++  if tube!='axial':raise RuntimeError('axial library required')
++  proof=verify(g.grid,body,c,t)
++  if proof['code']!=1:return proof['status'],None
++  metric.update(lower=SAFE,**{'integer_'+k:v for k,v in proof.items()})
++  return 'ok',metric
+  if os.getenv("FULL_AUDIT","hull")=="hull":
+   why,lo,hi,calls,extra=audit_hulls(g,body,c,t)
+   if why!='ok':return why,None
+--- /dev/null
++++ b/subproblem11.json
+@@ -0,0 +1,9 @@
++{
++ "version":"11.56","steps":8,"seed":115601,
++ "hypothesis":"Improving the convex subproblem tolerance alone does not close the remaining failures of fixed supports.",
++ "protocol":"Identical current trajectory, contacts, Jacobian, current support, zero prior, physical trust box, 106 mm optimizer target, 90 mm final. Same timed area checks, full continuous dynamics and full MF10 distance loops. Independent GEOS plus interval post-check is mandatory for each proposed release.",
++ "methods":["cycle24","cycle4096","osqp","lbfgs"],
++ "budgets":{"timed":35.0,"diagnostic":1000000.0},
++ "primary":[["cycle4096","cycle24"],["osqp","cycle24"],["lbfgs","cycle24"]],
++ "bounds":{"osqp":{"max_iter":10000,"adaptive_rho_interval":25,"eps_abs":2e-7,"eps_rel":2e-7},"lbfgs":{"maxiter":250,"maxls":40,"gtol":2e-8,"ftol":1e-13}}
++}
+--- /dev/null
++++ b/subproblem11.py
+@@ -0,0 +1,133 @@
++"""Does solving the *same* finite active-row QP more accurately help?
++Solver status is recorded separately. Only the true continuous gates can pass.
++"""
++import numpy as np
++import osqp
++import scipy.sparse as sp
++from scipy.optimize import minimize
++from integer11 import audit_window,paired11,check_map as _check,exact
++from certified11 import plan,limits
++from clock11 import Plan, Review
++from repair11 import *
++PARAM=json.loads(Path(__file__).with_suffix('.json').read_text())
++
++def solve(G,b,r,reg,kind):
++    m,n=G.shape
++    if kind.startswith('cycle'):
++        z,y,k=solve_qp(G,b,r,reg,int(kind[5:]))
++        return z,y,k,'finite'
++    if kind=='osqp':
++        # unconstrained slack is equivalent: for fixed z, its minimum
++        # squared norm is attained at (b - G z)_+ even without xi>=0.
++        C=sp.bmat([[sp.csc_matrix(G),sp.eye(m)],[sp.eye(n),None]],format='csc')
++        opt=osqp.OSQP()
++        opt.setup(P=sp.diags(np.r_[np.full(n,reg),np.ones(m)],format='csc'),q=np.zeros(n+m),A=C,
++                  l=np.r_[b,-r],u=np.r_[np.full(m,np.inf),r],verbose=False,warm_starting=False,**PARAM['bounds']['osqp'])
++        ans=opt.solve(raise_error=False)
++        if ans.info.status not in ('solved','solved inaccurate'):
++            return np.zeros(n),np.zeros(m),ans.info.iter,'no_step'
++        return np.clip(ans.x[:n],-r,r),(-ans.y[:m]/reg).clip(0),ans.info.iter,ans.info.status
++    if kind=='lbfgs':
++        def f(z):
++            v=(b-G@z).clip(0)
++            return .5*(reg*(z@z)+v@v),reg*z-G.T@v
++        ans=minimize(f,np.zeros(n),jac=True,method='L-BFGS-B',bounds=list(zip(-r,r)),options=PARAM['bounds']['lbfgs'])
++        # A finite, bounded iterate may still seed the next true check.
++        z=np.clip(ans.x,-r,r)
++        return z,(b-G@z).clip(0)/reg,ans.nit,('solved' if ans.success else 'finite_limit')
++    raise ValueError(kind)
++
++def quality(G,b,r,reg,z,y):
++    residual=(b-G@z).clip(0)
++    cost=.5*(z@z+(residual@residual)/reg)
++    v=G.T@y
++    x=np.clip(v,-r,r)
++    dual=y@b-.5*reg*(y@y)+.5*(x@x)-v@x
++    return dict(obj=cost,lower=dual,gap=cost-dual,max_slack=np.max(residual,initial=0.),avg_slack=np.mean(residual),
++                projected=np.max(abs(x-z)),target=np.max(abs(y*reg-residual),initial=0.))
++
++def factory(kind,seen,collect=None):
++    def apply(c,t,J,s,h,conf,j):
++        if kind.startswith('cycle') and collect is None:
++            return step(c,t,J,s,h,replace(conf,sweeps=int(kind[5:])),j=j)
++        assert not conf.dynrow and not conf.smooth and conf.yaw==1 and conf.mask=='all'
++        G=adjoint(h,J,s.radius)
++        b=conf.target-h[:,DIST]
++        r=np.minimum(conf.trust,.075*np.minimum(t[:-1],t[1:])**2).repeat(3)
++        if collect is not None:collect(G,b,r,conf.reg,j)
++        z,dual,k,status=solve(G,b,r,conf.reg,kind)
++        seen[status]+=1
++        assert np.isfinite(z).all() and (np.abs(z)<=r).all() and np.isfinite(dual).all()
++        dq=z.reshape(-1,3)/[1.,1.,s.radius]
++        return c+J@dq,dict(rows=len(G),inner=k,active=int((dual>1e-7).sum()),step_norm=np.linalg.norm(z),pred=np.min(h[:,DIST]+G@z,initial=conf.band))
++    return apply
++
++def measure(g,sc,name,method,cap):
++    start=now()
++    _check(g)
++    cfg0=cfg('fast_base',steps=PARAM['steps'],cap=cap)
++    seen=collections.Counter()
++    gate=Review(g);sol={}
++    r,c=plan(gate,sc,cfg0,solution=sol,correction=factory(method,seen))
++    r.update(status_truncated=seen['finite_limit']+seen['solved inaccurate'],invalid_step=seen['no_step'],
++             inner_ms=r['ms'],third_inside=r['audit_ms'],audit_ms=0.,review_poses=gate.n,review_pairs=gate.pairs)
++    p=None
++    if c is not None:
++        assert r['success'] and r['lower']>=SAFE and r['area_lower']>=SAFE and name==sc[0]
++        t=sol['durations']
++        tic=now()
++        status,info=limits(c,t)
++        proof=exact.verify(g,partition(name)[0],c,t)
++        r.update(integer_ms=ms(tic),integer_status=proof['status'],integer_pairs=proof['pairs'])
++        if proof['code']!=1:r.update(success=0,reason='integer_'+proof['status'])
++        elif not(status==1).all():r.update(success=0,reason='continuous_limits')
++        else:p=Plan(c,t)
++    elapsed=ms(start)
++    r.update(ms=elapsed,over=max(0.,elapsed-cap))
++    if elapsed>cap:r.update(success=0,reason='timeout');p=None
++    return r,p
++
++def audit(g,sc,name,k,r,p):
++    audit_window(g,sc,name,'axial',r,p)
++
++def test():
++    from clock11 import dataset
++    rng=np.random.default_rng(PARAM['seed'])
++    rows=[]
++    def evaluate(G,b,r,reg,j):
++        for k in PARAM['methods']:
++            tic=now()
++            z,y,n,status=solve(G,b,r,reg,k)
++            dt=ms(tic)
++            v=quality(G,b,r,reg,z,y)
++            assert v['gap']>=-1.e-8
++            if k=='osqp':
++                assert v['gap']<1.e-4 and status=='solved',(v,status)
++            rows.append(dict(uid=uid,step=j,method=k,iterations=n,m=len(b),n=len(r),ms=dt,state=status,**v))
++    for j,(m,n) in enumerate([(1,3),(4,3),(9,12),(35,12),(60,42)]*6):
++        uid='sim'+str(j)
++        G=rng.normal(size=(m,n))/np.sqrt(n)
++        if m>1:G[-1]=(-1 if j%2 else 1)*G[0]
++        b=rng.uniform(-.14,.51,m)
++        r=rng.uniform(.05,.25,n)
++        evaluate(G,b,r,.002,0)
++    count=0
++    for i,g,items in dataset('dev'):
++        for meta,sc in items:
++            if sc is None:continue
++            uid=meta['uid'];count+=1
++            a,u=plan(g,sc,cfg('fast_base',cap=1.e6),correction=factory('cycle24',collections.Counter(),evaluate))
++            b,v=plan(g,sc,cfg('fast_base',cap=1.e6))
++            assert a['reason']==b['reason'] and a['steps']==b['steps']
++            if u is not None: assert np.array_equal(u,v)
++    assert count==327
++    write(OUT/'subproblems.csv',rows)
++    for (k,),v in group(rows,'method').items():
++        print(k,len(v),np.percentile([r['gap']for r in v],[50,90,99,100]),np.mean([r['ms']for r in v]),flush=True)
++def run(split,clock):
++    paired11.compare(f'qp_{split}_{clock}',split,False,PARAM['methods'],PARAM['budgets'][clock],PARAM['seed'],measure,audit,stamp=PARAM)
++
++if __name__=='__main__':
++    for k in sys.argv[1:]:
++        if k=='test':test()
++        else:run(*k.split(':'))

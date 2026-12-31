@@ -1,0 +1,416 @@
+--- /dev/null
++++ b/caliper11.json
+@@ -0,0 +1,13 @@
++{
++ "version":"11.131",
++ "hypothesis":"A positive clearance path cannot cross a winding separator built from convex-body difference sets. Can it exclude the remaining six routes without extrapolating from nonconvergence?",
++ "seed":121310,
++ "map":"fr079",
++ "footprint":"chisel11",
++ "tasks":"31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93",
++ "protocol":"Test every valid path query in this full map and footprint, not just the six failures. Grid vertices are exact coordinates on closed solids. Check the actual source again using only Python's standard library.",
++ "reach":0.487,
++ "inner":0.305,
++ "diameter":0.639999,
++ "clearance":0.09
++}
+--- /dev/null
++++ b/caliper11.py
+@@ -0,0 +1,88 @@
++"""Find a closed walk separating endpoint centres mod 2.
++Candidate edges are not treated as occupied cells. Their topological
++validity for this body is checked separately by caliper_check11.py.
++"""
++from pathlib import Path
++import json,hashlib,sys,time
++import numpy as np
++from scipy.spatial import cKDTree
++from scipy.sparse import csr_matrix
++from scipy.sparse.csgraph import connected_components,breadth_first_order
++from protocol import OUT,write,read,dump,partition
++from bonn11 import lock,make_grid,data,grid_hash,shapes
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++dest=OUT/'caliper'
++
++def links(a,r,width,inner):
++    z=np.pad(a.astype(np.int8),1,constant_values=1)
++    count=z[1:,1:]+z[1:,:-1]+z[:-1,1:]+z[:-1,:-1]
++    v=np.argwhere((count>0)&(count<4))[:,::-1].astype(np.int32)
++    e=cKDTree(v).query_pairs((width+2*S['clearance']-1.e-7)/r,output_type='ndarray').astype(np.int32)
++    d=v[e[:,0]]-v[e[:,1]]
++    s=np.sum(d*d,axis=1)
++    long=np.where(s*r*r>=(2*(inner+S['clearance'])-1.e-7)**2)[0]
++    return v,e,long
++
++def parity(v,q):
++    x,y=q[::-1]*2+1
++    return v*2-[x,y]
++
++def label(v,e,long,reach,ends,r):
++    # Cull long links if the endpoint might be crossed during a deformation.
++    # A rejected link here is not evidence of feasibility.
++    odd=np.zeros(len(e),bool);use=np.ones(len(e),bool)
++    for q in ends:
++        d=parity(v,q)
++        flips=np.flatnonzero((d[e[:,0],1]>0)!=(d[e[:,1],1]>0))
++        c=d[e[flips,0]];b=d[e[flips,1]]
++        sign=c[:,0]*b[:,1]-b[:,0]*c[:,1]
++        odd[flips]^=(sign!=0)&((sign>0)==(b[:,1]>0))
++        a=d[e[long,0]]
++        u=d[e[long,1]]-a
++        t=np.clip(-np.sum(a*u,axis=1)/np.sum(u*u,axis=1),0,1)
++        use[long]&=np.linalg.norm(a+t[:,None]*u,axis=1)*r/2>reach+S['clearance']+1.e-6
++    return odd,use
++
++def separate(v,e,long,reach,ends,r):
++    if not len(e):return []
++    odd,use=label(v,e,long,reach,ends,r)
++    # Seek a cycle with just one ray parity change. It suffices, never
++    # a necessary condition. Only output a positive result with a witness.
++    link=e[use&~odd]
++    G=csr_matrix((np.ones(len(link),dtype=np.uint8),link.T),shape=(len(v),len(v)))
++    _,regions=connected_components(G,directed=False)
++    crossing=e[odd&use]
++    loop=crossing[regions[crossing[:,0]]==regions[crossing[:,1]]]
++    if not len(loop):return []
++    a,b=loop[len(loop)//2]
++    _,prev=breadth_first_order(G,a,directed=False,return_predecessors=True)
++    ids=[b]
++    while b!=a:
++        b=int(prev[b])
++        if b<0 or len(ids)>len(v):raise RuntimeError('lost connector')
++        ids.append(b)
++    return v[ids].tolist()
++
++def solve():
++    shapes();key=S['map'];name=S['footprint']
++    h=lock();assert h['tasks']==S['tasks']
++    g=make_grid(key);b=partition(name)[0]
++    assert h['grids'][key]==grid_hash(g) and h['bodies'][name]==hashlib.sha256(b.tobytes()).hexdigest()
++    items,pairs=data(key,g,name)
++    out=[]
++    for mode,width in [('disc',2*S['inner']),('difference',S['diameter'])]:
++        v,e,long=links(g.a,g.r,width,S['inner'])
++        print(mode,'points',len(v),'pairs',len(e),'bridges',len(long),flush=True)
++        for (m,_),(task,_) in zip(items,pairs,strict=True):
++            if m['front']=='endpoint':continue
++            ck=dest/mode/(m['uid']+'.json')
++            if not ck.exists():
++                start=time.perf_counter()
++                cycle=separate(v,e,long,S['reach'],task[1:3],g.r)
++                dump(ck,dict(uid=m['uid'],mode=mode,cycle=cycle,seconds=time.perf_counter()-start))
++            rec=json.loads(ck.read_text());path=rec.pop('cycle')
++            if path:print(mode,rec['uid'],len(path),flush=True)
++            out.append(dict(**rec,links=len(path)))
++    write(OUT/'caliper.csv',out)
++
++if __name__=='__main__':solve()
+--- /dev/null
++++ b/caliper_check11.py
+@@ -0,0 +1,156 @@
++"""Independent verification of moving separating walks (no solver or NumPy).
++
++Run with python3 -I; the geometry calculation uses rational numbers. The
++official compressed array and the frozen tasks are identity-checked first.
++One separating walk suffices. Failure to find one proves nothing.
++"""
++import argparse
++import csv
++from fractions import Fraction as Q
++from hashlib import sha256
++import io
++import json
++from pathlib import Path
++import struct
++from zipfile import ZipFile
++
++ARCHIVE="ce1971c8bb414bad95c194d161927b1f15a05ca6c488e7a0a15ec6925103765c"
++TASKS="31910d15c8f7cfd15516f405c7e5ccd826727b28fa428e9d27cb3da393b93b93"
++SHAPE="2c2d4ddb2c14601bfeeaad438b8297ed929bc974027b80adf13b61fa0cabc89a"
++BODY=[(-.375,-.31),(.15,-.31),(.45,-.09),(.30,.27),(-.18,.33),(-.375,.14)]
++DELTA=Q(9,100)
++R=Q(487,1000)
++INSIDE=Q(305,1000)
++WIDTH=Q(639999,1000000)
++PITCH=Q(.05)
++
++def require(test,*context):
++    if not test:raise ValueError(context)
++
++def diff(a,b):return a[0]-b[0],a[1]-b[1]
++def dot(a,b):return a[0]*b[0]+a[1]*b[1]
++def cross(a,b):return a[0]*b[1]-a[1]*b[0]
++def pairs(a):return zip(a,a[1:]+a[:1])
++def sq(a):return dot(a,a)
++def distance2(a,b,x):
++    v=diff(b,a);u=diff(x,a)
++    if dot(u,v)<=0:return sq(u)
++    if dot(u,v)>=sq(v):return sq(diff(b,x))
++    return Q(cross(v,u)**2,sq(v))
++
++def support(body,rad,inner,width):
++    require(len(body)>=3 and len(body)==len(set(body)), 'polygon')
++    for a,b in pairs(body):
++        v=diff(b,a)
++        require(sq(a)<rad**2,'insufficient radius')
++        d=cross(v,(-a[0],-a[1]))
++        require(d>0 and d*d>inner**2*sq(v),'origin support')
++        projections=[cross(v,diff(c,a))for c in body if c!=a and c!=b]
++        require(min(projections)>0,'not strictly convex counterclockwise')
++        # K-K has supporting edge normals taken from the normals of
++        # K and -K. Their distances from zero are matching caliper widths.
++        require(max(projections)**2>width**2*sq(v),'overclaimed minimum width')
++    return True
++
++def winding(loop,x):
++    # Odd crossing test for a ray pointing to positive x. Half open at
++    # vertices, with all equality cases at the test point rejected.
++    parity=0
++    for a,b in pairs(loop):
++        require(distance2(a,b,x)>0,'endpoint on walk')
++        if (a[1]>x[1])!=(b[1]>x[1]):
++            parity^=((cross(diff(b,a),diff(x,a))>0)==(b[1]>a[1]))
++    return int(parity)
++
++def certificate(loop,ends,rad,inner,width,delta):
++    require(len(loop)>=3 and len(ends)==2,'wrong dimensions')
++    extra=0
++    distances=[]
++    for a,b in pairs(loop):
++        gap=sq(diff(a,b))
++        require(0<gap<(width+2*delta)**2,'open link',a,b)
++        distances.append(gap)
++        if gap>=(2*(inner+delta))**2:
++            # Straight links can be replaced, for EACH yaw, by two
++            # colliding segments through an overlap of configuration
++            # obstacles. The replacement triangle lies in this tube.
++            for x in ends:require(distance2(a,b,x)>(rad+delta)**2,'homotopy crosses endpoint')
++            extra+=1
++    u,v=[winding(loop,p)for p in ends]
++    require(u!=v,'equal parity')
++    return dict(links=len(loop),bridges=extra,start=u,goal=v,largest_squared=str(max(distances)))
++
++def read_source(folder,archive):
++    raw=archive.read_bytes()
++    require(sha256(raw).hexdigest()==ARCHIVE,'archive identity')
++    with ZipFile(io.BytesIO(raw))as z:
++        a=z.read('fr079/occmap.npy')
++    # Exact original NumPy header; C order, float64, first array axis x.
++    expected=b"{'descr': '<f8', 'fortran_order': False, 'shape': (1000, 1000), }"
++    require(len(a)==8000128 and a[:10]==b'\x93NUMPY\x01\x00v\x00' and a[10:128].strip()==expected,'array layout')
++    tasks=(folder/'bonn/tasks.csv').read_bytes()
++    require(sha256(tasks).hexdigest()==TASKS,'frozen tasks')
++    require(sha256(b''.join(struct.pack('<dd',*p)for p in BODY)).hexdigest()==SHAPE,'footprint')
++    def occupied(x,y):
++        if not(0<=x<1000 and 0<=y<1000):return True
++        prob=struct.unpack_from('<d',a,128+8*(x*1000+y))[0]
++        require(0<=prob<=1.,'grid probability')
++        return prob>=.196
++    def vertex(x,y):
++        require(type(x)==type(y)==int and 0<=x<=1000 and 0<=y<=1000,'malformed corner')
++        require(any(occupied(x-i,y-j)for i in (0,1)for j in (0,1)),'unoccupied corner')
++        return PITCH*x,PITCH*y
++    def center(txt):
++        j,i=map(int,txt.strip('[]').split())
++        # In grid coordinates, recover the actual rounded input position.
++        return tuple(Q((u+.5)*.05-25.)+25 for u in (i,j))
++    return vertex,{r['uid']:(center(r['src']),center(r['dst']))for r in csv.DictReader(io.StringIO(tasks.decode()))
++               if r['map']=='fr079'and r['name']=='chisel11'and r['front']!='endpoint'}
++
++def tests():
++    body=[(Q(x),Q(y))for x,y in BODY]
++    support(body,R,INSIDE,WIDTH)
++    # Negative controls are independent of the discovered walk.
++    square=[(Q(x,10),Q(y,10))for x,y in ((0,0),(7,0),(7,7),(0,7))]
++    ends=[(Q(3,10),Q(3,10)),(Q(2),Q(2))]
++    def trial(pts,ab):return certificate(pts,ab,R,INSIDE,WIDTH,DELTA)
++    trial(square,ends)
++    controls=[lambda:support(body,R,INSIDE,Q(641,1000)),lambda:support(body,R,Q(306,1000),WIDTH),
++              lambda:support(body[::-1],R,INSIDE,WIDTH),lambda:trial(square,[ends[0]]*2),
++              lambda:trial(square[:2]+square[3:],ends),lambda:trial(square,[(0,0),ends[1]]),
++              lambda:trial([(Q(8,7)*x,Q(8,7)*y)for x,y in square],ends)]
++    for f in controls:
++        try:f()
++        except ValueError:continue
++        raise RuntimeError('invalid certificate accepted')
++    print('Negative controls rejected',len(controls))
++
++def run(folder,archive):
++    tests()
++    vertex,records=read_source(folder,archive)
++    report=[]
++    for mode in ['disc','difference']:
++        where=folder/'caliper'/mode
++        require({p.stem for p in where.glob('*.json')}==records.keys(),'unpaired paths')
++        for u,ends in records.items():
++            z=json.loads((where/(u+'.json')).read_text())
++            require(z['uid']==u and z['mode']==mode,'bad provenance')
++            if not z['cycle']:continue
++            q=[vertex(*v)for v in z['cycle']]
++            proof=certificate(q,ends,R,INSIDE,WIDTH,DELTA)
++            require(mode=='difference'or not proof['bridges'],'not a disc-only result')
++            report.append(dict(uid=u,method=mode,**proof))
++    require(len(report)>0,'empty archive')
++    buf=io.StringIO()
++    lines=csv.DictWriter(buf,sorted(report[0]))
++    lines.writeheader();lines.writerows(report)
++    out=folder/'caliper'/'proofs.csv'
++    if out.exists():require(out.read_bytes()==buf.getvalue().encode(),'existing certificate differs')
++    else:out.write_bytes(buf.getvalue().encode())
++    print('paired tasks',len(records),'separators',len(report),'links',sum(r['links']for r in report))
++if __name__=='__main__':
++    parser=argparse.ArgumentParser()
++    parser.add_argument('folder',type=Path)
++    parser.add_argument('archive',type=Path)
++    args=parser.parse_args()
++    run(args.folder,args.archive)
+--- /dev/null
++++ b/laserbook11.py
+@@ -0,0 +1,147 @@
++"""Post-study evidence book. Verify every actual curve again.
++Individual sources are selected only for offline feasibility bounds.
++"""
++import sys,time,os,json,hashlib
++from pathlib import Path
++from collections import Counter
++import numpy as np
++from protocol import OUT,SAFE,read,write,dump,sha,partition,group,parallel
++from bonn11 import data,make_grid,grid_hash,lock,S,ROOT,shapes
++from strand11 import verified
++from closure11 import check
++from dyadic11 import verify
++from solid11 import Solid
++from flow11 import limits
++from route11 import full_audit
++
++def ledger():
++    inputs=read(ROOT/'combined_high.csv')
++    rows={(r['uid'],r['part']):r for r in inputs}
++    assert len(rows)==len(inputs)==1135
++    for r in rows.values():r['origin']=r['outcome']
++    used=[]
++    def witness(row,part,label,folder,key='coef_sha'):
++        u=row['uid']
++        v=rows[u,part]
++        assert v['outcome'] in ['open','constructed']
++        archive=folder/row['archive']
++        assert sha(archive)==row['sha']
++        if v['outcome']=='open':
++            v.update(source=str(folder.relative_to(OUT)),method=label,outcome='constructed',coef_sha=row[key],archive=row['archive'],record='')
++            used.append((u,label))
++    for x in read(OUT/'yawcase.csv'):
++        if int(x['positive']):
++            assert x['decision']=='verified'and x['wrap']=='0'
++            witness(x,'window','mixed_yaw',OUT/'yawcase','hash')
++    for x in read(OUT/'slit'/'pass.csv'):witness(x,'window','manual_slit',OUT/'slit')
++    for level in ('first','next'):
++        for x in read(OUT/('strand_'+level+'.csv')):
++            if int(x['success']):witness(x,'route','strand_'+level,OUT/'strand'/level)
++    for x in read(OUT/'weave.csv'):
++        if int(x['success']):witness(x,'route','weave_'+x['method'],OUT/'weave'/x['level']/x['method'])
++    for z in read(OUT/'caliper/proofs.csv'):
++        v=rows[z['uid'],'route']
++        if v['outcome'] not in ['open','separated']:raise AssertionError((z,v))
++        v.update(outcome='moving_cut',method=z['method'],source='caliper/'+z['method'],archive=z['uid']+'.json')
++    if any(r['outcome']=='open' for r in rows.values()):
++        raise ValueError(('Unresolved cases, no closed book',[(r['uid'],r['part'])for r in rows.values()if r['outcome']=='open']))
++    print('Added sources',Counter(label for u,label in used),flush=True)
++    return rows
++
++def audit(g,sc,b,ep,r):
++    token=r['record']+'_' if r.get('record')else ''
++    path=OUT/r['source']/r['archive']
++    assert path.is_relative_to(OUT)
++    with np.load(path,allow_pickle=False)as arr:
++        c=arr[token+'c'];t=arr[token+'t']
++    assert c.dtype==t.dtype==np.float64 and c.shape==(len(t),6,3)
++    digest=hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()
++    if digest!=r['coef_sha']:raise ValueError(('wrong polynomial',r))
++    if r['part']=='window':
++        ok,stats=check(g,sc,c,t)
++        meta=dict(n=len(t),integer=stats['integer'],native=stats['native'],lower=stats['lower'],
++                 geos=stats.get('review'),dynamics=stats['dynamics'],duration=t.sum(),error=stats['join_error'],agreed=int(ok))
++    else:
++        code,_,bounds,_=Solid(b,g,gate=2).check(c,t,depth=18)
++        dy=verify(g,b,c,t,limit=10000000)
++        codes,_=limits(c,t)
++        status,res=full_audit(g,b,c,t,ep)
++        ok=code==1 and bounds[0]>=SAFE and (codes==1).all()and dy['code']==1 and status=='ok'and res['lower']>=SAFE
++        meta=dict(n=len(t),integer=dy['status'],native=code,lower=bounds[0],geos=status,
++                  dynamics=int(min(codes)),duration=t.sum(),agreed=int(ok))
++    if not ok:raise AssertionError((r,meta))
++    return meta
++
++def for_map(job):
++    key,name,part=job;shapes()
++    state=lock()
++    g=make_grid(key)
++    b=partition(name)[0]
++    assert state['grids'][key]==grid_hash(g) and state['bodies'][name]==hashlib.sha256(b.tobytes()).hexdigest()
++    tasks,pairs=data(key,g,name)
++    work={(a['uid'],a['part']):a for a in part}
++    directory=ROOT/'reviews'
++    output=[]
++    for (m,sc),(task,_)in zip(tasks,pairs,strict=True):
++        u=m['uid']
++        ep=np.c_[g.world(task[1:3]),np.zeros(2)]
++        for kind in ('window','route'):
++            if kind=='window'and sc is None:continue
++            r=work.pop((u,kind))
++            if r['outcome']=='constructed':
++                saved=directory/(u+'_'+kind+'.csv')
++                if not saved.exists():
++                    tic=time.perf_counter()
++                    v=audit(g,sc,b,ep,r)
++                    write(saved,[dict(**v,coef_sha=r['coef_sha'],review_ms=1000*(time.perf_counter()-tic))])
++                v,=read(saved)
++                assert v['coef_sha']==r['coef_sha']and v['agreed']=='1'
++                r.update(v)
++            output.append(r)
++    assert not work
++    print(key,name,len(output),Counter(x['outcome']for x in output),flush=True)
++    return output
++
++def run():
++    rows=ledger()
++    jobs=[(m,b,p)for (m,b),p in group(rows.values(),'map','name').items()]
++    result=[x for part in parallel(for_map,jobs,min(int(os.getenv('WORKERS',1)),5)) for x in part]
++    assert len(result)==len(rows)
++    write(ROOT/'closed.csv',result)
++    t=[]
++    for part in ('window','route'):
++        pool=[r for r in result if r['part']==part and r['front']!='endpoint']
++        for dim in ('all','name','map'):
++            for (name,),batch in (group(pool,dim).items()if dim!='all'else [(('all',),pool)]):
++                counts=Counter(x['outcome']for x in batch)
++                manual=sum(r.get('method')=='manual_slit' for r in batch)
++                entry=dict(part=part,group=dim,name=name,total=len(batch),manual=manual,
++                     **{k:counts[k]for k in ['fixed','separated','moving_cut','constructed']})
++                assert len(batch)==sum(entry[k]for k in ['fixed','separated','moving_cut','constructed'])
++                t.append(entry)
++                if dim=='all':print(entry,flush=True)
++    write(OUT/'tables/bonn/closed.csv',t)
++
++def recheck():
++    pending=group([r for r in read(OUT/'weave.csv')if r['success']=='1'],'map','name')
++    checks=[]
++    for (key,name),subset in pending.items():
++        shapes()
++        g=make_grid(key);b=partition(name)[0]
++        byid=group(subset,'uid')
++        items,pairs=data(key,g,name)
++        for (m,_),(task,_) in zip(items,pairs,strict=True):
++            for r in byid.pop((m['uid'],),[]):
++                ep=np.c_[g.world(task[1:3]),np.zeros(2)]
++                path=OUT/'weave'/r['level']/r['method']/r['archive']
++                assert sha(path)==r['sha']
++                with np.load(path,allow_pickle=False)as a:
++                    c=a['c'];t=a['t'];p=a['path']
++                assert hashlib.sha256(c.tobytes()+t.tobytes()).hexdigest()==r['coef_sha']
++                pair,stats=verified(g,b,ep,p)
++                assert pair is not None and np.array_equal(pair[0],c) and np.array_equal(pair[1],t)
++                checks.append(dict(uid=m['uid'],level=r['level'],method=r['method'],coef_sha=r['coef_sha'],**stats))
++        assert not byid
++    write(OUT/'weave/replay.csv',checks)
++    print('independent replay',len(checks),flush=True)
++if __name__=='__main__':recheck();run()

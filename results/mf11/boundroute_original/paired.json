@@ -1,0 +1,92 @@
+{
+  "cap": 500,
+  "cpu": 8,
+  "methods": [
+    "bracket",
+    "axial",
+    "multi"
+  ],
+  "route": true,
+  "seed": 115502,
+  "spec": {
+    "anchors": {
+      "route": "bracket",
+      "window": "memo"
+    },
+    "budgets": {
+      "route": 500,
+      "window": 35
+    },
+    "offline": "No new proposals. Also compare every acceptance to original geometry and independent temporal coverage; any unresolved result vetoes. No inclusion of resubstituted historical tests in the untouched cohort.",
+    "online": "One clock. Keep whole-entity native gate, continuous dynamics, closure and all search costs. Window uses full MF10 interval and dense batch checks on every accepted result. Axial independently covers the entire curve with an outward interval proof inside the clock. Extra additionally includes the GEOS threshold test inside that clock.",
+    "primary": {
+      "route": [
+        [
+          "axial",
+          "bracket"
+        ]
+      ],
+      "window": [
+        [
+          "axial",
+          "memo"
+        ],
+        [
+          "extra",
+          "memo"
+        ]
+      ]
+    },
+    "route": {
+      "dev": [
+        "bracket",
+        "axial",
+        "multi"
+      ],
+      "original": [
+        "bracket",
+        "axial",
+        "multi"
+      ],
+      "sealed": [
+        "bracket",
+        "axial"
+      ],
+      "unseen": [
+        "bracket",
+        "axial"
+      ]
+    },
+    "seeds": {
+      "route": 115502,
+      "window": 115501
+    },
+    "version": "11.55",
+    "window": {
+      "dev": [
+        "memo",
+        "axial",
+        "extra"
+      ],
+      "original": [
+        "memo",
+        "axial",
+        "extra"
+      ],
+      "ros2": [
+        "memo",
+        "axial"
+      ],
+      "sealed": [
+        "memo",
+        "axial",
+        "extra"
+      ],
+      "unseen": [
+        "memo",
+        "axial"
+      ]
+    }
+  },
+  "split": "original"
+}

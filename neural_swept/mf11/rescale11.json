@@ -1,0 +1,10 @@
+{
+ "version":"11.104",
+ "hypothesis":"With map pixels and endpoints matched, the resolution loss may come from the frozen rest-to-rest boundary rather than the optimizer. Quantify it with independent interval endpoint witnesses. Distinguish fixed trajectories that are not portable from motion-planning infeasibility.",
+ "parent":"reference_even4",
+ "method":"gate",
+ "checks":"Use every parent repair input. Never resample any trajectory as optimization input. Verify the original archive digest. Restrict cross-playback to normalized supports, raw continuous headings and duration lists matching within 1e-8. Apply one full pose translation scaling about zero for a change of resolution and no change on a shape-only switch. Keep the original absolute 90 mm and speed limits. No second optimization or new safety claim.",
+ "scale":[1.0,0.8],
+ "epsilon_for_association":1e-8,
+ "scope":"Diagnostic only, prompted by the even-4 intervention. Exclude no task from the parent. A numerical witness, strict sign and interval result are different sources of evidence."
+}

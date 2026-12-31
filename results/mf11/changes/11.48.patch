@@ -1,0 +1,374 @@
+--- a/clock11.py
++++ b/clock11.py
+@@ -113,4 +113,9 @@
+         print(m,len(a),sum(int(r['success'])for r in a),np.mean([float(r['ms']) for r in a]),np.percentile([float(r['ms'])for r in a],95),
+               collections.Counter(r['reason']for r in a),flush=True)
+     replay(tag)
+-if __name__=='__main__':experiment(sys.argv[1],sys.argv[2:])
++if __name__=='__main__':
++    opts=json.loads(Path(__file__).with_name('timebox11.json').read_text())
++    split=sys.argv[1]
++    if sys.argv[2:]:assert sys.argv[2:]==opts[split]
++    assert opts['shuffled_seed']==114903
++    experiment(split,opts[split],opts['budget_ms'])
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -74,6 +74,13 @@
+      variants.append(r)
+  write(TABLES/'transfers.csv',variants)
+ def process(tag):
++ if tag.startswith('sealed_'):
++  scope=tag.split('_')[1]
++  cfg=json.loads(Path(__file__).with_name('final_holdout11.json').read_text())[scope]
++  return evidence(tag,[tag],cfg['primary']+cfg['secondary'])
++ if tag.startswith('clock_'):
++  cfg=json.loads(Path(__file__).with_name('timebox11.json').read_text())
++  return evidence(tag,[tag],cfg['primary'])
+  if tag.startswith('late_'):
+   opts=json.loads((Path(os.getenv('MF11_MODEL','models/mf11'))/'terminal.json').read_text())
+   fixed=opts['fixed']
+--- a/figures11.py
++++ b/figures11.py
+@@ -70,7 +70,7 @@
+  a.set_xticks(x,[DS[k]+'\n'+A[j]['B2']['n'] for j,k in enumerate(d)])
+  a.set_ylim(0,107);panel(a,ylabel='Strict repairs  (%)')
+  a.legend(loc='lower left',bbox_to_anchor=(-.01,1.015),ncol=5)
+- note(f,'Numbers under the labels give repair tasks. The ceiling excludes only independently demonstrated obstructions. It is not achievable by definition.')
++ note(f,'Numbers under the labels give repair tasks. The ceiling excludes only independently demonstrated obstructions. This upper bound need not be tight.')
+  finish(f,'02_local')
+ def gaps():
+  d=table('original')
+@@ -107,7 +107,7 @@
+  a.set_xticks(x,names)
+  panel(a,'Complete measured cost','Time  (ms)')
+  a.set_ylim(0,max(values(r,'with_audit'))*1.25);a.legend(ncol=2,loc='upper left')
+- note(f,'Fast uses fixed support; + S adds adaptive support. Double adds an independent swept-hull gate inside the budget. All four receive a full legacy replay.')
++ note(f,'Fast uses fixed support. + S adds adaptive support. Double adds an independent swept-hull gate inside the budget. All four receive a full legacy replay.')
+  finish(f,'04_cost')
+ def learning():
+  f,ax=figure('05    /    Learning','A useful cost prediction can still miss the noninferiority bound',
+@@ -148,3 +148,12 @@
+  note(f,'Locked and Expand start from the cached front-end construction. The rest change the front end or retry with one. Dotted mark: geometric ceiling.')
+  f.subplots_adjust(left=.13)
+  finish(f,'06_routes')
++
++
++if __name__=='__main__':
++    overview()
++    public()
++    gaps()
++    runtime()
++    learning()
++    route()
+--- /dev/null
++++ b/last11.sh
+@@ -0,0 +1,15 @@
++#!/usr/bin/env bash
++# Same CPU, same tasks and seed. Each component has independent file checkpoints.
++set -euo pipefail
++source neural_swept/mf11/env.sh
++cpu=${MF11_CPU:-8}
++stage() {
++  name=$1
++  shift
++  printf '%s %s\n' "$(date -u +%FT%TZ)" "$name"
++  taskset -c "$cpu" "$P" -u "$@" >> "$O/logs/$name.log" 2>&1
++}
++stage review_all "$F/check_review11.py" all
++for split in original unseen ros2 sealed;do
++  stage "clock_$split" "$F/clock11.py" "$split"
++done
+--- a/phases11.sh
++++ b/phases11.sh
+@@ -4,12 +4,14 @@
+  run_one prepare_ros "$P" -u "$F/slam11.py"
+  run_one confirm "$P" -u "$F/confirm11.py" confirm scale barnshape
+  run_one procedural "$P" -u "$F/solid_data11.py" pilot:300 oracle:900 train:4800 val:1800 holdout:2400 transfer:1200
++ run_one sealed_tasks "$P" -u "$F/sealed11.py" freeze
+  run_one new_map_lock "$P" -u "$F/bracket11.py" freeze
+  run_one new_decision_inputs "$P" -u "$F/terminal_data11.py" train validation test public
+ }
+ stage_train() {
+  pinned baseline "$F/frozen_base.py" baseline
+  pinned early "$F/early11.py"
++ pinned initial_failures "$F/diagnose11.py" cut
+  pinned active "$F/watch11.py" point solid
+  pinned cost_oracle "$F/cost_oracle11.py"
+  pinned rescue_oracle "$F/rescue_oracle11.py" oracle
+@@ -22,6 +24,29 @@
+  run_one risk_lock "$P" -u "$F/challenge11.py"
+  run_one restart_lock "$P" -u "$F/terminal_data11.py" freeze
+ }
++stage_pilots() {
++ # Exploratory experiments, not counted as independent tests.
++ pinned dev_routes "$F/routes.py" route_dev dev 500 locked patch expand
++ pinned dev_front "$F/routes.py" front_dev dev 500 halt still lattice fine
++ pinned dev_cascade "$F/routes.py" cascade_dev dev 500 turn biased cascade
++ pinned dev_phase "$F/routes.py" phase_dev dev 500 shift shift16 twist
++ pinned dev_shortcut "$F/routes.py" shortcut_dev dev 500 densepath prefixpath shortcut
++ pinned dev_flow "$F/routes.py" flow_dev dev 500 flow compactflow shiftflow
++ pinned dev_guard "$F/routes.py" guard_dev dev 500 reserveflow reservecompactflow reserveshiftflow
++ pinned dev_portfolio "$F/portfolio11.py" portfolio_dev dev adaptive reverse smooth
++ pinned pilot_recovery "$F/portfolio11.py" pilot
++ pinned pilot_risk "$F/cost_test11.py" pilot
++ pinned pilot_late "$F/terminal_test11.py" pilot
++ pinned dual_dev "$F/ledger11.py" dual_dev dev
++ pinned joint_dev "$F/bracket11.py" dev
++ pinned cross_dev "$F/cross11.py" dev
++ pinned margin_dev "$F/margin11.py" margin_dev dev 8 fixed combined fixed94 pair walls
++ pinned lift_dev "$F/lift11.py" lift_dev dev walls axis eight together phase
++ pinned portal_dev "$F/local11.py" portal_dev dev walls phase censor screen
++ pinned memo_dev "$F/quick11.py" memo_dev dev screen eager memo
++ pinned cert_dev "$F/certified11.py" cert_dev dev dual_base dual_memo hull_memo triple_memo
++ pinned raster_dev "$F/raster11.py" raster_dev 500 raster lazy port adaptive
++}
+ stage_formal() {
+  pinned pilot "$F/lab11.py" lab_pilot pilot 300 fast_bandcoarse-2 fast_base fast_bridge fast_face fast_insert
+  pinned leaf "$F/lab11.py" lab_collect pilot 300 leaf_guard leaf_min leaf_multi leaf_near leaf_precise
+@@ -33,12 +58,23 @@
+  run_one supplement bash "$F/supplement11.sh"
+  run_one close bash "$F/close11.sh"
+  run_one extra bash "$F/extra11.sh"
++ pinned sealed_window "$F/sealed11.py" window replay_window
++ pinned sealed_route "$F/sealed11.py" route replay_route
++ pinned review_dev "$F/check_review11.py" dev
++ pinned clock_dev "$F/clock11.py" dev
++ run_one allgates bash "$F/last11.sh"
++ pinned estimate "$F/oracles11.py" bands fast_oracle masks lab_oracle
+ }
+ stage_diagnose() {
++ pinned portal11 "$F/portal11.py"
+  pinned door "$F/barrier11.py"
+  pinned atlas24 "$F/atlas11.py" 24 128
+  pinned atlas48 "$F/atlas11.py" 48 256 U long
+  pinned atlas96 "$F/atlas11.py" 96 512 U long
++ for dims in '2 8' '4 16' '8 32';do
++   read -r f k <<< "$dims"
++   pinned "steer_$f" "$F/steer11.py" "$f" "$k" 500
++ done
+  pinned tile4 "$F/tiles11.py" 4 16 500 all
+  pinned tile8 "$F/tiles11.py" 8 32 500 random512-40
+  pinned cylinders "$F/reach11.py" original 16 128
+@@ -54,6 +90,26 @@
+  run_one residual "$P" -u "$F/residual11.py"
+  pinned time_bound "$F/turn_bound11.py" memo_original 24 128
+  pinned time_dev "$F/turn_trial11.py"
++ pinned time_local24 "$F/turn_bound11.py" local_original 24 128
++ pinned time_local48 "$F/turn_bound11.py" local_original 48 256
++ pinned fixed_grid "$F/within11.py"
++ pinned loose_relax "$F/kin_bound11.py" 24 128 0
++ pinned minimum24 "$F/kin_bound11.py" 24 128
++ pinned minimum48 "$F/kin_bound11.py" 48 256
++ pinned span "$F/span11.py"
++ pinned ramp "$F/ramp11.py" --study
++ pinned overlap "$F/overlap11.py" --study
++ pinned centre48 "$F/center11.py" 48 256 12
++ pinned centre96 "$F/center11.py" 96 512 12
++ pinned fiber48 "$F/fiber11.py" 48 256 12
++ pinned fiber96 "$F/fiber11.py" 96 512 16
++ pinned gates "$F/corridor11.py" 48 256 16
++ pinned spline110 "$F/spline11.py" 110 40 4
++ pinned spline180 "$F/spline11.py" 180 70 2
++ pinned spline240 "$F/spline11.py" 240 160 2
++ pinned cord "$F/cord11.py" trace 180 140
++ pinned cord_hybrid "$F/cord11.py" hybrid 220 150
++ pinned verdict "$F/verdict11.py"
+ }
+ stage_report() {
+  run_one stats "$P" -u "$F/report11.py"
+@@ -64,8 +120,9 @@
+ case "$mode" in
+  data) stage_data;;
+  train) stage_data;stage_train;;
++ pilots) stage_data;stage_train;stage_pilots;;
+  formal) stage_data;stage_train;stage_formal;;
+  diagnose) stage_diagnose;;
+  report) stage_report;;
+- full) stage_data;stage_train;stage_formal;stage_diagnose;stage_report;;
++ full) stage_data;stage_train;stage_pilots;stage_formal;stage_diagnose;stage_report;;
+ esac
+--- /dev/null
++++ b/report11.py
+@@ -0,0 +1,109 @@
++"""Build the paper tables from per-trial CSVs, never from prior rounded rates."""
++import stats11 as stats
++import evidence11 as extra
++from stats11 import OUT,TABLES,read,write,group,metrics11,load,holm,paired,frontier,arr,measure
++from protocol import dump,np,sys,json,Path
++from ceiling11 import original_ceiling,screen
++from verdict11 import classify
++
++EXTENDED="""transfer budgets dual_full quality risk_holdout risk_transfer risk_challenge risk_original
++route_total route_confirm route_ros2 route_barnshape joint_original joint_unseen cross_original cross_unseen
++margin_original margin_unseen margin16 local_original local_unseen late_test late_public
++raster_full raster_short memo_original memo_unseen cert_original cert_unseen cert_ros2
++sealed_window sealed_route clock_dev clock_original clock_unseen clock_ros2 clock_sealed""".split()
++
++def main():
++    for k in ['original','complete','eval_independent','eval_shapes','eval_test','development']:
++        stats.main(k)
++    for k in ['confirm','scale','barnshape','ros2']:
++        stats.main('x_'+k,['eval_'+k,'extra_'+k])
++    for k in EXTENDED:extra.process(k)
++    original_ceiling()
++    write(OUT/'endpoint_geometry.csv',[r for split in ('independent','shapes','test','quality')for r in screen(split)])
++    classify()
++    dashboard()
++    ablations()
++
++def dashboard():
++    # Each row remains inside one timing protocol and one population.
++    source=['original','eval_independent','eval_shapes','eval_test','x_confirm','x_barnshape','x_ros2','x_scale']
++    source.extend(t for t in EXTENDED if t not in ('transfer','budgets'))
++    rows=[]
++    for tag in source:
++        p=TABLES/tag
++        groups=json.loads((p/'frontier.json').read_text())
++        for r in read(p/'summary.csv'):
++            if r['dataset']!='all':continue
++            assert int(r['strict_releases'])==int(r['ok'])
++            rows.append(dict(protocol=tag,**r,**{a:int(r['method']in methods)for a,methods in groups.items()}))
++    write(TABLES/'leaderboard.csv',rows)
++    write(TABLES/'pareto.csv',[r for r in rows if r['rate_mean_p95_audit']])
++    reports=[]
++    for tag in ['cert_original','cert_unseen','cert_ros2','clock_dev','clock_original','clock_unseen','clock_ros2','clock_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
++        raw=read(OUT/f'{tag}.csv')
++        for (m,),g in group(raw,'method').items():
++            valid=[r for r in g if r.get('front')!='endpoint']
++            ok=[r for r in valid if int(r['success'])]
++            assert len(set(x['uid']for x in g))==len(g)
++            assert all(r.get('coef_sha')and not int(r.get('wrong')or 0)for r in ok)
++            t=arr(valid,'ms')
++            aux=arr(valid,'audit_ms',0.)
++            cap=500 if tag in ['sealed_route','joint_original','joint_unseen']else 35
++            assert all(float(r['ms'])<=cap for r in ok)
++            extra=[r for r in ok if float(r['ms'])+float(r.get('audit_ms')or 0)<=cap]
++            reports.append(dict(tag=tag,method=m,raw=len(g),n=len(valid),ok=len(ok),cap=cap,
++                            wall_after_all=len(extra),ms=t.mean(),with_supplement_ms=(t+aux).mean(),
++                            p95=np.percentile(t,95),with_supplement_p95=np.percentile(t+aux,95),
++                            online_overruns=int((t>cap).sum()),additional_overruns=int(((t+aux>cap)&(t<=cap)).sum()),
++                            vetoed=sum(int(r.get('wrong')or 0)for r in valid),replay_bound_max=measure(ok,'replay_bound_error',np.max)))
++    write(TABLES/'release_costs.csv',reports)
++    uncertainty=[]
++    for field in ('method','dataset','name','map'):
++        for tag in ['clock_original','clock_sealed','sealed_window','sealed_route','joint_original','joint_unseen']:
++            v=load([tag])
++            keys=('method',field)if field!='method'else ('method',)
++            for key,part in group(v,*keys).items():
++                m=key[0]
++                value=key[-1]
++                # Wilson for descriptive cell counts is unnecessary. Paired
++                # inference is in tables/.../paired.csv at map-cluster level.
++                ok=[r for r in part if int(r['success'])]
++                uncertainty.append(dict(tag=tag,method=m,axis=field,level=value,n=len(part),ok=len(ok),
++                                    worst_lower=min([float(r.get('grid_lower')or r.get('lower')or 0.)for r in ok],default=None),
++                                    timeout=sum(r['reason']=='timeout'for r in part),unresolved=sum('unresolved'in r['reason']for r in part)))
++    write(TABLES/'release_groups.csv',uncertainty)
++    print('scope-separated rows',len(rows),flush=True)
++
++def ablations():
++    # Early pilots are diagnostic. Do not pool them into formal results.
++    early=list(json.loads(Path(__file__).with_name('early11.json').read_text()))
++    records=[];differences=[]
++    for tag in dict.fromkeys(early+['route_dev','front_dev','cascade_dev','phase_dev','shortcut_dev','flow_dev','guard_dev','portfolio_dev',
++                                   'lab_pilot','lab_routes','lab_collect','lab_oracle','risk_pilot','late_pilot','raster_dev','cert_dev',
++                                   'margin_dev','cross_dev','joint_dev','lift_dev','portal_dev','memo_dev','clock_dev']):
++        src=OUT/(tag+'.csv')
++        if not src.exists():continue
++        data=read(src)
++        if not data or not {'dataset','uid','method','success','ms','reason'}<=set(data[0]):continue
++        data=[r for r in data if r.get('front')!='endpoint']
++        for r in data:
++            r.setdefault('map',r['uid'])
++        # No selection by outcome. Use the first recorded method as the
++        # diagnostic reference, or the predeclared geometric control.
++        ref={'dev_solid':'solid','dev_regular':'pending','cross_dev':'solid','lift_dev':'walls','portal_dev':'phase','margin_dev':'fixed','memo_dev':'screen','clock_dev':'slow_memo','cert_dev':'triple_memo','route_dev':'locked','lab_oracle':'fast_base','dev_insert':'fast_base'}.get(tag,data[0]['method'])
++        pool=group(data,'method')
++        if (ref,) not in pool:ref=data[0]['method']
++        refmap={u['uid']:u for u in pool[ref,]}
++        for (m,),v in pool.items():
++            for (ds,),part in list(group(v,'dataset').items())+[(('all',),v)]:
++                if not part:continue
++                d=dict(study=tag,dataset=ds,method=m,ref=ref,**metrics11(part))
++                if all(r['uid']in refmap for r in part):
++                    y=arr(part,'success')-np.array([int(refmap[r['uid']]['success'])for r in part])
++                    d.update(win=int((y>0).sum()),loss=int((y<0).sum()))
++                records.append(d)
++    write(TABLES/'pilot_progress.csv',records)
++if __name__=='__main__':
++    if len(sys.argv)>1:
++        for name in sys.argv[1:]:globals()[name]()
++    else:main()
+--- a/reproduce11.sh
++++ b/reproduce11.sh
+@@ -4,8 +4,8 @@
+ cd "$(dirname "$0")/../.."
+ mode=${1:-smoke}
+ case "$mode" in
+-  smoke|build|freeze|data|train|tests|formal|diagnose|report|full) ;;
+-  *) echo "choices: build smoke freeze tests data train formal diagnose report full" >&2; exit 2;;
++  smoke|build|freeze|data|train|tests|pilots|formal|diagnose|report|full) ;;
++  *) echo "choices: build smoke freeze tests data train pilots formal diagnose report full" >&2; exit 2;;
+ esac
+ export MF11_OUT=${MF11_OUT:-"$PWD/results/mf11-replica"}
+ # Neither a researcher accidentally exporting an old path nor a symlink should
+@@ -25,6 +25,7 @@
+ export WORKERS=${WORKERS:-6}
+ export P=${P:-python3}
+ unset PYTHONOPTIMIZE
++export FULL_AUDIT=hull
+ stamp=$(sha256sum neural_swept/mf11/*.{cpp,hpp,py,sh,json}|sha256sum|cut -d' ' -f1)
+ if [[ -f "$MF11_OUT/.mf11" && $(cat "$MF11_OUT/.mf11") != "$stamp" ]];then
+  echo "Code changed since this replica was made. Choose a fresh MF11_OUT." >&2; exit 2
+@@ -60,7 +61,7 @@
+  run_one contacts bash neural_swept/mf3/native.sh contacts
+  for lib in core events search;do run_one "m4_$lib" bash neural_swept/mf4/build.sh "$lib";done
+  for n in 5 6 7;do run_one "m$n" bash "neural_swept/mf$n/build.sh";done
+- for lib in build build_mixed build_tiles build_steer build_portal build_lift build_raster build_quick;do
++ for lib in build build_mixed build_tiles build_steer build_portal build_lift build_raster build_quick build_review;do
+   run_one "$lib" bash "$F/$lib.sh"
+  done
+ }
+@@ -82,14 +83,14 @@
+ if [[ "$mode" == build ]]; then exit;fi
+ archives
+ if [[ "$mode" == tests || "$mode" == full || "$mode" == smoke ]]; then
+- for test in test_solid test_solver test_planes test_mixed verified11 threshold11;do pinned "$test" "$F/$test.py";done
++ for test in test_solid test_solver test_planes test_mixed verified11 threshold11 review11 bundle11 pose11 strip11;do pinned "$test" "$F/$test.py";done
+  if [[ "$mode" == smoke ]];then
+   pinned backends "$F/frozen_base.py" smoke_base
+   pinned smoke "$F/smoke11.py"
+   exit
+  fi
+  run_one pilot_data "$P" -u "$F/solid_data11.py" pilot:300
+- for test in knot11 collector11 portal11 elastic11 lift11 atlas11 front11 tiles11 reach11 flow11 margin11 steer11 replay11 raster11 quick11;do pinned "$test" "$F/$test.py";done
++ for test in knot11 collector11 portal11 elastic11 lift11 atlas11 front11 tiles11 reach11 flow11 margin11 steer11 replay11 raster11 quick11 reduce11;do pinned "$test" "$F/$test.py";done
+  if [[ "$mode" == tests ]];then exit;fi
+ fi
+ set_cover
+--- a/stats11.py
++++ b/stats11.py
+@@ -10,6 +10,7 @@
+ K+=['patterns','tested','templates','links','tile4_ms','tile8_ms','turn_ms','derivative_upper','mixed_edges','second_try','dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
+ K+=['adapted','dual_warning','proxy_queries','new_witness','escalations']
+ K+=['repair_front','portal_ms','portal_cells','portal_edges','portal_pairs','stop_count','new_knots']
++K+=['clock_inside','review_poses','review_pairs','review_cells','third_inside','wall_total_ms','replay_error','replay_bound_error']
+ def value(r,k,empty=np.nan):
+  x=r.get(k)
+  return float(x) if x is not None and x!='' else empty
+--- /dev/null
++++ b/timebox11.json
+@@ -0,0 +1,13 @@
++{
++ "version":"11.49",
++ "reference":"Keep MF10 certify and audit_grid temporal loops intact, replace only batch distances, include each call inside 35 ms. In addition to the two geometry implementations a third GEOS swept-hull gate and continuous derivative limits are timed. Every passing polynomial is sent to an extra unmodified historical replay after the measurement.",
++ "budget_ms":35,
++ "shuffled_seed":114903,
++ "dev":["base","walls","screen","memo","slow_memo"],
++ "original":["base","walls","screen","memo","slow_memo"],
++ "unseen":["base","memo","slow_memo"],
++ "ros2":["base","memo","slow_memo"],
++ "sealed":["base","memo","slow_memo"],
++ "primary":[["memo","slow_memo"],["memo","base"],["memo","screen"],["walls","base"],["screen","walls"]],
++ "criteria":"Success with one wall clock and no time subtraction. Pair by uid and resample entire maps. Always retain timeouts, failed and unresolved cases."
++}

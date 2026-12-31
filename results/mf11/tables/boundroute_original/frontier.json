@@ -1,0 +1,12 @@
+{
+  "rate_mean": [
+    "axial"
+  ],
+  "rate_mean_p95_audit": [
+    "axial"
+  ],
+  "rate_with_audit": [
+    "axial",
+    "bracket"
+  ]
+}

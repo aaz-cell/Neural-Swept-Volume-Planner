@@ -1,0 +1,77 @@
+--- a/front11.hpp
++++ b/front11.hpp
+@@ -16,8 +16,8 @@
+  std::vector<Stencil> masks;
+  bool use_stencils;
+  Lattice(Scene&scene,int sub,int k,double yaw):s(scene),scale(sub),angles(k),angle0(yaw),
+-  nr((s.rows-1)*sub+1),nc((s.cols-1)*sub+1),area(nr*nc),masks(10*k){
+-  use_stencils=!s.discs&&scale==1&&(s.radius+.091 <1.5*s.r);
++  nr((s.rows-1)*sub+1),nc((s.cols-1)*sub+1),area(nr*nc),masks(10*k*sub*sub){
++  use_stencils=!s.discs&&(s.radius+.091 <1.5*s.r);
+  }
+  Pose pose(int row,int col,int a)const{
+   V p{s.r*(col/double(scale)+.5),s.r*(row/double(scale)+.5)};
+@@ -31,14 +31,17 @@
+  }
+  // Translation invariance: occupancy outside this stencil is out of reach.
+  // Unknown/outside cells are blocked. Precomputation is per request and timed.
+- Stencil& price(int angle,int j){
+-  auto &m=masks[angle*10+j];
++ Stencil& price(int angle,int j,int ry,int rx){
++  // The fractional part of a lattice origin changes which cells intersect
++  // the sweep. Reuse a stencil only for exactly the same two phases.
++  auto &m=masks[((angle*10+j)*scale+ry)*scale+rx];
+   if(!m.ready){
+    m.ready=true;
+    const int w=11;
+    std::array<unsigned char,w*w> grid{};
+    Scene v(s.body.data(),int(s.body.size()),s.origin,s.r,w,w,0,grid.data(),nullptr,0);
+-   Pose a=pose(5,5,angle), b=pose(5+dy[j],5+dx[j],angle+(j==8)-(j==9));
++   int y=5*scale+ry,x=5*scale+rx;
++   Pose a=pose(y,x,angle), b=pose(y+dy[j],x+dx[j],angle+(j==8)-(j==9));
+    for(int i=-2;i<=2;i++)for(int k=-2;k<=2;k++){
+     int id=(i+5)*w+5+k;
+     grid[id]=1;
+@@ -54,8 +57,8 @@
+  bool allows(int r,int c,int a,int j){
+   ++tested;
+   if(use_stencils){
+-   for(auto [i,k]:price(a,j).cells){
+-    int y=r+i,x=c+k;
++   for(auto [i,k]:price(a,j,r%scale,c%scale).cells){
++    int y=r/scale+i,x=c/scale+k;
+     if(x<0||x>=s.cols||y<0||y>=s.rows||s.grid[y*s.cols+x])return false;
+    }
+    return true;
+@@ -106,7 +109,7 @@
+ };
+ }
+ extern "C" int graph11(Scene*s,int sy,int sx,int gy,int gx,int scale,int angles,double yaw,Pose*out,int limit,double sec,double weight,double*info){
+- if(s->rows<=0||s->cols<=0||scale<1||angles<1||double(s->rows)*s->cols*scale*scale*angles>5e7)return -2;
++ if(s->rows<=0||s->cols<=0||scale<1||scale>8||angles<1||angles>128||double(s->rows)*s->cols*scale*scale*angles>5e7)return -2;
+  Lattice g(*s,scale,angles,yaw);
+  int n=g.search(sy,sx,gy,gx,out,limit,sec,weight);
+  info[0]=g.expanded;info[1]=g.tested;info[2]=g.prepriced;
+--- a/front11.py
++++ b/front11.py
+@@ -41,12 +41,19 @@
+   points,_=path10(g,task)
+   if points is None:return finish(s,g,None,None,ep,v,'front',start,cap)
+   p=np.c_[points,np.full(len(points),yaw)]
+- elif method in ('lattice','still','fine','cascade','biased','turn','densepath','prefixpath','shortcut'):
++ elif method in ('lattice','still','fine','cascade','biased','shift','twist','shift16','turn','densepath','prefixpath','shortcut'):
+   k=1 if method=='still' else 8
+   scales=[1,2] if method=='fine' and g.r<.3 else [1]
+   weight=2. if method in ('biased','cascade') else 1.
+   stages=[(1,1),(1,8)] if method in ('cascade','turn','densepath','prefixpath','shortcut') else [(scale,k) for scale in scales]
++  if method in ('shift','twist','shift16'):
++   stages=[(1,1),(1,8)]
++   if not g.discs and g.r>=.5:
++    stages.append(dict(shift=(3,8),twist=(1,24),shift16=(3,16))[method])
+   for scale,heading in stages:
++   if scale>1 or heading>8:
++    v['extended']=1
++    weight=1.5
+    if heading>1:v['turn_search']=1
+    code,p,info=search_front(s,task,yaw,scale,heading,cap-ms(start),weight)
+    v['expanded']+=int(info[0]);v['graph_edges']+=int(info[1]);v['stencils']+=int(info[2])

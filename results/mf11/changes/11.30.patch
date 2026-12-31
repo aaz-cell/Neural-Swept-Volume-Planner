@@ -1,0 +1,209 @@
+--- /dev/null
++++ b/build_steer.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/steer11.cpp" -o "$O/steer11.so.tmp"
++mv "$O/steer11.so.tmp" "$O/steer11.so"
+--- /dev/null
++++ b/steer11.cpp
+@@ -0,0 +1,123 @@
++// Standalone translation unit. The experimental search augments the existing
++// heading lattice with rigid motions that translate and rotate together.
++// A finite search only proposes a new path. Verify the result from scratch.
++#include "solid11.cpp"
++#include <unordered_map>
++namespace mf11 {
++struct Sweep {
++ Scene &s;
++ using ID=int64_t;
++ static constexpr double tau=6.28318530717958647693;
++ int f,k,ny,nx;
++ ID size;
++ bool coupled;
++ // 25 bits for a local stencil, high bit for inflated "not computed".
++ std::vector<unsigned>invalid;
++ int tested=0,computed=0,expanded=0;
++ struct Link{ID parent;double score;};
++ using Item=std::pair<double,ID>;
++ struct State {
++  std::unordered_map<ID,Link> seen;
++  std::priority_queue<Item> queue;
++ };
++ State tree[2];
++ Sweep(Scene&sc,int phase,int angles,bool together):s(sc),f(phase),k(angles),ny((sc.rows-1)*phase+1),nx((sc.cols-1)*phase+1),size(ID(ny)*nx),
++ coupled(together),invalid(27*f*f*k,1u<<31){}
++ ID key(int y,int x,int a)const{return ID((a+k)%k)*size+ID(y)*nx+x;}
++ Pose at11(int y,int x,int a)const{
++  V t{(.5+x/double(f))*s.r,(.5+y/double(f))*s.r};
++  return {s.origin.p+s.toWorld(t),s.origin.a+a*tau/k};
++ }
++ Pose read(ID id)const{return at11(id%size/nx,id%nx,id/size);}
++ unsigned price(int y,int x,int a,int dy,int dx,int da){
++  y%=f;x%=f;
++  auto& mask=invalid[(((a*f+y)*f+x)*27)+(dy+1)*9+(dx+1)*3+da+1];
++  if(!(mask>>31))return mask;
++  ++computed;
++  mask=0;
++  unsigned char grid[11*11]{};
++  Scene unit(s.body.data(),int(s.body.size()),s.origin,s.r,11,11,0,grid,nullptr,0);
++  Pose u=at11(5*f+y,5*f+x,a),v=at11(5*f+y+dy,5*f+x+dx,a+da);
++  const double e=(s.radius+safe+1.e-6)/s.r;
++  for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
++   // Each endpoint is in [-0.5,1.5]^2 relative to the base centre.
++   // With R + margin < 1 cell, cells beyond +/-2 are unreachable.
++   if(i-.5>std::max(y,y+dy)/double(f)+e||i+.5<std::min(y,y+dy)/double(f)-e||
++      j-.5>std::max(x,x+dx)/double(f)+e||j+.5<std::min(x,x+dx)/double(f)-e) continue;
++   int id=(i+5)*11+5+j;
++   grid[id]=1;
++   if(!Lattice::check(unit,u,v))mask|=1u<<((i+2)*5+j+2);
++   grid[id]=0;
++  }
++  s.count.pairs+=unit.count.pairs;
++  s.count.poses+=unit.count.poses;
++  s.count.splits+=unit.count.splits;
++  s.count.depth=std::max(s.count.depth,unit.count.depth);
++  return mask;
++ }
++ unsigned obstacles(int y,int x)const{
++  unsigned result=0;
++  for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
++   int a=y/f+i,b=x/f+j;
++   if(a<0||b<0||a>=s.rows||b>=s.cols||s.grid[a*s.cols+b])
++    result|=1u<<((i+2)*5+j+2);
++  }return result;
++ }
++ int path(ID id,Pose*out,int limit){
++  int n=0;
++  for(ID x=id;x>=0;x=tree[0].seen.at(x).parent){
++   if(n>=limit)return -2;
++   out[n++]=read(x);
++  }
++  std::reverse(out,out+n);
++  for(ID x=tree[1].seen.at(id).parent;x>=0;x=tree[1].seen.at(x).parent){
++   if(n>=limit)return -2;
++   out[n++]=read(x);
++  }return n;
++ }
++ int route(int sy,int sx,int gy,int gx,double budget,double weight,Pose*out,int limit){
++  const auto tic=std::chrono::steady_clock::now();
++  int endy[2]={sy*f,gy*f},endx[2]={sx*f,gx*f};
++  for(int t=0;t<2;t++){
++   ID source=key(endy[t],endx[t],0);
++   tree[t].seen.emplace(source,Link{-1,0.});
++   tree[t].queue.emplace(0.,source);
++  }
++  double del=s.r/f,rot=std::max(.14,.7*s.radius)*tau/k;
++  while(!tree[0].queue.empty()&&!tree[1].queue.empty()){
++   if((expanded&31)==0&&std::chrono::duration<double>(std::chrono::steady_clock::now()-tic).count()>budget)return -1;
++   if(tree[0].seen.size()+tree[1].seen.size()>1200000)return -2;
++   // Prefer to explore a small pocket around one end before the whole map.
++   int t=tree[1].seen.size()<tree[0].seen.size();
++   auto& here=tree[t];
++   auto id=here.queue.top().second;here.queue.pop();++expanded;
++   const double g=here.seen.at(id).score;
++   int y=id%size/nx,x=id%nx,a=id/size;
++   unsigned obstacle=obstacles(y,x);
++   for(int da=-1;da<=1;++da)for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){
++    if(!da&&!dy&&!dx)continue;
++    if(!coupled&&da&&(dy||dx))continue;
++    int yy=y+dy,xx=x+dx,aa=(a+da+k)%k;
++    if(yy<0||xx<0||yy>=ny||xx>=nx)continue;
++    ID child=key(yy,xx,aa);
++    if(here.seen.count(child))continue;
++    ++tested;
++    if(obstacle&& (obstacle&price(y,x,a,dy,dx,da)))continue;
++    double distance=g+del*std::sqrt(double(dy*dy+dx*dx))+rot*std::abs(da);
++    here.seen.emplace(child,Link{id,distance});
++    if(tree[1-t].seen.count(child))return path(child,out,limit);
++    double h=del*std::hypot(double(yy-endy[1-t]),double(xx-endx[1-t]))+rot*std::min(aa,k-aa);
++    here.queue.emplace(-distance-weight*h,child);
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int steer11(Scene*s,int sy,int sx,int gy,int gx,int f,int k,int coupled,double seconds,double weight,Pose*out,int limit,double*stats){
++ if(!s->rows||s->discs||s->radius+safe+.00001>=s->r||f<2||f>32||k<4||k>256||sy<0||gy<0||sx<0||gx<0||sy>=s->rows||gy>=s->rows||sx>=s->cols||gx>=s->cols)return -2;
++ Sweep q(*s,f,k,coupled);
++ int result=q.route(sy,sx,gy,gx,seconds,weight,out,limit);
++ stats[0]=q.expanded;stats[1]=q.tested;stats[2]=q.computed;
++ return result;
++}
+--- /dev/null
++++ b/steer11.py
+@@ -0,0 +1,72 @@
++"""Diagnostic coupled-motion recovery. Do not add isolated successes to a timed protocol."""
++from front11 import *
++from flow11 import limits
++steer=ct.CDLL(str(OUT/'steer11.so')).steer11
++steer.argtypes=[P]+[I]*7+[D,D,P,I,P]
++steer.restype=I
++
++def attempt(g,task,name,f=4,k=16,together=True,cap=500.,record=None):
++ start=now();ep=np.c_[g.world(np.array(task[1:3])),np.full(2,g.origin[2])]
++ s=Solid(partition(name)[0],g,gate=2)
++ r=collections.Counter()
++ if s.query(ep,.1)[:,0].min()<SAFE:return finish(s,g,None,None,ep,r,'endpoint',start,cap)
++ z=np.empty((65536,3));info=np.zeros(3)
++ code=steer(s.handle,*task[1],*task[2],f,k,int(together),max(0.,cap-ms(start))*.001,1.7,ptr(z),len(z),ptr(info))
++ r.update(expanded=int(info[0]),tested=int(info[1]),templates=int(info[2]),found=code,front_ms=ms(start))
++ if code<=0:return finish(s,g,None,None,ep,r,{-1:'timeout',-2:'limit',0:'front'}[code],start,cap)
++ p=z[:code].copy();p[:,2]=np.unwrap(p[:,2])
++ assert np.allclose(p[[0,-1],:2],ep[:,:2],atol=1.e-9)
++ d=np.abs(np.diff(p,axis=0))
++ r['mixed_edges']=np.sum((d[:,2]>1.e-9)&((d[:,0]+d[:,1])>1.e-9)).item()
++ if not together:assert r['mixed_edges']==0
++ p=compact(p)
++ c,t=profile(p)
++ r.update(n=len(t),fit_ms=ms(start)-r['front_ms'])
++ if np.any(limits(c,t)[0]!=1):return finish(s,g,None,None,ep,r,'bounds',start,cap)
++ return finish(s,g,c,t,ep,r,'ok',start,cap,record)
++
++def test():
++ rng=np.random.default_rng(113014)
++ rows=[]
++ for i in range(48):
++  a=rng.uniform(size=(14,18))<rng.uniform(.13,.38)
++  a[2:5,2:5]=False;a[-5:-2,-5:-2]=False
++  task=(i,[3,3],[10,14],0.)
++  name=['L','U','long','rect'][i%4]
++  g=Grid(a,1.,[-1.3,1.8,2*np.pi*rng.random()]).setup()
++  for together in [False,True]:
++   record={}
++   r=attempt(g,task,name,2+i%3,8 if i%2 else 16,together,2000.,record)
++   if r['success']:
++    assert r['reason']=='ok' and r['audit_ms'] and r['lower']>=SAFE and 't' in record
++   assert r['reason'] in ('ok','front'),r
++   rows.append(dict(name=name,map=i,together=int(together),**r))
++ print('test',len(rows),sum(r['success'] for r in rows),'mixed',sum(r.get('mixed_edges',0) for r in rows))
++ write(OUT/'steer_random.csv',rows)
++
++def difficult(f,k,cap):
++ pin()
++ # A failure census only. No adaptation of any policy on these examples.
++ neg={r['uid'] for tag in ('route_topology','atlas_24_128','atlas_48_256','atlas_96_512')for r in read(OUT/(tag+'.csv')) if r['blocked']=='1'}
++ todo={r['uid'] for r in read(OUT/'route_front.csv') if r['method']=='turn' and r['reason']=='front' and r['uid']not in neg}
++ print('unresolved',len(todo),flush=True)
++ rows=[]
++ for j in old.spec():
++  if not any(uid.startswith(f'{j[0]}.{j[1]}.') for uid in todo):continue
++  g,tasks=prepare(j)
++  for (m,_),task in zip(original(j),tasks):
++   if key(m) not in todo:continue
++   for together in np.random.default_rng(11+int(m['id'])).permutation([True,False]):
++    rec={}
++    r=attempt(g,task,m['name'],f,k,together,float(cap),rec)
++    rows.append(dict(uid=key(m),name=m['name'],dataset=j[0],map=j[1],method='mixed' if together else 'separate',phase=f,angles=k,cap=cap,**r))
++    print(m['id'],together,r['reason'],round(r['ms'],2),r['expanded'],flush=True)
++    if r['success']:
++     out=io.BytesIO();np.savez_compressed(out,**rec)
++     atomic(OUT/'positive_routes'/f'{key(m)}_{f}_{k}_{int(together)}.npz',out.getvalue())
++ assert len(rows)==len(todo)*2
++ write(OUT/f'steer_{f}_{k}_{cap}.csv',rows)
++ print(collections.Counter((x['method'],x['reason']) for x in rows))
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ else:difficult(*map(int,sys.argv[1:]))

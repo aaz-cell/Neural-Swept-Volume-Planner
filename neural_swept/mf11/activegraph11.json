@@ -1,0 +1,9 @@
+{
+ "version":"11.140","seed":121400,"wall_ms":500,
+ "question":"Can lazy row and heading evaluation, under identical priority and strict checks, turn more 32-angle candidates into valid paths inside a 500ms full-route clock?",
+ "control":["compact_eager16","compact_demand16","compact_eager32","compact_demand32"],
+ "hypotheses":[["compact_demand16","compact_eager16"],["compact_demand32","compact_eager32"],["compact_demand32","compact_demand16"],["compact_demand32","compact_eager16"]],
+ "case_counts":{"ros2":339,"bonn":469,"laserhold":589},
+ "sequence":"Exactly the legacy single-angle and 16-angle native centre graph followed, if needed, by the 3x fine graph with 16 or 32 angles. All steps including rollback, inside-clock GEOS and interval checks charged. Separate additional archival check.",
+ "comparison":"Posterior mechanism on the previously used maps, not another independent environment. Require all common completed paths of paired implementations to match bitwise. No claims of equivalence for memory or deadline failures."
+}

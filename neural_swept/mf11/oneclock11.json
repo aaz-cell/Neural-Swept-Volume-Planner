@@ -1,0 +1,11 @@
+{
+ "version":"11.81",
+ "cap_ms":35,
+ "seed":118101,
+ "clock":"cold per-trajectory state, resident static map and robot. Inputs copied into local arrays. Geometry, all optimizer attempts, historical interval + dense schedules, continuous limits, separate dyadic proof, GEOS independent threshold and adaptive + dense predicates, refusal and read-only output preparation included. Original unaccelerated GEOS archival reproduction additionally vetoes all accepted plans after timing. No preemption.",
+ "methods":["B2","B3","B5","C0","C5","C6","base","gate"],
+ "contrasts":[["gate","B2"],["gate","B3"],["gate","B5"],["gate","C0"],["gate","C5"],["gate","C6"],["gate","base"],["base","B2"],["base","C6"]],
+ "design":"One reserved timing run of all 3050 original cached windows and 2098 formerly sealed repair tasks. Previously inspected. Use all-new-task batches separately. Apply the same checks on both arms. Do not change algorithms or choose best clock.",
+ "additional":{"ros2":["B2","B5","C6","base","gate","detour"],"rosplus":["B2","B5","C6","base","gate","detour"],"city":["B2","B5","C6","base","gate"]},
+ "counts":{"rosplus":218,"ros2":169,"city":451}
+}

@@ -1,0 +1,387 @@
+--- /dev/null
++++ b/build_lift.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/lift11.cpp" -o "$O/lift11.so.tmp"
++mv "$O/lift11.so.tmp" "$O/lift11.so"
+--- a/ceiling11.py
++++ b/ceiling11.py
+@@ -37,8 +37,8 @@
+  for fam in ['original','barnshape']:
+   if fam=='original':
+    manifest=read(OUT/'frozen.csv')
+-   locals_=['baseline','regression','extra_original','dual_full','risk_original']
+-   routes_=['route_original','route_front','flow_public','route_recovery']
++   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16']
++   routes_=['route_original','route_front','flow_public','route_recovery','joint_original']
+   else:
+    for name in ('chisel11','recess11','jackal'):
+     assert sh.Polygon(partition(name)[0]).convex_hull.contains(sh.Point(0.,0.))
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -74,6 +74,13 @@
+      variants.append(r)
+  write(TABLES/'transfers.csv',variants)
+ def process(tag):
++ if tag.startswith('cross_'):
++  return evidence(tag,[tag],[('solid_cut','proxy'),('solid_cut','solid'),('solid','proxy'),('proxy_cut','proxy'),('solid_cut','proxy_cut'),('solid_cut','escalate')])
++ if tag.startswith('margin'):
++  return evidence(tag,[tag],[('walls','fixed'),('fixed94','fixed'),('pair','fixed'),('walls','fixed94')])
++ if tag.startswith('joint_'):
++  tags=['route_front',tag] if tag=='joint_original' else [tag]
++  return evidence(tag,tags,[('bracket','turn')])
+  if tag=='budgets':return budgets()
+  if tag.startswith('risk_'):return risk(tag)
+  if tag=='transfer':return extra()
+--- /dev/null
++++ b/lift11.cpp
+@@ -0,0 +1,133 @@
++// Fixed local endpoints, including the *lift* of yaw. No modulo-2pi jumps.
++// Only generates candidates. A separate polynomial proof and audit are mandatory.
++#include "solid11.cpp"
++namespace mf11 {
++struct Lift {
++ Scene&s;
++ int phase,angles;
++ double da,h,weight;
++ int budget,expanded=0,checks=0,repetitions=0;
++ using Clock=std::chrono::steady_clock;
++ Clock::time_point tic=Clock::now();
++ double seconds;
++ bool coupled;
++ bool expired()const{return std::chrono::duration<double>(Clock::now()-tic).count()>seconds;}
++ static constexpr double tau=6.283185307179586476925286;
++ Lift(Scene&sc,int sub,int k,double w,int maxloops,double sec,bool mixed):s(sc),phase(sub),angles(k),da(tau/k),h(s.r/sub),weight(w),budget(maxloops),seconds(sec),coupled(mixed){}
++ static double T(Pose a,Pose b){
++  double d=(a.p-b.p).norm(),w=std::abs(a.a-b.a);
++  return std::max({.2,1.875*d/1.20,1.875*w/1.95,std::sqrt(5.774*d/1.5),std::sqrt(5.774*w/4.3)});
++ }
++ bool clear(Pose a,Pose b){
++  checks++;
++  return Lattice::check(s,a,b);
++ }
++ // Minimum feasible duration over the edges actually checked on this DAG.
++ // Reuses the certified original consecutive edges as a guaranteed fallback.
++ int trim(const std::vector<Pose>&p,Pose*out,int cap){
++  int n=p.size();
++  if(n>cap)return -2;
++  std::vector<int>pre(n,-1);
++  std::vector<double>t(n,0.);
++  for(int j=1;j<n;j++){
++   if(expired())return -1;
++   t[j]=t[j-1]+T(p[j-1],p[j]);pre[j]=j-1;
++   std::vector<std::pair<double,int>> stack;
++   for(int i=std::max(0,j-28);i<j-1;i++){
++    double u=t[i]+T(p[i],p[j]);
++    if(u<t[j]-1.e-9)stack.emplace_back(u,i);
++   }
++   std::sort(stack.begin(),stack.end());
++   for(auto [cost,i]:stack)if(clear(p[i],p[j])){
++    t[j]=cost;pre[j]=i;break;
++   }
++  }
++  int m=0;
++  for(int j=n-1;j!=-1;j=pre[j])out[m++]=p[j];
++  std::reverse(out,out+m);
++  return m;
++ }
++ int search(const Pose*q,int nq,Pose*out,int cap){
++  Pose first=q[0],last=q[nq-1];
++  if(clear(first,last)){out[0]=first;out[1]=last;return 2;}
++  V start=s.toLocal(first.p-s.origin.p),goal=s.toLocal(last.p-s.origin.p),lo=start,hi=start;
++  for(int i=1;i<nq;i++){
++   auto p=s.toLocal(q[i].p-s.origin.p);
++   lo=low(lo,p);hi=high(hi,p);
++  }
++  // The graph is local. A failure says nothing about global path existence.
++  double pad=1.+2.5*s.radius;
++  auto i0=[&](double a){return std::max(0,int(std::floor((a-pad-s.r*.5)/h)));};
++  auto i1=[&](double a,int dim){return std::min((dim-1)*phase,int(std::ceil((a+pad-s.r*.5)/h)));};
++  int x0=i0(lo.x),y0=i0(lo.y),ny=i1(hi.y,s.rows)-y0+1,nx=i1(hi.x,s.cols)-x0+1;
++  int a0=int(std::floor((std::min(first.a,last.a)-s.origin.a)/da))-angles/2;
++  int na=int(std::ceil((std::max(first.a,last.a)-s.origin.a)/da))+angles/2-a0+1;
++  if(nx<=0||ny<=0||na<=0||double(nx)*ny*na>2500000)return -2;
++  int size=nx*ny*na;
++  std::vector<double>g(size,1.e30);
++  std::vector<int>prev(size,-1);
++  std::vector<unsigned char>closed(size,0);
++  auto pos=[&](int y,int x,int a){
++   return Pose{s.origin.p+s.toWorld({(x+x0)*h+.5*s.r,(y+y0)*h+.5*s.r}),s.origin.a+(a0+a)*da};
++  };
++  auto grid=[&](double u){return int(std::round((u-.5*s.r)/h));};
++  int sy=grid(start.y)-y0,sx=grid(start.x)-x0,sa=int(std::round((first.a-s.origin.a)/da))-a0;
++  auto id=[&](int y,int x,int a){return (a*ny+y)*nx+x;};
++  auto valid=[&](int y,int x,int a){return y>=0&&x>=0&&a>=0&&y<ny&&x<nx&&a<na;};
++  auto estimate=[&](Pose a,Pose b){
++   return (a.p-b.p).norm()+.55*s.radius*std::abs(a.a-b.a);
++  };
++  std::priority_queue<std::pair<double,int>> Q;
++  auto offer=[&](int y,int x,int a,int par,Pose src,double base){
++   if(!valid(y,x,a))return;
++   int b=id(y,x,a);
++   if(closed[b])return;
++   auto dst=pos(y,x,a);
++   double cost=base+estimate(src,dst);
++   if(cost>=g[b]-1.e-10)return;
++   if(!clear(src,dst))return;
++   g[b]=cost;prev[b]=par;
++   Q.emplace(-cost-weight*estimate(dst,last),b);
++  };
++  // Check the exact source-to-lattice connection. A rounded endpoint is not a legal substitute.
++  offer(sy,sx,sa,-1,first,0.);
++  if(Q.empty()||estimate(first,pos(sy,sx,sa))>h*.10){
++   for(int y=sy-1;y<=sy+1;++y)for(int x=sx-1;x<=sx+1;++x)
++    for(int a=sa-1;a<=sa+1;++a)offer(y,x,a,-1,first,0.);
++  }
++  while(!Q.empty()){
++   int current=Q.top().second;Q.pop();
++   if(closed[current])continue;
++   int y=current/nx%ny,x=current%nx,a=current/(nx*ny);
++   closed[current]=1;
++   auto src=pos(y,x,a);
++   if((src.p-last.p).norm()<=h*1.85&&std::abs(src.a-last.a)<=1.55*da&&clear(src,last)){
++    std::vector<Pose> path={last};
++    for(int i=current;i!=-1;i=prev[i]){
++     Pose z=pos(i/nx%ny,i%nx,i/(nx*ny));
++     if(estimate(z,path.back())>1.e-10)path.push_back(z);
++    }
++    if(estimate(first,path.back())<1.e-10&&path.size()>1)path.back()=first;
++    else path.push_back(first);
++    std::reverse(path.begin(),path.end());
++    return trim(path,out,cap);
++   }
++   if(++expanded>budget)return -3;
++   if((expanded&7)==0&&expired())return -1;
++   for(int da0=-1;da0<=1;da0++)for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
++    if(!da0&&!dx&&!dy)continue;
++    if(!coupled&&da0&&(dy||dx))continue;
++    offer(y+dy,x+dx,a+da0,current,src,g[current]);
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int local_search11(Scene*s,const Pose*q,int nq,int phase,int k,double weight,int count,double sec,int together,Pose*out,int cap,double*info){
++ if(s->rows<=0||s->cols<=0||phase<1||phase>8||k<4||k>64||nq<2||cap<2||!std::isfinite(weight)||sec<=0)return -2;
++ Lift x(*s,phase,k,weight,count,sec,together!=0);
++ int code=x.search(q,nq,out,cap);
++ info[0]=x.expanded;info[1]=x.checks;
++ return code;
++}
+--- /dev/null
++++ b/lift11.py
+@@ -0,0 +1,201 @@
++"""Local interior reseeding experiment. Retain the physical end states, window time
++and original timeline, permit extra stop knots. Keep separate from locked MINCO.
++"""
++from margin11 import *
++from flow11 import limits
++from front11 import profile
++from math import comb
++from solid11 import ct,I,P,D,ptr
++import io
++local=ct.CDLL(str(OUT/'lift11.so')).local_search11
++local.argtypes=[P,P,I,I,I,D,I,D,I,P,I,P]
++local.restype=I
++BINOM=np.array([[comb(i,j)for i in range(6)]for j in range(6)])
++def restrict(c,t,t0):
++ # Insert old timestamps with the exact shifted polynomial on each side.
++ end=t0.sum()
++ v=np.r_[0.,t.cumsum()]
++ u=np.r_[0.,t0.cumsum()]
++ assert abs(v[-1]-end)<1.e-8
++ h=np.unique(np.r_[u,v[1:-1]])
++ if np.min(np.diff(h))<1.e-7:
++  # Floating-point equality between an original and an inserted cut.
++  # Never elide a genuine stop. The representation does not need a new
++  # polynomial on an old timestamp if the same polynomial spans it.
++  h=v
++ ix=np.searchsorted(v[1:],h[:-1],side='right')
++ d=h[:-1]-v[ix]
++ shift=d[:,None,None]**np.maximum(0,np.arange(6)[None,:]-np.arange(6)[:,None])
++ return (BINOM*shift)@c[ix],np.diff(h)
++
++def lift(p,t0,retime=True):
++ c,t=profile(p)
++ if t.sum()>t0.sum()+1.e-10:return None
++ beta=t.sum()/t0.sum()
++ t=t/beta
++ c=c*beta**np.arange(6)[None,:,None]
++ return restrict(c,t,t0) if retime else (c,t)
++
++def attempt(s,q,phase,angles,mixed,cap,maxloops=4000):
++ p=np.empty((512,3))
++ info=np.zeros(2)
++ q=arr(q)
++ code=local(s.handle,ptr(q),len(q),phase,angles,1.35,maxloops,.001*cap,int(mixed),ptr(p),len(p),ptr(info))
++ r=dict(expanded=int(info[0]),graph_edges=int(info[1]),found=code)
++ if code<2:return r,None
++ assert np.allclose(p[[0,code-1]],q[[0,-1]],atol=1.e-11,rtol=0)
++ return r,p[:code].copy()
++def rescue(g,sc,variant,cap=35.,trace=None,record=None):
++ start=now()
++ out={}
++ config=cfg('fast_bridge',cap=cap)
++ name,q,t0,o=sc
++ a=collections.Counter()
++ r,c=plan(g,sc,config,solution=out,correction=model('walls',a))
++ first=r['reason']
++ r.update(initial=first,repair_front=0,front_ms=0.,found=0,expanded=0,graph_edges=0,stop_count=0)
++ if first in ('endpoint','timeout') or c is not None or variant=='walls':
++  if record is not None:record.update(out)
++  return r,c
++ # Include any previous unsuccessful audit and every failed branch.
++ if ms(start)>=cap:
++  r.update(reason='timeout',ms=ms(start),over=ms(start)-cap)
++  return r,None
++ r.update(repair_front=1)
++ body=partition(name)[0]
++ s=Solid(body,g,gate=1)
++ phase,angles,mixed={
++   'axis':(1,4,False),'eight':(1,8,False),'together':(1,8,True),
++   'phase':(2,8,False),'scaled':(2 if g.discs else 1,4 if not g.discs else 8,False)
++ }[variant]
++ begin=now()
++ part,p=attempt(s,q,phase,angles,mixed,max(.001,cap-ms(start)))
++ r.update(front_ms=ms(begin),**part)
++ s0=part['found']
++ why={-1:'timeout',-2:'limit',-3:'front_limit',0:'front'}.get(s0,'ok')
++ if p is not None:
++  r['stop_count']=len(p)-2
++  ans=lift(p,t0)
++  if ans is None:why='duration'
++  elif ms(start)>cap:why='timeout'
++  else:
++   c,t=ans
++   r['new_knots']=len(t)-len(t0)
++   assert abs(t.sum()-t0.sum())<1.e-8
++   state,w,bnd,_=s.check(c,t)
++   r['area_checks']+=1
++   if trace is not None:trace.append(dict(c=c,t=t,w=w,code=state))
++   if state!=1:why='witness' if state==0 else 'unresolved'
++   elif not valid_dynamics(c,t) or not (limits(c,t)[0]==1).all():why='bounds'
++   else:r.update(area_lower=bnd[0],area_upper=bnd[1])
++ for k,v in s.counts().items():
++  r[k]=r[k]+v if k!='depth'else max(r[k],v)
++ r['queries']+=s.counts()['pairs']
++ elapsed=ms(start)
++ if elapsed>cap:why='timeout'
++ if why=='ok':
++  at=now()
++  check,extra=audit(g,(name,q,t,o),c)
++  r.update(extra,audit_ms=ms(at))
++  if check!='ok':
++   why='audit_'+check;r['wrong']=int(check in ('witness','independent'))
++ elif r['audit_ms']:r['audit_ms']=0.
++ r.update(ms=elapsed,reason=why,success=int(why=='ok'),over=max(0.,elapsed-cap))
++ if why=='ok'and record is not None:record.update(coefficients=c,durations=t)
++ return r,c if why=='ok'else None
++
++def run(tag,split,modes,cap=35.):
++ check_lock();cpu=pin()
++ root=OUT/tag;spec=root/'settings.json'
++ opts=dict(cpu=cpu,cap=cap,split=split,methods=modes)
++ if spec.exists():assert json.loads(spec.read_text())==opts
++ dump(spec,opts)
++ rows=[];warm=False
++ for i,g,cases in inputs(split):
++  path=root/f'{i}.csv'
++  if not path.exists():
++   extra=root/f'rescued_{i}.npz'
++   part=[];sol={}
++   for m,sc in cases:
++    if sc is None:continue
++    if not warm:
++     for k in modes:rescue(g,sc,k,cap)
++     warm=True
++    for v in np.random.default_rng(113500+i*100+int(m['id'])).permutation(modes):
++     z={};mth=str(v)
++     r,c=rescue(g,sc,mth,cap,record=z)
++     assert r['success']==bool(z)==(c is not None)
++     if z:
++      assert r['lower']>=SAFE and r['area_lower']>=SAFE and r['ms']<=cap
++      if r['repair_front']:
++       assert r['initial']!='ok'
++       keyname=f"{mth}_{m['id']}"
++       sol[keyname+'_c']=z['coefficients'];sol[keyname+'_t']=z['durations']
++       r.update(record=keyname,archive=extra.name,coef_sha=hashlib.sha256(c.tobytes()+z['durations'].tobytes()).hexdigest())
++     part.append(dict(uid=m['uid'],method=mth,name=m['name'],dataset=m['dataset'],map=m['map'],**r))
++   if sol:
++    blob=io.BytesIO();np.savez_compressed(blob,**sol);atomic(extra,blob.getvalue())
++   write(path,part)
++  rows.extend(read(path))
++  if i%20==0 or i>=300:print(i,len(rows),flush=True)
++ assert len(rows)==len(modes)*{'original':3050,'dev':327,'unseen':833}[split]
++ write(OUT/(tag+'.csv'),rows)
++ summary(rows)
++ for (m,),p in group(rows,'method').items():
++  b=[r for r in p if int(r['repair_front'])]
++  print(m,len(p),sum(int(x['success'])for x in p),round(np.mean([float(x['ms'])for x in p]),3),len(b),collections.Counter(r['reason']for r in b),flush=True)
++def test():
++ pin()
++ rng=np.random.default_rng(1135001)
++ worst=0.;ans=[];pending=[]
++ for j in range(80):
++  n=10
++  p=rng.normal(size=(n+1,3)).cumsum(0)
++  c,t=profile(p);t0=np.full(7,t.sum()*1.4/7)
++  c0,a=lift(p,t0)
++  assert np.all(limits(c0,a)[0]==1)
++  for k in range(3):
++   def at(C,T):
++    y=x*T.sum()
++    u=np.r_[0,T.cumsum()];i=np.searchsorted(u[1:],y).clip(0,len(T)-1)
++    d=y-u[i];factor=np.prod([np.maximum(np.arange(6)-s,0)for s in range(k)],axis=0)
++    w=d[:,None]**np.maximum(np.arange(6)-k,0)*factor
++    return (w[:,None,:]@C[i])[:,0]*T.sum()**k
++   x=np.linspace(0.,1.,180)
++   e=np.max(np.abs(at(c0,a)-at(c,t)))
++   assert e<1.e-7,e
++   worst=max(worst,float(e))
++  occ=rng.random((13,15))<.16
++  occ[:4,:4]=occ[-4:,-4:]=False
++  g=Grid(occ,1.,[-1.,1.,rng.uniform(-3.,3.)]).setup()
++  name=['rect','U','L','jackal'][j%4]
++  s=Solid(partition(name)[0],g,gate=1)
++  begin=g.world(np.array([[1,2],[11,13]]))+rng.random((2,2))*.4-.2
++  q=np.c_[begin,rng.uniform(-5.,5.,2)]
++  info,path=attempt(s,q,1,8,j%2,500.)
++  if path is None:continue
++  c,t=lift(path,np.full(12,6.))
++  assert valid_dynamics(c,t) and (limits(c,t)[0]==1).all()
++  status,w,_,_=s.check(c,t)
++  if status==-1:
++   # A stopping boundary can yield a less tight proof after reparameterization.
++   # The timed method rejects it. Deeper subdivision is diagnostic only.
++   deep=s.check(c,t,depth=20)[0]
++   assert deep!=0
++   pending.append(dict(trial=j,body=name,code=status,deep=deep,midpoint=w[0]))
++   continue
++  assert status==1,(status,w)
++  why,res=audit(g,(name,q,t,None),c)
++  if why=='unresolved':
++   pending.append(dict(trial=j,body=name,code='audit_unresolved'))
++   continue
++  assert why=='ok',why
++  ans.append(dict(name=name,**info,**res))
++ print('pending',pending)
++ if pending:write(OUT/'lift_pending.csv',pending)
++ print(len(ans),'audited motions, max normalized PVA restriction error',worst)
++ assert len(ans)>40
++ write(OUT/'lift_tests.csv',ans)
++if __name__=='__main__':
++ if len(sys.argv)==1:test()
++ else:run(sys.argv[1],sys.argv[2],sys.argv[3:])
+--- a/stats11.py
++++ b/stats11.py
+@@ -8,6 +8,7 @@
+ Q=['length','jerk','duration','speed','omega','acc','alpha','lateral','dynamic','join']
+ K=['queries','steps','area_checks','constraints','active','splits','poses','inserted','inner','expanded','refit_ms','ribbon_ms','features','feature_ms','inference','decoder_ms','qp_ms','model_ms','events','events_ms','area_ms','point_ms','dyn_ms','front_ms','fit_ms','verify_ms','windows','solved','attempts','turns']
+ K+=['patterns','tested','templates','links','tile4_ms','tile8_ms','turn_ms','derivative_upper','mixed_edges','second_try','dual_ms','dual_queries','dual_refined','decision','decision_ms','nn_ms','handoff','network_calls','events_ms_per_step','flow_ms','flow_knots','refined','repeat_segments','graph_edges','edges_saved','shortcut_ms','over','geos_calls','point_calls','locate_ms','turn_search','stops','speed_fails','rollback','collision_fails','bad_segments','bad_chunks','expansions','extended']
++K+=['adapted','dual_warning','proxy_queries','new_witness','escalations']
+ def value(r,k,empty=np.nan):
+  x=r.get(k)
+  return float(x) if x is not None and x!='' else empty

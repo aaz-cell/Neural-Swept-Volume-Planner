@@ -1,0 +1,311 @@
+--- /dev/null
++++ b/after11.json
+@@ -0,0 +1,9 @@
++{
++  "version": "11.170",
++  "hypothesis":"Do all the original point-certified C6 outputs with a reported solid witness still exhibit one under independent geometry, and how many can MF11 fix from the *original* launch?",
++  "rows":2502, "confirmed":1659, "method":"C6","seed":1001,
++  "history":"c72f00984d785f5cea0e1dc59893d248d14037b8b5d7d637abe20f7a34f073dc",
++  "scope":"All 2502 historical C6 point passes. Freeze the original history, recompute candidates without a deadline and compare the available numerical fingerprints. No time comparison. No original coefficient hashes assumed.",
++  "fields":["steps","queries","prior_norm","clearance","lower","jerk","length","dynamic","speed","omega","lateral","acc","alpha","join","grid_upper","grid_lower","grid_calls","grid_reason"],
++  "max_depth":22
++}
+--- /dev/null
++++ b/after11.py
+@@ -0,0 +1,157 @@
++"""Independent C6 forensic replay from *reconstructed*, quarantined coefficients.
++
++A matching fingerprint is not an archival coefficient hash. The point test is
++a diagnostic and cannot authorize any robot motion. Uses CPython -I.
++"""
++from collections import Counter
++from fractions import Fraction as Q
++from pathlib import Path
++import argparse,base64,csv,gzip,io,json,math,multiprocessing,runpy,struct,zlib
++PATH=Path(__file__).resolve()
++T=json.loads(PATH.with_suffix('.json').read_text())
++B=runpy.run_path(str(PATH.with_name("start11.py")))
++P,S,U,require=map(B.__getitem__,['P','S','U','require'])
++digest=S['digest']
++
++def clear(v,name,pts,count,depth=0):
++    """Covers the exact point list. Use local *world* poses, not image pixels."""
++    count['height']=max(count['height'],depth)
++    x,y,h=zip(*v)
++    code=round((min(h)+max(h))*32768)
++    o=Q(code,65536)
++    span=max(abs(min(h)-o),abs(max(h)-o))
++    ir=P['SAFETY']+66+math.ceil(U*span*span/2+3*span)
++    scaled=[(math.floor(a*U),math.floor(b*U),math.floor((c-o)*U))for a,b,c in v]
++    for part in P['rotated'](name,code):
++        p=P['hull']((a+i-r*j//U,b+j+r*i//U)for a,b,r in scaled for i,j in part)
++        x,y=zip(*p)
++        x0,x1,y0,y1=min(x)-ir,max(x)+ir,min(y)-ir,max(y)+ir
++        if any(not P['separated']([(a-i,b-j)for a,b in p],ir) for i,j in pts if x0<=i<=x1 and y0<=j<=y1):
++            if depth>=T['max_depth']:return Q(0)
++            a,b=P['halves'](v)
++            left=clear(a,name,pts,count,depth+1)
++            if left!=Q(1,2<<depth):return Q(0)
++            return left+clear(b,name,pts,count,depth+1)
++    count['leaves']+=1
++    return Q(1,1<<depth)
++
++def inspect(g,name,task,t,pts,b):
++    n=len(t)
++    require(len(b)==n*152,'wrong length')
++    v=struct.unpack('<'+str(19*n)+'d',b)
++    require(all(map(math.isfinite,v))and tuple(t)==v[-n:],'times changed')
++    pts=[(round(Q(a)*U),round(Q(b)*U))for a,b in pts]
++    prev=[task['start'],P['ZERO'],P['ZERO']]
++    gap=Q(0);count=Counter();parts=[];ok=True
++    for i,dt in enumerate(t):
++        ctrl=B['parts'](v[18*i:18*i+18],dt)
++        for k in range(3):
++            gap=max(gap,*(abs(a-Q(b)) for a,b in zip(ctrl[k][0],prev[k])))
++            if k:P['dynamics'](ctrl[k],k,count)
++            prev[k]=ctrl[k][-1]
++        ok &=clear(ctrl[0],name,pts,count)==1
++        parts.append([tuple(x-y for x,y in zip(p,g[-1]))for p in ctrl[0]])
++    for a,end in zip(prev,[task['goal'],P['ZERO'],P['ZERO']]):
++        gap=max(gap,*(abs(e-Q(f))for e,f in zip(a,end)))
++    require(gap<=P['EPS'],'PVA error')
++    row=dict(sha=digest(b),point_resolved=int(ok),points=len(pts),point_depth=count['height'],
++             point_leaves=count['leaves'],pva=float(gap),segments=n)
++    unknown=0;hit=None
++    for i,z in enumerate(parts):
++        for k,p in enumerate((z[0],z[-1])):
++            if P['interval']([p],name,g,count):continue
++            witness=B['point'](g,name,p)
++            if witness:
++                hit=i,Q(k),witness;break
++            unknown+=1
++        if hit:break
++    knot=bool(hit)
++    if hit is None:
++        for i,z in enumerate(parts):
++            hit=B['locate'](g,name,z,count,i)
++            if hit:break
++    row.update(knot_unknown=unknown,status='unresolved'if count['maybe']else 'verified')
++    if hit:
++        i,f,(material,j)=hit
++        row.update(status='knot' if knot else 'interior',segment=i,numerator=f.numerator,
++                   denominator=f.denominator,obstacle=material,part=j,time=float(sum(map(Q,t[:i]))+f*Q(t[i])))
++    return row
++
++def one(data):
++    g,records=data
++    out=[]
++    for r,sc,blob,past,candidate,delta in records:
++        q,t,_,_=B['bind'](g,r,sc,blob)
++        pts=list(B['edges'](g,q))or [(1e5,1e5)]
++        b=zlib.decompress(base64.b64decode(candidate,validate=True))
++        row=inspect(g,r['name'],sc,t,pts,b)
++        out.append(dict(uid=r['uid'],dataset=r['dataset'],map=r['map'],body=r['name'],
++                        legacy=past['grid_reason'],original=past['reason'],upper=past['grid_upper'],
++                        changed='|'.join(delta),**row))
++    return out
++
++def run(o,raw,points,workers,pilot):
++    doc,groups,nav,_=S['census'](o,raw,points)
++    area=o/'portable'
++    store=json.loads(gzip.decompress((area/'capsule_after.json.gz').read_bytes()))
++    init=json.loads(gzip.decompress((area/'capsule_start.json.gz').read_bytes()))['initial']
++    history=gzip.decompress((area/'mf10_public.csv.gz').read_bytes())
++    require(store['config']==T and store['input']==doc['source']and digest(history)==T['history'],'history')
++    runs=store['cases']
++    rows=[r for r in csv.DictReader(io.StringIO(history.decode()))if r['point_ok']=='1'and r['method']==T['method']]
++    reported={'.'.join(r[k]for k in ['dataset','map','id']):r for r in rows}
++    require(set(reported)==set(runs)and len(rows)==len(runs)==T['rows'],'history scope')
++    require(sum(r['grid_reason']=='witness' for r in rows)==T['confirmed'],'witness scope')
++    todo=[];picked=set()
++    for key,items in groups.items():
++        block=[]
++        for r in items:
++            uid=r['uid']
++            if uid not in runs:continue
++            past=reported[uid]
++            if pilot:
++                pair=r['name'],past['grid_reason']
++                if pair in picked:continue
++                picked.add(pair)
++            d=runs[uid]
++            delta=[]
++            for f in T['fields']:
++                a=past[f]if f=='grid_reason'else float(past[f]).hex()
++                if a!=d['fingerprint'][f]:delta.append(f)
++            sc={k:doc['tasks'][uid][k]for k in ('start','goal','times','init')}
++            block.append((r,sc,init[uid],past,d['trajectory'],delta))
++        if block:todo.append((S['grid_data'](raw,doc,key,nav),block))
++    out=[]
++    with multiprocessing.get_context('fork').Pool(workers)as p:
++        for batch in p.imap_unordered(one,todo):out+=batch
++    if not pilot:require(len(out)==len(rows)and {u['uid']for u in out}==runs.keys(),'check coverage')
++    dest=area/('after_pilot' if pilot else 'after')
++    S['writefile'](dest/'checks.csv',sorted(out,key=lambda r:r['uid']))
++    for u in out:
++        require(not (u['legacy']=='ok' and u['status']in ('knot','interior')and not u['changed']),'contradiction')
++    rep=dict(rows=len(out),changes=sum(bool(r['changed'])for r in out),source=T['history'],checker=digest(PATH.read_bytes()),
++             groups=Counter(x['legacy']+'/'+x['status']for x in out),segments=sum(x['segments']for x in out),
++             point_covered=sum(r['point_resolved']for r in out),uncertain_knots=sum(r['knot_unknown']for r in out),
++             max_pva=max(r['pva']for r in out),depth=max(r['point_depth']for r in out))
++    (dest/'summary.json').write_text(json.dumps(rep,sort_keys=True,indent=2)+'\n')
++    print(rep,flush=True)
++
++def test():
++    stats=Counter()
++    # Body through an interior point and stationary far away.
++    require(clear([(Q(0),Q(0),Q(0))]*6,'rect',[(U*2,0)],stats)==1,'empty')
++    # A degenerate time cell is intentionally left undecided, never certified.
++    require(clear([(Q(0),Q(0),Q(0))]*6,'rect',[(0,0)],stats,T['max_depth'])==0,'occupied')
++    require(clear([(Q(0),Q(0),Q(0))]*6,'L',[(0,0)],stats)==0,'inside L')
++    require(clear([(Q(0),Q(0),Q(0))]*6,'L',[(3*U//10,2*U//10)],stats)==1,'L recess')
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--root',type=Path,default=Path('results/mf11'))
++    p.add_argument('--raw',type=Path,default=Path('results/mf10/raw'))
++    p.add_argument('--table',type=Path,default=Path('results/mf10/points.csv'))
++    p.add_argument('--workers',type=int,default=1)
++    p.add_argument('--pilot',action='store_true')
++    a=p.parse_args()
++    test()
++    run(a.root,a.raw,a.table,a.workers,a.pilot)
+--- /dev/null
++++ b/afterpack11.py
+@@ -0,0 +1,64 @@
++"""Re-run original C6 point passes and archive the disallowed solid outputs for forensic checks.
++
++This is a post-hoc attribution, never a new accepted trajectory or wall time.
++"""
++from pathlib import Path
++import base64,gzip,json,os,math,zlib
++import numpy as np
++from protocol import OUT,HIST,read,load,old,sha,atomic,legacy,key,partition,certify,parallel
++
++T=json.loads(Path(__file__).with_name("after11.json").read_text())
++
++def encode(d):
++    return json.dumps(d,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
++
++def convert(row):
++    return {k:str(row[k])if k=='grid_reason' else float(row[k]).hex()for k in T['fields']}
++
++def process(args):
++    name,job,tasks,home,anchor=args
++    path=home/(str(name)+'.json')
++    if path.exists():
++        obj=json.loads(path.read_bytes())
++        if set(obj['cases'])!=set(tasks)or obj['anchor']!=anchor:raise ValueError('incompatible checkpoint')
++        return obj['cases']
++    g,data=load(job)
++    cases={}
++    for m,sc in data:
++        uid=key(m)
++        if uid not in tasks:continue
++        row,c=legacy.repair(sc,T['method'],cap=math.inf,seed=T['seed'])
++        if c is None or c.dtype!=np.dtype('<f8')or c.shape!=(len(sc[2]),6,3):raise ValueError((uid,row))
++        status,lo,hi,count=certify(g,partition(sc[0])[0],c,sc[2])
++        row.update(grid_lower=lo,grid_upper=hi,grid_calls=count,grid_reason=status)
++        b=c.tobytes()+sc[2].tobytes()
++        cases[uid]=dict(fingerprint=convert(row),trajectory=base64.b64encode(zlib.compress(b)).decode())
++    if set(tasks)!=set(cases):raise ValueError('job')
++    atomic(path,encode(dict(anchor=anchor,cases=cases)))
++    return cases
++
++def main():
++    source=HIST/'public.csv'
++    if sha(source)!=T['history']:raise ValueError('archive history')
++    rows=[r for r in read(source)if r['method']==T['method']and r['point_ok']=='1']
++    if len(rows)!=T['rows']or len(set(map(key,rows)))!=len(rows):raise ValueError('source scope')
++    order={key(r):r for r in rows}
++    tables=OUT/'portable'
++    root=OUT/'after'/'replay'
++    anchor=dict(config=T,input=sha(OUT/'frozen.csv'))
++    jobs=[(i,j,[key(r)for r in rows if (r['dataset'],r['map'],r['name'])==tuple(map(str,j))],root,anchor)
++          for i,j in enumerate(old.spec())]
++    jobs=[j for j in jobs if j[2]]
++    if sorted(x for j in jobs for x in j[2])!=sorted(order):raise ValueError('source keys')
++    legacy.warm()
++    data={k:v for one in parallel(process,jobs)for k,v in one.items()}
++    if set(data)!=set(order):raise ValueError('archive scope')
++    mismatch={k:sum(v['fingerprint'][k]!=convert(order[uid])[k]for uid,v in data.items())for k in T['fields']}
++    print('reconstructed',len(data),'historical field differences',mismatch,flush=True)
++    for name,raw in [('mf10_public.csv.gz',source.read_bytes()),('capsule_after.json.gz',encode(dict(**anchor,cases=data)))]:
++        file=tables/name
++        if file.exists()and gzip.decompress(file.read_bytes())!=raw:raise ValueError('changed archive')
++        if not file.exists():atomic(file,gzip.compress(raw,compresslevel=6,mtime=0))
++        print(file,file.stat().st_size,sha(file))
++
++if __name__=='__main__':main()
+--- a/evidence11.json
++++ b/evidence11.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "11.169",
++  "version": "11.170",
+   "purpose": "Audit every frozen global start/goal and each supplied repair-window boundary. Assemble exactly one positive or exclusion per scope, retaining all 555 global endpoint rejections. A missing witness, an unresolved condition or two incompatible statements must fail the run.",
+   "publication": "No map images or third-party software bundled. Use original map and scenario archives plus the hash-checked front table and 50 pairs from MF10. The portable capsules retain binary64 footprints and polynomial coefficients. Windows supplied, no claim to reproduce the A* path when only verifying.",
+   "scope": "A separate audit of immutable geometry and budget-independent witnesses. Does not recalculate the planning times or stochastic training. The global witnesses are for joint_original not an online combined choice.",
+@@ -11,7 +11,9 @@
+     "portable/capsule_full.json.gz",
+     "portable/capsule_routes.json.gz",
+     "portable/capsule_start.json.gz",
+-    "portable/mf10_front.csv"
++    "portable/mf10_front.csv",
++    "portable/mf10_public.csv.gz",
++    "portable/capsule_after.json.gz"
+   ],
+   "programs": [
+     "evidence11.py",
+@@ -27,6 +29,8 @@
+     "start11.json",
+     "temporal11.py",
+     "alias11.py",
++    "after11.py",
++    "after11.json",
+     "alias11.json",
+     "temporal11.json",
+     "scope11.json",
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -126,7 +126,7 @@
+     shared=['--root',dest,'--raw',raw,'--table',dest/'points.csv']
+     for module,key,call in [('scope','scope',shared),('start','start',shared+['--workers',workers]),
+           ('temporal','sampling',shared+['--workers',workers]),
+-          ('alias','alias_edge',shared),('cutset','cutset',shared),('portcheck','portals',shared),
++          ('alias','alias_edge',shared),('after','after',shared+['--workers',workers]),('cutset','cutset',shared),('portcheck','portals',shared),
+           ('verify_capsule','full',[dest/'portable/capsule_full.json.gz','--raw',raw,'--workers',workers,'--out',dest/'portable/full']),
+           ('wholecase','routes',['verify',*shared,'--workers',workers])]:
+         mark=dest/(key+'.complete')
+--- a/late11.sh
++++ b/late11.sh
+@@ -112,6 +112,9 @@
+  run_one time_grid "$P" -u -I "$F/temporal11.py" "${shared[@]}" --workers "$WORKERS"
+  pinned time_cloud "$F/timecloud11.py"
+  run_one alias_edge "$P" -u -I "$F/alias11.py" "${shared[@]}"
++ run_one after_export "$P" -u "$F/afterpack11.py"
++ run_one after_pilot "$P" -u -I "$F/after11.py" "${shared[@]}" --workers "$WORKERS" --pilot
++ run_one after_check "$P" -u -I "$F/after11.py" "${shared[@]}" --workers "$WORKERS"
+ }
+ stage_latest(){
+  stage_measure
+--- a/pack11.py
++++ b/pack11.py
+@@ -25,6 +25,8 @@
+ 
+ 
+ def reader(o):
++    yield Path('neural_swept/mf10/sources.json'),Path('neural_swept/mf10/sources.json')
++    yield Path('results/mf10/points.csv'),Path(os.getenv('MF11_INDEX','results/mf10'))/'points.csv'
+     folder=Path("neural_swept/mf11")
+     publication=Path("output/pdf/mf11-report.pdf")
+     if publication.is_file() and not publication.is_symlink():
+@@ -43,7 +45,7 @@
+     files += list(o.glob("versions/*/manifest.json"))
+     files.extend(sorted((o/"portable").glob("capsule_*.json.gz")))
+     files.extend(sorted((o/"portable").glob("*/summary.json")))
+-    files.extend([o/"frozen.csv",o/"bracket_audit.csv",o/"portable/evidence/checks.csv",o/"portable/mf10_front.csv",o/"portable/start/checks.csv"])
++    files.extend([o/"frozen.csv",o/"bracket_audit.csv",o/"portable/evidence/checks.csv",o/"portable/mf10_front.csv",o/"portable/start/checks.csv",o/"portable/after/checks.csv",o/"portable/mf10_public.csv.gz",o/"portable/alias_edge/checks.csv"])
+     for folder in ("figures","changes","cases"):
+         files.extend((o/folder).rglob("*.*"))
+     for prefix in ("pages_","bands_","cornerlinks_","pull_","bonn","factor_","guard_","phase_","angular_","laser","provenance","activegraph","shellgraph","ipa","linkbook","interior","primitive"):

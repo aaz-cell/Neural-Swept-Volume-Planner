@@ -1,0 +1,16 @@
+{
+  "rate_mean": [
+    "solid",
+    "solid_cut"
+  ],
+  "rate_mean_p95_audit": [
+    "solid",
+    "solid_cut"
+  ],
+  "rate_with_audit": [
+    "escalate",
+    "proxy",
+    "solid",
+    "solid_cut"
+  ]
+}

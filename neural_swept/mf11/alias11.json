@@ -1,0 +1,16 @@
+{
+ "version":"11.169",
+ "case":"street.Milan_2_256.map.636",
+ "selection":"Maximum first dyadic witness depth on all original launches. This is a post-hoc illustrative case.",
+ "hypothesis":"A continuous point-cloud certificate and a dense uniform closed-area test can both miss a short real 90 mm violation on one unmodified MF10 input.",
+ "point_floor_um":90000,
+ "sample_floor_um":90069,
+ "witness_ceiling_um":89858,
+ "segment":10,
+ "fraction":[223,256],
+ "body_vertex":0,
+ "corner":[167,49],
+ "max_depth":26,
+ "edge_support":"Choose a fixed body point on the incident edge using the leftmost control. Certify the same body point over the interval including the Taylor remainder.",
+ "seed":121680
+}

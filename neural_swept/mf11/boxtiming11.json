@@ -1,0 +1,11 @@
+{
+ "version":"11.97",
+ "scope":"Preserve original comparisons. Dedicated MF10 regression, online swept boxes vs shared predicates. Analytical sufficiency proof first, no label-based decisions. Secondary endpoint time including failures.",
+ "tag":"uniform_boxes",
+ "seed":119701,
+ "population":3050,
+ "cap":35,
+ "methods":["B2","B3","B5","C0","C5","C6","base","gate","base_shared","gate_shared"],
+ "contrasts":[["gate","gate_shared"],["base","base_shared"],["gate","B2"],["gate","C6"],["gate","B5"],["base","B2"],["gate","base"]],
+ "hypotheses":"Early removal of geometrically separated intervals may save time on thin margins. Do not replace a prior success count with a maximum over runs. Both control groups have the same pointwise checks, deadline and independent archival veto."
+}

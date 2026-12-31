@@ -1,0 +1,269 @@
+--- /dev/null
++++ b/build_quick.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/quick11.cpp" -o "$O/quick11.so.tmp"
++mv "$O/quick11.so.tmp" "$O/quick11.so"
+--- a/ceiling11.py
++++ b/ceiling11.py
+@@ -37,7 +37,7 @@
+  for fam in ['original','barnshape']:
+   if fam=='original':
+    manifest=read(OUT/'frozen.csv')
+-   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original']
++   locals_=['baseline','regression','extra_original','dual_full','risk_original','cross_original','margin_original','margin16','local_original','memo_original']
+    routes_=['route_original','route_front','flow_public','route_recovery','joint_original']
+   else:
+    for name in ('chisel11','recess11','jackal'):
+--- a/evidence11.py
++++ b/evidence11.py
+@@ -91,6 +91,8 @@
+                    additional_time=measure(d,'decision_ms'),decision_net=measure(d,'nn_ms'),feature=measure(d,'feature_ms')))
+   write(TABLES/tag/'secondary.csv',out)
+   return
++ if tag.startswith('raster_'):return evidence(tag,[tag],[('port','turn'),('fine16','turn'),('fine16','port'),('port','raster')])
++ if tag.startswith('memo_'):return evidence(tag,[tag],[('memo','screen'),('memo','eager'),('eager','screen')])
+  if tag.startswith('local_') or tag=='portal_dev' or tag=='lift_dev':
+   return evidence(tag,[tag],[('screen','phase'),('screen','walls'),('phase','walls'),('phase','axis'),('phase','eight'),('phase','together'),('censor','walls')])
+  if tag.startswith('cross_'):
+--- a/extra11.sh
++++ b/extra11.sh
+@@ -8,3 +8,8 @@
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
+  taskset -c "${MF11_CPU:-8}" "$P" -u "$F/raster11.py" "$tag" "$cap" turn raster port fine16 >> "$O/logs/$tag.log" 2>&1
+ done
++for split in original unseen;do
++ tag="memo_$split"
++ printf '%s %s\n' "$(date -u +%FT%TZ)" "$tag"
++ taskset -c "${MF11_CPU:-8}" "$P" -u "$F/quick11.py" "$tag" "$split" screen eager memo >> "$O/logs/$tag.log" 2>&1
++done
+--- a/outer11.py
++++ b/outer11.py
+@@ -67,7 +67,7 @@
+ def graph(g,codes,mark,anchors):
+  assert not g.discs and g.r==1. and g.origin[2]==0.
+  f=codes.shape[0];k=codes.shape[-1]
+- # The open sensitivity test drops exterior obstacles. Other checks use the actual wall.
++ # The open ablation ignores footprint protrusion. The marker still stays inside.
+  a=g.a;h,w=a.shape;p=np.pad(a,1,constant_values=(MODE!="open"))
+  words=sum((p[1+i:1+i+h,1+j:1+j+w].astype(int)<<j0) for j0,(i,j) in enumerate(DIR))
+  # Marker's yaw-dependent location in local coordinates.
+--- /dev/null
++++ b/quick11.cpp
+@@ -0,0 +1,107 @@
++// Same continuous edge test as lift11. Defer geometry to reachable
++// vertices and remember only genuine endpoint violations. The time, angle,
++// position and all hit-cache entries are local to this one search.
++#include "lift11.cpp"
++#include <unordered_map>
++namespace mf11 {
++struct SparseLift : Lift {
++ using Lift::Lift;
++ struct Label {
++  double distance=1e30;
++  int predecessor=-1;
++  bool closed=false;
++  bool unavailable=false;
++  bool queried=false;
++ };
++ int hitCache=0,failed=0,probed=0;
++ int visit(const Pose*q,int nq,Pose*out,int cap,bool cache){
++  Pose first=q[0],last=q[nq-1];
++  if(clear(first,last)){out[0]=first;out[1]=last;return 2;}
++  V start=s.toLocal(first.p-s.origin.p),lo=start,hi=start;
++  for(int i=1;i<nq;i++){
++   auto p=s.toLocal(q[i].p-s.origin.p);
++   lo=low(lo,p);hi=high(hi,p);
++  }
++  double pad=1.+2.5*s.radius;
++  auto i0=[&](double a){return std::max(0,int(std::floor((a-pad-s.r*.5)/h)));};
++  auto i1=[&](double a,int dim){return std::min((dim-1)*phase,int(std::ceil((a+pad-s.r*.5)/h)));};
++  int x0=i0(lo.x),y0=i0(lo.y),ny=i1(hi.y,s.rows)-y0+1,nx=i1(hi.x,s.cols)-x0+1;
++  double amin=(std::min(first.a,last.a)-s.origin.a)/da,amax=(std::max(first.a,last.a)-s.origin.a)/da;
++  if(amin<-1e7||amax>1e7)return -2;
++  int a0=int(std::floor(amin))-angles/2;
++  int na=int(std::ceil(amax))+angles/2-a0+1;
++  if(nx<=0||ny<=0||na<=0||double(nx)*ny*na>2e9)return -2;
++  std::unordered_map<int,Label> nodes;
++  nodes.reserve(1024);
++  auto pos=[&](int y,int x,int a){
++   return Pose{s.origin.p+s.toWorld({(x+x0)*h+.5*s.r,(y+y0)*h+.5*s.r}),s.origin.a+(a0+a)*da};
++  };
++  auto grid=[&](double u){return int(std::round((u-.5*s.r)/h));};
++  int sy=grid(start.y)-y0,sx=grid(start.x)-x0,sa=int(std::round((first.a-s.origin.a)/da))-a0;
++  auto id=[&](int y,int x,int a){return (a*ny+y)*nx+x;};
++  auto valid=[&](int y,int x,int a){return y>=0&&x>=0&&a>=0&&y<ny&&x<nx&&a<na;};
++  auto estimate=[&](Pose a,Pose b){
++   return (a.p-b.p).norm()+.55*s.radius*std::abs(a.a-b.a);
++  };
++  std::priority_queue<std::pair<double,int>> Q;
++  auto offer=[&](int y,int x,int a,int par,Pose src,double base){
++   if(!valid(y,x,a))return;
++   int b=id(y,x,a);
++   Label&v=nodes[b];
++   if(v.closed)return;
++   if(v.unavailable){++hitCache;return;}
++   auto dst=pos(y,x,a);
++   double cost=base+estimate(src,dst);
++   if(cost>=v.distance-1.e-10)return;
++   if(cache&&!v.queried){
++    Hit h0;s.query(dst,safe,&h0,1);
++    ++probed;v.queried=true;
++    if(h0.d<safe-1.e-8){v.unavailable=true;++failed;return;}
++   }
++   if(!clear(src,dst))return;
++   v.distance=cost;v.predecessor=par;
++   Q.emplace(-cost-weight*estimate(dst,last),b);
++  };
++  offer(sy,sx,sa,-1,first,0.);
++  if(Q.empty()||estimate(first,pos(sy,sx,sa))>h*.10){
++   for(int y=sy-1;y<=sy+1;++y)for(int x=sx-1;x<=sx+1;++x)
++    for(int a=sa-1;a<=sa+1;++a)offer(y,x,a,-1,first,0.);
++  }
++  while(!Q.empty()){
++   int current=Q.top().second;Q.pop();
++   auto &u=nodes.at(current);
++   if(u.closed)continue;
++   u.closed=true;
++   int y=current/nx%ny,x=current%nx,a=current/(nx*ny);
++   auto src=pos(y,x,a);
++   if((src.p-last.p).norm()<=h*1.85&&std::abs(src.a-last.a)<=1.55*da&&clear(src,last)){
++    std::vector<Pose> path={last};
++    for(int i=current;i!=-1;i=nodes.at(i).predecessor){
++     Pose z=pos(i/nx%ny,i%nx,i/(nx*ny));
++     if(estimate(z,path.back())>1.e-10)path.push_back(z);
++    }
++    if(estimate(first,path.back())<1.e-10&&path.size()>1)path.back()=first;
++    else path.push_back(first);
++    std::reverse(path.begin(),path.end());
++    return trim(path,out,cap);
++   }
++   if(++expanded>budget)return -3;
++   if((expanded&7)==0&&expired())return -1;
++   for(int da0=-1;da0<=1;da0++)for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
++    if(!da0&&!dx&&!dy)continue;
++    if(!coupled&&da0&&(dy||dx))continue;
++    offer(y+dy,x+dx,a+da0,current,src,u.distance);
++   }
++  }
++  return 0;
++ }
++};
++}
++extern "C" int sparse_lift11(Scene*s,const Pose*q,int nq,int phase,int k,double weight,int count,double sec,int together,int memo,Pose*out,int cap,double*info){
++ if(s->rows<=0||s->cols<=0||phase<1||phase>8||k<4||k>64||nq<2||cap<2||!std::isfinite(weight)||sec<=0)return -2;
++ for(int i=0;i<nq;i++)if(!q[i].valid())return -2;
++ mf11::SparseLift x(*s,phase,k,weight,count,sec,together!=0);
++ int code=x.visit(q,nq,out,cap,memo!=0);
++ info[0]=x.expanded;info[1]=x.checks;info[2]=x.probed;info[3]=x.failed;info[4]=x.hitCache;
++ return code;
++}
+--- /dev/null
++++ b/quick11.py
+@@ -0,0 +1,104 @@
++"""Higher-resolution pose escape after coarse local graph exhaustion.
++The base solve and both local searches draw on one nonrenewable clock.
++"""
++from local11 import *
++from turn_trial11 import tilecase
++quick=ct.CDLL(str(OUT/'quick11.so')).sparse_lift11
++quick.argtypes=[P,P,I,I,I,D,I,D,I,I,P,I,P]
++quick.restype=I
++def lookup(s,q,f,k,joint,cache,cap,limit=20000):
++ p=np.empty((512,3))
++ info=np.zeros(5);q=arr(q)
++ assert q.ndim==2 and q.shape[1]==3
++ z=quick(s.handle,ptr(q),len(q),f,k,1.35,limit,.001*cap,int(joint),cache,ptr(p),len(p),ptr(info))
++ extra=dict(zip(['extra_nodes','extra_edges','dst_queries','dst_fails','dst_hits'],map(int,info)))
++ if z>1:
++  assert np.max(abs(q[[0,-1]]-p[[0,z-1]]))<1e-10
++ return z,p[:z].copy() if z>1 else None,extra
++def experiment():
++ rng=np.random.default_rng(114000)
++ pin();rows=[]
++ for i in range(84):
++  occ=rng.uniform(size=(10,14))<rng.uniform(.1,.4)
++  corners=np.array([[1,1],[8,12]])
++  occ[:3,:3]=False;occ[-3:,-3:]=False
++  g=Grid(occ,1.,[-1.3,.7,i*.549]).setup()
++  b=partition(['rect','long','L','U'][i%4])[0];s=Solid(b,g,gate=1)
++  q=np.c_[g.world(corners),rng.normal(size=2)]
++  f,k,joint=2,8,i//4%2
++  prev,path=attempt(s,q,f,k,joint,5000.,maxloops=20000)
++  for memo in (0,1):
++   s.clear();tic=now()
++   code,p,extra=lookup(s,q,f,k,joint,memo,5000.)
++   dt=ms(tic)
++   assert code==prev['found'] and (path is None or np.array_equal(path,p)),(i,prev,code)
++   if p is not None:
++    c,t=profile(p)
++    from hull11 import audit_hulls
++    result=audit_hulls(g,b,c,t)
++    assert result[0]in ('ok','unresolved'),result
++   rows.append(dict(trial=i,memo=memo,code=code,ms=dt,**extra,**s.counts()))
++ write(OUT/'memo_tests.csv',rows)
++ for flag in (0,1):
++  r=[x for x in rows if x['memo']==flag]
++  print(flag,len(r),sum(x['code']>0 for x in r),np.mean([x['ms'] for x in r]),np.mean([x['pairs']for x in r]))
++ g,m,sc=tilecase()
++ n,q,t,o=sc
++ s=Solid(partition(n)[0],g,gate=1);rows=[]
++ for i in range(10):
++  for memo in rng.permutation([0,1]):
++   s.clear();tic=now()
++   z,p,a=lookup(s,q,8,32,1,int(memo),1000.)
++   rows.append(dict(trial=i,memo=int(memo),code=z,ms=ms(tic),**a,**s.counts()))
++   assert z==14
++ write(OUT/'memo_trial.csv',rows)
++ print(rows[:2])
++
++def stacked(grid,sc,method,cap=35.,trace=None,record=None):
++ if method=='screen':return pipeline(grid,sc,method,cap,trace,record)
++ assert method in ('memo','eager')
++ tic=now()
++ r,c=pipeline(grid,sc,'screen',cap,trace,record)
++ if c is not None or grid.discs or grid.r<.5 or r['reason']!='front':return r,c
++ name,q,t0,obs=sc
++ t1=now()
++ body=partition(name)[0]
++ s=Solid(body,grid,gate=1)
++ allowance=cap-ms(tic)
++ if allowance<=0:
++  r.update(ms=ms(tic),reason='timeout');return r,None
++ code,p,stats=lookup(s,q,8,32,True,int(method=='memo'),allowance)
++ r.update(stats,extra_code=code)
++ r['front_ms']+=ms(t1)
++ r['expanded']+=stats['extra_nodes'];r['graph_edges']+=stats['extra_edges']
++ why={-3:'front_limit',-2:'limit',-1:'timeout',0:'front'}.get(code,'ok')
++ if p is not None:
++  ans=lift(p,t0)
++  if ans is None:why='duration'
++  else:
++   c,t=ans
++   r.update(stop_count=len(p)-2,new_knots=len(t)-len(t0))
++   state,w,bounds,_=s.check(c,t)
++   r['area_checks']+=1
++   if trace is not None:trace.append(dict(c=c,t=t,w=w,code=state))
++   if state!=1:why='witness' if state==0 else 'unresolved'
++   elif not valid_dynamics(c,t) or not (limits(c,t)[0]==1).all():why='bounds'
++   else:r.update(area_lower=bounds[0],area_upper=bounds[1])
++ for key,v in s.counts().items():
++  r[key]=r[key]+v if key!='depth'else max(v,r[key])
++ r['queries']+=s.counts()['pairs']
++ dt=ms(tic)
++ if dt>cap:why='timeout'
++ if why=='ok':
++  begin=now()
++  res,ext=audit(grid,(name,q,t,obs),c)
++  r.update(ext,audit_ms=ms(begin))
++  if res!='ok':
++   why='audit_'+res;r['wrong']=int(res in ('witness','independent'))
++ r.update(reason=why,success=int(why=='ok'),ms=dt,over=max(0.,dt-cap))
++ if why=='ok' and record is not None:record.update(coefficients=c,durations=t)
++ return r,c if why=='ok'else None
++
++if __name__=='__main__':
++ if len(sys.argv)==1:experiment()
++ else:run(sys.argv[1],sys.argv[2],sys.argv[3:],engine=stacked)

@@ -1,0 +1,243 @@
+--- /dev/null
++++ b/build_tether.sh
+@@ -0,0 +1,5 @@
++#!/usr/bin/env bash
++set -euo pipefail
++source neural_swept/mf11/env.sh
++"${CXX:-g++}" -std=c++17 -Wall -Wextra -pedantic -O3 -fPIC -shared -I/usr/include/eigen3 "$F/tether11.cpp" -o "$O/tether11.so.tmp"
++mv "$O/tether11.so.tmp" "$O/tether11.so"
+--- /dev/null
++++ b/tether11.cpp
+@@ -0,0 +1,77 @@
++// A path proposal on the lifted (unwrapped) heading graph. Never certifies
++// disconnection. The full periodic outer component test is separate.
++#include "strand11.cpp"
++#include <unordered_map>
++namespace tether {
++using namespace strand;
++struct Node {
++ double d=1.e30;
++ int64_t prev=-1;
++ bool seen=false;
++};
++int anchor(const Graph&g,int y,int x,int a) {
++ int bin=(a%g.na+g.na)%g.na;
++ if(y<0||y>=g.ny)return -1;
++ int j=bin*g.ny+y;
++ for(int i=g.index[j].first;i<g.index[j+1].first;++i)
++   if(g.r[i].lo<=x&&x<g.r[i].hi)return i;
++ return -1;
++}
++int solve(const Graph&g,const int* q,int* out,int capacity,double h,double r,int limit,int64_t* info) {
++ const int ay=q[0],ax=q[1],aa=q[2],by=q[3],bx=q[4],ba=q[5],n=g.n;
++ const int lo=std::min(aa,ba)-g.na,hi=std::max(aa,ba)+g.na;
++ const int start=anchor(g,ay,ax,aa),goal=anchor(g,by,bx,ba);
++ if(start<0||goal<0||g.r[start].root!=g.r[goal].root)return 0;
++ auto id=[&](int idx,int a){return int64_t(a-lo)*n+idx;};
++ auto s=id(start,aa),t=id(goal,ba);
++ double w=r*6.2831853071795864769/g.na/h;
++ using Pair=std::pair<double,int64_t>;
++ std::priority_queue<Pair> queue;
++ std::unordered_map<int64_t,Node> label;
++ label.reserve(65536);
++ label[s].d=0;
++ queue.emplace(0.,s);
++ while(!queue.empty()){
++    auto p=queue.top().second;queue.pop();
++    auto &v=label.at(p);
++    if(v.seen)continue;
++    v.seen=true;
++    if(++info[0]>limit)return -2;
++    if(p==t){
++        int size=0;
++        for(auto j=t;j>=0;j=label.at(j).prev){
++            if(size>=capacity)return -3;
++            out[2*size]=int(j%n);out[2*size+1]=int(j/n)+lo;size++;
++        }
++        return size;
++    }
++    int a=int(p/n)+lo;
++    auto word=g.r[p%n];
++    for(int da:{0,-1,1})for(int dy:{0,-1,1}){
++      int b=a+da,y=word.y+dy;
++      if(b<lo||b>hi||y<0||y>=g.ny||(!da&&!dy))continue;
++      int bin=(b%g.na+g.na)%g.na,j0=bin*g.ny+y;
++      for(int j=g.index[j0].first;j<g.index[j0+1].first;j++){
++         auto u=g.r[j]; if(u.lo>word.hi)break;
++         int overlap=std::min(u.hi,word.hi)-std::max(u.lo,word.lo);
++         if(overlap<0)continue;
++         auto key=id(j,b);
++         auto&z=label[key];info[1]++;
++         if(z.seen)continue;
++         double d=v.d+std::hypot(dy,w*da)*(1.+.05/((overlap+.5)*h+.012));
++         if(d>=z.d)continue;
++         z.d=d;z.prev=p;
++         queue.emplace(-d-std::hypot(y-by,w*(b-ba)),key);
++      }
++    }
++ }
++ return -1;
++}
++}
++extern "C" int tether11(const strand::Record*p,int n,int ny,int k,const int* q,int*out,int length,double pitch,double rad,int limit,int64_t*counts){
++ if(!p||!q||!out||!counts||ny<1||ny>100000||k<4||k>1024||n<1||n>150000000||length<=0||
++    q[2]<-100000||q[2]>100000||q[5]<-100000||q[5]>100000||limit<1||
++    !(pitch>0&&rad>0))return -4;
++ try{return tether::solve(strand::Graph(p,n,ny,k),q,out,length,pitch,rad,limit,counts);}
++ catch(...){return -5;}
++}
+--- /dev/null
++++ b/tether11.json
+@@ -0,0 +1,8 @@
++{
++ "version":"11.133",
++ "question":"Do missing windows reflect a pose-lattice resolution gap or geometric disconnection? Joint endpoint boxes with the original real-valued yaw. On failed routes test whether refining the free-space superset breaks the connection.",
++ "scope":"Retrospective, all open identifiers after the full .132 pass, selected by explicit status, never used for online scores.",
++ "seed":121330, "levels":[[8,512],[16,1024]], "node_limit":4000000,
++ "edge_rule":"xyz-neighbour closed outer cells. For a route use the periodic 0 -> 0 graph. With a fixed splice use the original lifted yaw plus at most one turn at either extreme for path proposals only. Only a certified separation on the superset, without a winding cap, excludes a task. A connected chain is never sufficient evidence.",
++ "lock":"aec36615ecae2d5f82242a31444046720b2c603c6b23a9d020f0d1ea3c1e1bd3"
++}
+--- /dev/null
++++ b/tether11.py
+@@ -0,0 +1,141 @@
++"""Posterior evidence. Use refined over-approximations on both routes and
++windows, restoring the original yaw lift and the exact endpoints of each splice.
++"""
++from pathlib import Path
++from collections import Counter
++import ctypes as ct,math,time,json,hashlib,io,os,sys
++import numpy as np
++import fringe11
++from solid11 import P,I,D,ptr,Solid
++from protocol import OUT,SAFE,Grid,atomic,write,read,group,parallel,sha,partition
++from extension11 import inputs,identity,bundle
++from strand11 import improve,path
++from weave11 import correct
++from front11 import profile
++from reduce11 import shorten
++from lift11 import lift
++from closure11 import check
++S=json.loads(Path(__file__).with_suffix('.json').read_text())
++root=OUT/'tether'
++solver=ct.CDLL(str(OUT/'tether11.so')).tether11
++solver.argtypes=[P,I,I,I,P,P,I,D,D,I,P]
++solver.restype=I
++
++def chain(g,b,q,f,k,z):
++    assert not g.origin[2] and not g.discs
++    assert z.shape[1]==5 and z.dtype==np.int32 and z.flags.c_contiguous
++    bins=[]
++    for a in q:
++        x,y=[math.floor((fringe11.Q(r)-fringe11.Q(o))*f/fringe11.Q(g.r)) for r,o in zip(a[:2],g.origin[:2])]
++        bins.extend([y,x,round(a[2]*k/(2*np.pi))])
++    bins=np.array(bins,np.int32)
++    route=np.empty((1000000,2),np.int32)
++    counts=np.zeros(2,np.int64)
++    h=g.r/f
++    radius=np.linalg.norm(b,axis=1).max()
++    n=solver(ptr(z),len(z),g.a.shape[0]*f,k,ptr(bins),ptr(route),len(route),h,radius,S['node_limit'],ptr(counts))
++    m=dict(chain=n,nodes=counts[0],edges=counts[1])
++    if n < -2:raise ValueError(m)
++    if n<=0:return None,m
++    indices,angles=route[:n][::-1].T
++    cells=z[indices].astype(float)
++    assert (angles%k==cells[:,0]).all() and (abs(np.diff(angles))<=1).all()
++    assert (abs(np.diff(cells[:,1]))<=1).all()
++    # Intersections of neighbouring closed runs. The proposals can be
++    # smoothed within them. Coordinates need not have been grid centres.
++    low=np.maximum(cells[:-1,2],cells[1:,2])*h+g.origin[0]
++    high=np.minimum(cells[:-1,3],cells[1:,3])*h+g.origin[0]
++    assert (low<=high).all()
++    padding=np.minimum(.48*(high-low),.065)
++    low+=padding;high-=padding
++    x=np.linspace(q[0,0],q[-1,0],n+1)
++    for i in range(n-1):x[i+1]=np.clip(x[i],low[i],high[i])
++    for i in range(n-2,-1,-1):x[i+1]=np.clip(x[i+2],low[i],high[i])
++    for j in range(40):x[1:-1]=np.clip(.25*x[:-2]+.5*x[1:-1]+.25*x[2:],low,high)
++    centres=np.c_[(cells[:,1]+.5)*h+g.origin[1],angles*2*np.pi/k]
++    seed=np.c_[x,np.vstack((q[0,1:],.5*(centres[:-1]+centres[1:]),q[1,1:]))]
++    assert np.array_equal(seed[[0,-1]],q)
++    return seed,m
++
++def test():
++    rng=np.random.default_rng(S['seed'])
++    samples=[]
++    b=partition('rect')[0]
++    for j in range(48):
++        a=np.zeros((42,64),bool)
++        if j%4:
++            a[:,32]=True
++            if j%4>1:a[11:31,32]=False
++        g=Grid(a,.0625).setup()
++        f,k=j%3+1,48
++        q=np.array([[1.,1.,0.],[2.8,1.4,2*np.pi*(j%5-2)+rng.uniform(-.4,.4)]])
++        z,_=fringe11.sparse(g,b,f,k,1000000)
++        status=fringe11.classify(g,b,z,f,k,q)
++        p,info=chain(g,b,q,f,k,z)
++        assert (p is None)==(status=='separated')==(j%4==1)
++        if p is not None:
++            assert np.max(abs(np.diff(p[:,2])))<=2*np.pi/k+1e-8
++            a,stat=chain(g,b,q[::-1],f,k,z)
++            assert a is not None and np.array_equal(a[[0,-1]],q[::-1])
++        samples.append(dict(id=j,angle=q[1,2],status=status,**info))
++    write(root/'tests.csv',samples)
++    print('lifts',len(samples),Counter(x['status']for x in samples))
++
++def inventory():
++    assert identity()['tasks']==S['lock']
++    rows=read(OUT/'extension.csv')
++    assert len(rows)==len(group(rows,'uid','part'))==1516
++    return rows
++
++def name(x):return x['uid']+'_'+x['part']
++def run(job):
++    key,body,batch,j=job
++    part=root/str(j)
++    out=part/(key+'_'+body+'.csv')
++    if out.exists():return read(out)
++    f,k=S['levels'][j]
++    g,b,items=inputs(key,body)
++    ts=time.perf_counter()
++    z,diag=fringe11.sparse(g,b,f,k,150000000)
++    build=time.perf_counter()-ts
++    digest=hashlib.sha256(memoryview(z)).hexdigest()
++    tasks={m['uid']:(sc,t,ep)for m,sc,t,ep in items}
++    result=[]
++    for x in batch:
++        uid=x['uid'];scope=x['part']
++        sc,t,ep=tasks[uid]
++        q=ep if scope=='route'else sc[1][[0,-1]]
++        code=fringe11.classify(g,b,z,f,k,q)
++        rec=dict(uid=uid,map=key,name=body,part=scope,level=j,outer=code,init_s=build,
++                 f=f,k=k,runs=len(z),cover_sha=digest,margin=diag[0]/2**26)
++        assert code!='fixed' or x['outcome']=='fixed'
++        if x['outcome']=='constructed' and code!='undetermined':raise ValueError(('contradiction',x,rec))
++        if code=='undetermined' and x['outcome']=='undetermined':
++            tic=time.perf_counter()
++            if scope=='route':p,a=path(g,b,t[1:3],f,k,z)
++            else:p,a=chain(g,b,q,f,k,z)
++            rec.update(a,search_s=time.perf_counter()-tic)
++            if p is not None:
++                buf=io.BytesIO()
++                np.savez_compressed(buf,seed=p,endpoints=q)
++                fn=part/(name(x)+'.npz')
++                atomic(fn,buf.getvalue())
++                rec.update(proposal=fn.name,hash=sha(fn))
++        result.append(rec)
++    write(out,result)
++    print(key,body,f,k,len(z),round(build,3),Counter((x['part'],x['outer'])for x in result),flush=True)
++    return read(out)
++
++def cover(j):
++    rows=inventory()
++    jobs=[(k,b,a,j)for (k,b),a in group(rows,'map','name').items()if any(x['outcome']=='undetermined'for x in a)]
++    v=[x for part in parallel(run,jobs,min(4,int(os.getenv('WORKERS',2))))for x in part]
++    write(OUT/('tether_'+str(j)+'.csv'),v)
++    table={(x['uid'],x['part']):x for x in v}
++    print(Counter((x['part'],table[x['uid'],x['part']]['outer'])for x in rows if x['outcome']=='undetermined'))
++
++if __name__=='__main__':
++    for op in sys.argv[1:]:
++        if op=='test':test()
++        elif op.isdigit():cover(int(op))
++        else:raise ValueError(op)

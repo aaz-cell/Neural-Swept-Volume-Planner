@@ -1,0 +1,13 @@
+{
+ "version":"11.49",
+ "reference":"Keep MF10 certify and audit_grid temporal loops intact, replace only batch distances, include each call inside 35 ms. In addition to the two geometry implementations a third GEOS swept-hull gate and continuous derivative limits are timed. Every passing polynomial is sent to an extra unmodified historical replay after the measurement.",
+ "budget_ms":35,
+ "shuffled_seed":114903,
+ "dev":["base","walls","screen","memo","slow_memo"],
+ "original":["base","walls","screen","memo","slow_memo"],
+ "unseen":["base","memo","slow_memo"],
+ "ros2":["base","memo","slow_memo"],
+ "sealed":["base","memo","slow_memo"],
+ "primary":[["memo","slow_memo"],["memo","base"],["memo","screen"],["walls","base"],["screen","walls"]],
+ "criteria":"Success with one wall clock and no time subtraction. Pair by uid and resample entire maps. Always retain timeouts, failed and unresolved cases."
+}

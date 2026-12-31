@@ -1,0 +1,9 @@
+{
+  "version":"11.166",
+  "seed":121660,
+  "hypothesis":"On previously collected cohorts, initial violation strictly between safe knots should be less likely to encounter a physical local obstruction than a violation at a knot. An association, not a guarantee. Test both before and after excluding invalid endpoints from an explicitly labelled within-sample sensitivity analysis.",
+  "assumptions":"Check against the original closed entities. Quarter-sized physical scale changes are not implied by a map shift. Only .05 m or 1 m or other decimal cell pitches with representable fixed-point raster and <32 ticks of full-extent error. Whole workspace mask is retained. This is a descriptive reanalysis after lock, not a new test set.",
+  "cohorts":["maps2","ros2","bonn","laserhold","ipa"],
+  "roles":"Directly compare support, between-only, unresolved or certified initial geometry. Do not let verification difficulties or endpoint violations disappear from any method denominator. Use original deterministic shapes and archived trajectories.",
+  "reps":10000
+}

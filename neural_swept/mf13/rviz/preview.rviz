@@ -1,0 +1,38 @@
+Panels: []
+Preferences:
+  PromptSaveOnExit: false
+Visualization Manager:
+  Class: ''
+  Displays:
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /mf13/scene
+      Name: Archived trajectories
+      Queue Size: 3
+      Value: true
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Marker Topic: /mf13/motion
+      Name: Footprint
+      Queue Size: 3
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 16; 26; 41
+    Fixed Frame: mf13_view
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz/TopDownOrtho
+      Angle: 0
+      Name: Current View
+      Near Clip Distance: 0.01
+      Scale: 80
+      Target Frame: <Fixed Frame>
+      X: 0
+      Y: 0
+    Saved: ~

@@ -1,0 +1,20 @@
+{
+  "arms": [
+    "B3",
+    "B4",
+    "C1",
+    "QX",
+    "QRT"
+  ],
+  "budget": 35,
+  "first": 1360000,
+  "group": "one D4-distinct scene per seed",
+  "n": 500,
+  "original": "bf8c3571e423cb039e940175fd087a9bfb4f3da82990bdd920e83575bbcdb025",
+  "primary": 0,
+  "repetitions": 3,
+  "source": "4d4cd8455e783b4227cb4997ef1ca16e5ff6d1d57ec3d5b10bafa4bd86887bc7",
+  "stage": "after timing, no tuning",
+  "test": "QRT vs QX. Report both jerk ratios, success 95% lower >= -1pp, time, P95, 110mm. QRT vs B4 secondary. No pooled comparisons.",
+  "timing": "dd6a40eaba8ce76d33db03bd8563d7410f69adff4c0e6e5feab2e12b686ee9f5"
+}

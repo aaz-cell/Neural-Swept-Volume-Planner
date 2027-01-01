@@ -1,0 +1,268 @@
+{
+  "binary": "a23a66252f064aebd556153020811373145ca75f0c5611c1b7cc47ef47197e9c",
+  "chosen": {
+    "S": "B4",
+    "candidate": "C1",
+    "checks": {
+      "hard": true,
+      "original": false
+    },
+    "regression": "b951e24b56a63101"
+  },
+  "configs": {
+    "B2": "B2",
+    "B3": "B3",
+    "B4": "B4",
+    "C1": "C1",
+    "C2": {
+      "mode": "default",
+      "only_gate": false,
+      "penalty": 0.0,
+      "reserves": null,
+      "soft": 18,
+      "target": 0.138
+    },
+    "C3": {
+      "mode": "default",
+      "only_gate": false,
+      "penalty": 0.0,
+      "reserves": {
+        "fine_long": {
+          "joint_p90": 4.122997540980579,
+          "n": 120,
+          "q90": 35.70097144693136,
+          "share": 6.0
+        },
+        "fine_short": {
+          "joint_p90": 4.102085437625648,
+          "n": 80,
+          "q90": 30.760269006714225,
+          "share": 6.0
+        },
+        "regular_long": {
+          "joint_p90": 3.319036914035678,
+          "n": 180,
+          "q90": 15.358086954802273,
+          "share": 18.0
+        },
+        "regular_short": {
+          "joint_p90": 2.6655326131731276,
+          "n": 120,
+          "q90": 13.21783782914281,
+          "share": 18.0
+        }
+      },
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "L106": {
+      "mode": "default",
+      "only_gate": false,
+      "penalty": 0.0,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.106
+    },
+    "QG": {
+      "mode": "high",
+      "only_gate": true,
+      "penalty": 0.0,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "QJ": {
+      "mode": "default",
+      "only_gate": true,
+      "penalty": 0.0003,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "QX": {
+      "mode": "high",
+      "only_gate": true,
+      "penalty": 0.0003,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "SG": {
+      "mode": "high",
+      "only_gate": false,
+      "penalty": 0.0,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "SJ": {
+      "mode": "default",
+      "only_gate": false,
+      "penalty": 0.0003,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    },
+    "SX": {
+      "mode": "high",
+      "only_gate": false,
+      "penalty": 0.0003,
+      "reserves": null,
+      "soft": 35.0,
+      "target": 0.138
+    }
+  },
+  "confirm": [
+    "confirm",
+    "unseen"
+  ],
+  "cpus": [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51
+  ],
+  "decisions": {
+    "compare": "47690212f487d1a4c9e075e507bb0c52cc6661bccfd1bfbb66e8288997fa0361",
+    "fixed": "cb3dba6bf96d50115f51104a4b5d364bd8decdbf8890a29ff0ca292866ac82d6",
+    "quality_dev": "378c27852e489756ae8e1706f2ec15ddac697f3b9821c38d0b5b0b7542b17b09"
+  },
+  "design": {
+    "curve": [
+      [
+        "B3",
+        "B4",
+        "C1",
+        "C2",
+        "C3",
+        "QX"
+      ],
+      [
+        10,
+        20,
+        50,
+        100
+      ],
+      3
+    ],
+    "external": [
+      [
+        "B3",
+        "B4",
+        "C1",
+        "QX"
+      ],
+      [
+        35
+      ],
+      3
+    ],
+    "primary": [
+      [
+        "B2",
+        "B3",
+        "B4",
+        "C1",
+        "C2",
+        "C3",
+        "QG",
+        "QJ",
+        "QX",
+        "L106",
+        "SG",
+        "SJ",
+        "SX"
+      ],
+      [
+        35
+      ],
+      3
+    ]
+  },
+  "dev": [
+    "dev"
+  ],
+  "first": 0,
+  "freeze": "5b9e45c482153fe6f9f56c6e05cc6d7d111fdff79dbc0eb695cdc35d246bba78",
+  "hypothesis": "C1 vs B4, QX vs B4, QG vs B4, QJ vs B4. Auxiliary C2,C3 vs C1, SX vs C1, C1 vs L106. C2 fixed, C3 reserve from 4 size strata. First round primary; never union.",
+  "latency": "original and hard: mean,p95 <= 105% B4 and p95 <=35 ms; hard mean goal <=80% B4",
+  "main": [
+    "original",
+    "hard",
+    "ipa",
+    "confirm",
+    "unseen"
+  ],
+  "manifests": {
+    "bonn": "3344e6325562f4135028da077df498443d57b477aa134bd374ac833756607448",
+    "confirm": "33acb95deebcf8cdc7c3076cb005150e28cdc6470feb24f3f12d4b4bc1b12cdf",
+    "dev": "ce806abcf0e4ddb2112369077cf4e2fa80dbcd8d6b65e25a7487271c3ea5a14d",
+    "hard": "e61ea8b39acf401c1ad3bd33922962cae92de767ba8f5b080144a70bd10ae276",
+    "ipa": "ac375269c740f75698b780b864584c2895388d4b87ab410ab823a342b71f2a48",
+    "maps2": "8ddd687d9f3625193283c40b582761a56dfb379e3ce33953a207187eb726cd47",
+    "original": "88b9638178d96f4cfef88c2952774b58a0ad7af9a329e77c1b8bbd6cc0096c3d",
+    "pilot": "3c0bd954a23c5315ccfe284ae78b9735d5645100c07f7220737dfd2578d3a59a",
+    "ros2": "dc0aa702e1b9fb335494f5212ab09b0580e0fd15763d747091824501cd09352a",
+    "unseen": "a533359ab85f60bba86ebb524e849e281b3db0b7a8e32de637105e706221eb37",
+    "wc3": "e58370caeec68708efe8a265fb5facc588d39d7101401a401afb77a5dec6f2ef"
+  },
+  "protocol": "MF13 static SE(2), fixed endpoint PVA and total duration, no learning. Experimental arms do not change defaults.",
+  "quality": "original and hard p110 per full cohort >=5pp above B4. Both jerk mean ratios hard <=.90, original <=1.05. Report losses and IPA separately.",
+  "safety": "Only joint on time, integer code=1 and replay, 90 mm, limits 1.25/2.1/1.55/4.5, PVA and total time 1e-7. Extra replay veto only; no post-processing.",
+  "seed": 130731,
+  "sites": "ee69897dceaa0c2b5315440125b0a7fd2cabcb07d35e5ec787e42fd70e97601b",
+  "source": {
+    "audit13.py": "1794451fa53c17a837746443d5ec11c97897c20a47ba177c40dedd6e82e229ae",
+    "bench13.py": "6c8c61c305b7c6be10d4e7e8000ac62bc5c727f3802d07d3ef9ef0e533884070",
+    "decision13.py": "bd72766d9f8836d5ceda682ddf8db592b33df70d5170b49f02258da50d32c53e",
+    "develop13.py": "15c365a7c5f714c5f22f6c970cff0557fd3a445e2c13cc5f1dc7b6bcc8e1de5e",
+    "env.sh": "80bab1c2237c3bb45f0539b0cd2eec7a2ec37d6c69c059eece321add8928b0b3",
+    "formal13.py": "2d5d7f122d73b8bad8174bedea1fc92fd87974657fc9234000666d8da3f8ca5a",
+    "generate13.py": "125a9b156588409a28b4b6232fbe6f9d4800b83927dc44a7f1f7960d2d745332",
+    "inputs13.py": "44eb2590b90517aab2a85f19069ffaf85797f57ea629c0b28763e42d0e63b640",
+    "jerk13.hpp": "52099c85e280255f2ce99c4268cea0aee7dc458c031295b486d8ca8b3437f4b7",
+    "schedule13.py": "9f9ee707e915a9f123291df7a708732ef87b32a027a7e6c087fe6b481135e461",
+    "serial13.py": "0a4c8df5d201b8bf3e17a859de120e28ee51dc020533ab6ff156d3ed65d8aa2f",
+    "smooth13.py": "80459c00b701467538e008b6c67a074ebca56dfff3cfab066e7d22d5ea73f0ea",
+    "verify13.py": "4e0a7aa7623a6509490ed8c5baef51f4f9714d5365f596eb4f53b045387a163b",
+    "wc3hold13.py": "5a28cf2412d7c896a5346afcb2a407358eb61038ff31dc84314afaf38d5d23ef"
+  },
+  "statistics": "5000 cluster resamples, seed 130219, descriptive if <8 sites. Quality on joint successes, plus fixed B3/B4/C1/QX common subset. Groups separate. Paired percentile intervals.",
+  "success": "difference >= -0.5pp original and >=498 hard. Require CI lower >=-1pp on new sets separately.",
+  "supplemental": [
+    "maps2",
+    "ros2",
+    "bonn",
+    "wc3"
+  ],
+  "threads": 1,
+  "train": []
+}

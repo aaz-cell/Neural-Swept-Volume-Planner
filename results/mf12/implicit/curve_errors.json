@@ -1,0 +1,47 @@
+{
+  "seed": 120626,
+  "limit": 1e-07,
+  "cpu": 6,
+  "pilot": {
+    "curves": 50,
+    "samples": 3070,
+    "max_P": 3.552713678800501e-15,
+    "max_V": 1.3322676295501878e-15,
+    "max_A": 1.5543122344752192e-15,
+    "max_duration": 3.552713678800501e-15,
+    "failures": 0,
+    "manifest_sha256": "3c0bd954a23c5315ccfe284ae78b9735d5645100c07f7220737dfd2578d3a59a",
+    "max_P_uid": "pilot.deep.124688",
+    "max_V_uid": "pilot.return.126681",
+    "max_A_uid": "pilot.return.126681",
+    "max_duration_uid": "pilot.edge.120681"
+  },
+  "hard": {
+    "curves": 500,
+    "samples": 30700,
+    "max_P": 6.217248937900877e-15,
+    "max_V": 2.220446049250313e-15,
+    "max_A": 1.7763568394002505e-15,
+    "max_duration": 3.552713678800501e-15,
+    "failures": 0,
+    "manifest_sha256": "e61ea8b39acf401c1ad3bd33922962cae92de767ba8f5b080144a70bd10ae276",
+    "max_P_uid": "hard.return.126766",
+    "max_V_uid": "hard.return.126747",
+    "max_A_uid": "hard.return.126793",
+    "max_duration_uid": "hard.edge.120697"
+  },
+  "original": {
+    "curves": 3050,
+    "samples": 236406,
+    "max_P": 1.1368683772161603e-13,
+    "max_V": 1.9761969838327786e-14,
+    "max_A": 8.881784197001252e-15,
+    "max_duration": 7.105427357601002e-15,
+    "failures": 0,
+    "manifest_sha256": "88b9638178d96f4cfef88c2952774b58a0ad7af9a329e77c1b8bbd6cc0096c3d",
+    "max_P_uid": "room.16room_008.map.693",
+    "max_V_uid": "nav.0.25",
+    "max_A_uid": "nav.0.2",
+    "max_duration_uid": "room.16room_000.map.81"
+  }
+}

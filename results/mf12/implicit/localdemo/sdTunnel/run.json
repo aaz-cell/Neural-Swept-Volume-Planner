@@ -1,0 +1,20 @@
+{
+  "scene": "sdTunnel",
+  "sha256": {
+    "sdTunnel.yaml": "3f0b81ecfef72ad27eb29d40d7d3585344d168baaebcb388c6b2dd80abad07e3",
+    "sdTunnel.obj": "1846a4891328e60a552f8c2143c6cde4969eee36e4ecdadcd727d2431d6322cd",
+    "trajectory_sdTunnel.txt": "6878a5d03824b88ce18962abeb65b6b9c3f81ddd8cde4175dc803df97f86f964",
+    "map_sdTunnel.pcd": "77bb9113fe569e0ca1f6af0e858acf3ac3b08de7a74a34d7bf9aa4907c618247"
+  },
+  "threads_limit": "1",
+  "config_threads_num": 12,
+  "command_nodes": false,
+  "verified": false,
+  "status": "raw_completed",
+  "trigger_to_observed_ms": 15717.336,
+  "points": 65.0,
+  "iterations": 335.0,
+  "cost": 136.00934,
+  "duration": 30.3278596621484,
+  "ret": 1.0
+}

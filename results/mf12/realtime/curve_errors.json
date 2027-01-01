@@ -1,0 +1,46 @@
+{
+  "seed": 120626,
+  "limit": 1e-07,
+  "cpu": 5,
+  "quantities": [
+    "position_xy_yaw",
+    "velocity_xy_omega",
+    "duration"
+  ],
+  "pilot": {
+    "curves": 50,
+    "samples": 3070,
+    "max_P": 1.9539925233402755e-14,
+    "max_V": 6.328271240363392e-15,
+    "max_duration": 3.552713678800501e-15,
+    "failures": 0,
+    "manifest_sha256": "3c0bd954a23c5315ccfe284ae78b9735d5645100c07f7220737dfd2578d3a59a",
+    "max_P_uid": "pilot.return.126687",
+    "max_V_uid": "pilot.return.126687",
+    "max_duration_uid": "pilot.edge.120681"
+  },
+  "hard": {
+    "curves": 500,
+    "samples": 30700,
+    "max_P": 2.042810365310288e-14,
+    "max_V": 7.327471962526033e-15,
+    "max_duration": 3.552713678800501e-15,
+    "failures": 0,
+    "manifest_sha256": "e61ea8b39acf401c1ad3bd33922962cae92de767ba8f5b080144a70bd10ae276",
+    "max_P_uid": "hard.return.126757",
+    "max_V_uid": "hard.return.126787",
+    "max_duration_uid": "hard.edge.120697"
+  },
+  "original": {
+    "curves": 3050,
+    "samples": 236406,
+    "max_P": 1.7053025658242404e-13,
+    "max_V": 2.0650148258027912e-14,
+    "max_duration": 7.105427357601002e-15,
+    "failures": 0,
+    "manifest_sha256": "88b9638178d96f4cfef88c2952774b58a0ad7af9a329e77c1b8bbd6cc0096c3d",
+    "max_P_uid": "room.16room_000.map.487",
+    "max_V_uid": "nav.0.25",
+    "max_duration_uid": "room.16room_000.map.81"
+  }
+}

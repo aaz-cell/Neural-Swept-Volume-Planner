@@ -1,0 +1,15 @@
+{
+  "split": "wc3",
+  "source": "https://www.movingai.com/benchmarks/wc3maps512/",
+  "citation": "N. Sturtevant, Benchmarks for Grid-Based Pathfinding, IEEE TCIAIG 4(2), 144-148, 2012.",
+  "map_archive_sha256": "12ef51dea736c0dedfd4fc0a04234751af27c7247cb4ae53e9d0ff467976c17a",
+  "scen_archive_sha256": "cd4c41ea8cfe9d6bb8a560271a0f6f1a120828b4420514c8543ec636f07c3788",
+  "selection": "First six .map members in lexical order. Ten equally spaced scenario rows including endpoints. Each crossed with three fixed shapes. No outcome-based substitution.",
+  "files": ["battleground.map","blastedlands.map","bloodvenomfalls.map","bootybay.map","darkforest.map","deadwaterdrop.map"],
+  "rows_per_map": 10,
+  "names": ["rect","U","hook11"],
+  "metres_per_cell": 1.0,
+  "terrain": "Land robot. . G S free. W T O @ reserved as occupied. MF11 transfer convention.",
+  "dedup": "Reject exact same or cropped nonuniform grids in either direction under D4 against MF10+11 MovingAI archives and earlier selected wc3 files. Also compare D4 after border trimming. No novel real buildings claimed.",
+  "ownership": "Never redistribute official raw or processed map data with source code."
+}

@@ -1,0 +1,22 @@
+{
+  "commit": "602e6b693749c4eb253996a768fe1fb641fd1ed6",
+  "manifests": {
+    "tree": "78fb7e6d2e4c8fd81df19eeac1d6f507dca93f9deb7c75c6a2a5c547a57a5095",
+    "python": "5743c37aed062d15d58f7ec3b6fc4d32711f1269add74a4fe4ec5dfe33910144",
+    "catkin_deps": "c87a14554f51e55e415c466a5aead0b8e6bbfc22d7a6de129ece6f3427fc72fe",
+    "ros_noetic": "a3b7a3155b104d83fff3b20686259ccc06d4f87ee177b03a7386d94542b23ba6",
+    "eigen": "7dc60d49c31b5e2171140b003e37de74798a34f074f2d69df8b95313eeea410d"
+  },
+  "roots": {
+    "tree": "/home/zzz/neural_swept_ws",
+    "python": "/home/zzz/anaconda3/envs/lingbot-map",
+    "catkin_deps": "/home/zzz/ns_catkin/deps",
+    "ros_noetic": "/opt/ros/noetic",
+    "eigen": "/usr/include/eigen3"
+  },
+  "inventory": {
+    "platform.json": "a59028853f4a1831e15aa3a6a995d1d1303d2d2eaf9c9949f1bff501538f0d9b",
+    "packages.tsv": "6908c4e962833a974ed9a2826db0e8f6313a04f893b34c6ab74aab7a55551f56",
+    "wheels.txt": "63e7a6f21effa08ea1ab9a8629de85437f03a6a2bda088e362c60dd50f555332"
+  }
+}

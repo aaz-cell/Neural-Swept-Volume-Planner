@@ -1,0 +1,20 @@
+{
+  "scene": "sdArc",
+  "sha256": {
+    "sdArc.yaml": "f9e32c30bc60afde731cdb67be185b61a0971b76f4894035b0b9d8f1f024b1fd",
+    "sdArc.obj": "0254041e670a51f20c4b37ecbe3ee320535c269c2985ece2b977a034efde0b9a",
+    "trajectory_sdArc.txt": "8eb0638659f901b5374ca899d3957c937599255861577be0b9c3e014b02d7351",
+    "map_sdArc.pcd": "8fdcc7053516a1e570098ee35856b5dddf9ae7e124f7aa06ad5cf6c3b692721b"
+  },
+  "traced": true,
+  "threads_limit": null,
+  "config_threads_num": 12,
+  "command_nodes": false,
+  "verified": false,
+  "status": "raw_completed",
+  "trigger_to_observed_ms": 4682.4543,
+  "error_codes": [],
+  "reported_by_manager": false,
+  "points": 159.0,
+  "ret": 0.0
+}

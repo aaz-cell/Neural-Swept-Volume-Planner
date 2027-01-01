@@ -1,0 +1,9 @@
+{
+  "dev": "pilot",
+  "eligibility": "depth>0 and remaining>4ms",
+  "eligible": 139,
+  "engine": "realtime",
+  "hash": "cf9c1d2c8f59817a7dc36f77c4db8d81624342561f44c5c7aed8fb0200f3a199",
+  "p": 0.8920863309352518,
+  "task_count": 50
+}

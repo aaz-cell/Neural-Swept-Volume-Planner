@@ -1,0 +1,11 @@
+{
+  "config": "57be85b76a66e0fcaa29a004571ec06cc26aa0c21a5919704dec4d7fc2825399",
+  "counts": {
+    "direct": 36,
+    "endpoint": 14,
+    "repair": 130
+  },
+  "dedup": "bfc3405472b66a6f2b80d6ea4acdf1251ad87d67d102b2eb7fd738d79350fa55",
+  "manifest": "e58370caeec68708efe8a265fb5facc588d39d7101401a401afb77a5dec6f2ef",
+  "tasks": "be500f87312cbf5d1e217a91edb6349d8d4978fa788ddcaf4855a0b51303230b"
+}

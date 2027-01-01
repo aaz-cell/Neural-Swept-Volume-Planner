@@ -1,0 +1,102 @@
+[
+  {
+    "run": "localdemo/sdTunnel",
+    "phase": "raw_completed",
+    "raw_manager_success": true,
+    "mid_return": 1,
+    "errors": [
+      -1022
+    ],
+    "backend_code": -1022,
+    "manager_disagreement": true,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {},
+    "log_sha256": "8df19edabe1194e0fb56c386a5edb8c0e6e0a1aab3bfe06dfea1d78f8c934751"
+  },
+  {
+    "run": "mf12_counter12/sdTunnel",
+    "phase": "raw_completed",
+    "raw_manager_success": true,
+    "mid_return": 1,
+    "errors": [
+      -1022
+    ],
+    "backend_code": -1022,
+    "manager_disagreement": true,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {
+      "cost_calls": 5954,
+      "true_sdf_calls": 387010,
+      "inside": 153,
+      "outside": 386857,
+      "early_exit_calls": 808,
+      "status": -1022
+    },
+    "log_sha256": "d75c26e39e29511d139464e292535da35a0aec278927ee51915394836dffe6a4"
+  },
+  {
+    "run": "native0/sdTunnel",
+    "phase": "setup",
+    "raw_manager_success": false,
+    "mid_return": null,
+    "errors": [],
+    "backend_code": null,
+    "manager_disagreement": false,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {},
+    "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "run": "native1/sdTunnel",
+    "phase": "raw_completed",
+    "raw_manager_success": true,
+    "mid_return": 1,
+    "errors": [
+      -1022
+    ],
+    "backend_code": -1022,
+    "manager_disagreement": true,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {},
+    "log_sha256": "a8a92faaa286a9f8047b26560008152cc4238a60cc946e81557df475af12e564"
+  },
+  {
+    "run": "observed/sdArc",
+    "phase": "raw_completed",
+    "raw_manager_success": false,
+    "mid_return": 0,
+    "errors": [
+      -1012
+    ],
+    "backend_code": null,
+    "manager_disagreement": false,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {},
+    "log_sha256": "ba126eadc4ae07df3b5992e3ae2fcaa4d6fe7f7d6e902504e396eef310d2426f"
+  },
+  {
+    "run": "observed/sdTunnel",
+    "phase": "raw_completed",
+    "raw_manager_success": true,
+    "mid_return": 1,
+    "errors": [],
+    "backend_code": 2,
+    "manager_disagreement": false,
+    "strict_certificate": false,
+    "verified": false,
+    "counters": {
+      "cost_calls": 4916,
+      "true_sdf_calls": 319540,
+      "inside": 197,
+      "outside": 319343,
+      "early_exit_calls": 758,
+      "status": 2
+    },
+    "log_sha256": "12293cdae8b3a56bb720e9b5cc4498dae94f28e048328bbd201fa216b5483b5a"
+  }
+]

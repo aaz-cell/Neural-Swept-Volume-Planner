@@ -1,0 +1,6 @@
+engine,false_pass,false_reject,hit,ms,n,ref_unknown,scheme,undecided,unsafe
+MF11,0,0,55,0.3217086655675036,314,0,solid,0,55
+implicit,23,0,32,25.92712160567664,314,0,centers,0,55
+realtime,23,0,32,7.0026522505269115,314,0,centers,0,55
+implicit,0,134,55,34.32515181844259,314,0,subcells_pad,0,55
+realtime,0,134,55,10.29586307496829,314,0,subcells_pad,0,55

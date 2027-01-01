@@ -1,0 +1,264 @@
+{
+  "pv": {
+    "max_position": 7.105427357601002e-15,
+    "max_velocity": 2.842170943040401e-14,
+    "max_duration": 0.0,
+    "samples": 6238,
+    "seed": 120625
+  },
+  "query": [
+    {
+      "mode": 0,
+      "query": [
+        0.016,
+        0.36
+      ],
+      "distance": 0.26,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        0.9999999999732445
+      ],
+      "exact": 0.26,
+      "fd": [
+        0.0,
+        1.000000000001
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 0,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    },
+    {
+      "mode": 0,
+      "query": [
+        0.016,
+        0.04
+      ],
+      "distance": -0.060000000000000005,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        1.000000000001
+      ],
+      "exact": -0.060000000000000005,
+      "fd": [
+        0.0,
+        1.0000000000003062
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 0,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    },
+    {
+      "mode": 0,
+      "query": [
+        0.016,
+        -0.04
+      ],
+      "distance": -0.060000000000000005,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        -1.000000000001
+      ],
+      "exact": -0.060000000000000005,
+      "fd": [
+        0.0,
+        -1.0000000000003062
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 0,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    },
+    {
+      "mode": 0,
+      "query": [
+        0.016,
+        -0.36
+      ],
+      "distance": 0.26,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        -0.9999999999732445
+      ],
+      "exact": 0.26,
+      "fd": [
+        0.0,
+        -1.000000000001
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 0,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    },
+    {
+      "mode": 1,
+      "query": [
+        0.016,
+        0.36
+      ],
+      "distance": 0.26,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        0.9999999999732445
+      ],
+      "exact": 0.26,
+      "fd": [
+        0.0,
+        1.000000000001
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 1,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    },
+    {
+      "mode": 1,
+      "query": [
+        0.016,
+        0.04
+      ],
+      "distance": -0.060000000000000005,
+      "time_s": 0.9999999999999999,
+      "gradient": [
+        5.782411586589356e-17,
+        1.0
+      ],
+      "exact": -0.060000000000000005,
+      "fd": [
+        0.0,
+        1.0000000000003062
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 1,
+        "getSDFofBsplineSweptVolume": 3,
+        "choiceBsplineTInit": 3,
+        "gradientDescentBspline": 3,
+        "getGradPrelAtTimeStampBspline": 3,
+        "getSDFAtTimeStampBspline": 270,
+        "getSDF_DOTAtTimeStampBspline": 90,
+        "GSIP": 1
+      }
+    },
+    {
+      "mode": 1,
+      "query": [
+        0.016,
+        -0.04
+      ],
+      "distance": -0.060299750083318455,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.09983341664682761,
+        -0.9950041652780258
+      ],
+      "exact": -0.060000000000000005,
+      "fd": [
+        0.0,
+        -1.0049958347226051
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 1,
+        "getSDFofBsplineSweptVolume": 3,
+        "choiceBsplineTInit": 3,
+        "gradientDescentBspline": 3,
+        "getGradPrelAtTimeStampBspline": 3,
+        "getSDFAtTimeStampBspline": 270,
+        "getSDF_DOTAtTimeStampBspline": 90,
+        "GSIP": 1
+      }
+    },
+    {
+      "mode": 1,
+      "query": [
+        0.016,
+        -0.36
+      ],
+      "distance": 0.26,
+      "time_s": 0.8999999999999999,
+      "gradient": [
+        0.0,
+        -0.9999999999732445
+      ],
+      "exact": 0.26,
+      "fd": [
+        0.0,
+        -1.000000000001
+      ],
+      "calls": {
+        "getTrueSDFofBsplineSweptVolume": 1,
+        "getSDFofBsplineSweptVolume": 1,
+        "choiceBsplineTInit": 1,
+        "gradientDescentBspline": 1,
+        "getGradPrelAtTimeStampBspline": 1,
+        "getSDFAtTimeStampBspline": 90,
+        "getSDF_DOTAtTimeStampBspline": 30,
+        "GSIP": 0
+      }
+    }
+  ],
+  "lbfgs": {
+    "rc": 0,
+    "x": [
+      0.11999999999999998,
+      2.34
+    ],
+    "eval": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.05121475197315839,
+        0.9986876634765885
+      ],
+      [
+        0.10242950394631678,
+        1.997375326953177
+      ],
+      [
+        0.20485900789263356,
+        3.994750653906354
+      ],
+      [
+        0.11999999999999998,
+        2.34
+      ]
+    ]
+  }
+}
